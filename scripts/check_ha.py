@@ -4,6 +4,9 @@ import asyncio
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA, PLATFORM_SCHEMA
@@ -33,6 +36,17 @@ async def main(directory: str) -> None:
     assert issubclass(config_flow.GuoTraceOptionsFlow, config_entries.OptionsFlow)
     if hasattr(config_entries, "OptionsFlowWithReload"):
         assert issubclass(config_flow.GuoTraceOptionsFlow, config_entries.OptionsFlowWithReload)
+    account = SimpleNamespace(entry_id="demo", disabled_by=None, title="Demo",
+                              data={"platform": "cainiao"}, options={})
+    selector_test = SimpleNamespace(
+        config_entry=SimpleNamespace(data={"platform": "pdd"}, options={}),
+        hass=SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda domain: [account])),
+    )
+    schema = vol.Schema(config_flow.GuoTraceOptionsFlow._lookup_options(selector_test))
+    assert schema({}) == {"cainiao_entry_id": "off"}
+    assert schema({"cainiao_entry_id": "demo"})["cainiao_entry_id"] == "demo"
+    selector_test.config_entry.data["platform"] = "jd"
+    assert config_flow.GuoTraceOptionsFlow._lookup_options(selector_test) == {}
     path = Path("blueprints/automation/guotrace/pickup_reminder.yaml")
     blueprint = Blueprint(
         await asyncio.to_thread(load_yaml, str(path)),

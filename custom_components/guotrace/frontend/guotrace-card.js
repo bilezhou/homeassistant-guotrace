@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.3";
+const CARD_VERSION = "0.8.4";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1629,11 +1629,11 @@ class GuoTraceCard extends HTMLElement {
     };
   }
 
-  _timelineHTML(events, state = "ready", retry = 0) {
+  _timelineHTML(events, state = "ready", retry = 0, source = "", carrier = "") {
     const rows = events.filter(e => e && typeof e === "object");
     if (rows.every(e => timestamp(e.time))) rows.sort((a, b) => timestamp(b.time) - timestamp(a.time));
     const messages = {
-      loading: "正在向当前账号查询物流…",
+      loading: "正在查询物流轨迹…",
       missing: "当前账号中找不到这件包裹，请关闭后刷新账号。",
       busy: `查询较频繁，请在 ${Math.max(1, Number(retry) || 1)} 秒后重试。`,
       authentication: "登录已失效，请在设备与服务中重新认证此账号。",
@@ -1643,8 +1643,9 @@ class GuoTraceCard extends HTMLElement {
       unavailable: "暂时无法查询物流，请稍后重试。",
     };
     const note = Object.hasOwn(messages, state) ? messages[state] : "";
+    const attribution = source === "cainiao" ? `<span>菜鸟补查${carrier ? " · " + escapeHTML(carrier) : ""}</span>` : "";
     const retryable = ["busy", "unavailable"].includes(state);
-    return `<h3>物流轨迹${rows.length ? `<span>${rows.length} 条</span>` : ""}</h3>
+    return `<h3>物流轨迹${rows.length ? `<span>${rows.length} 条</span>` : ""}${attribution}</h3>
       ${note ? `<p class="trace-note" role="status">${escapeHTML(note)}
         ${retryable ? '<button type="button" class="trace-retry">重试</button>' : ""}</p>` : ""}
       ${rows.length ? `<ol>${rows.map((event, index) => {
@@ -1662,7 +1663,7 @@ class GuoTraceCard extends HTMLElement {
     if (!section || this._dialog !== dialog) return;
     const events = Array.isArray(parcel.timeline) ? parcel.timeline : [];
     if (events.length > 1) {
-      section.innerHTML = this._timelineHTML(events);
+      section.innerHTML = this._timelineHTML(events, "ready", 0, parcel.timeline_source);
       return;
     }
     const entry = parcel.entry_id;
@@ -1692,7 +1693,7 @@ class GuoTraceCard extends HTMLElement {
       unique.add(key);
       return true;
     });
-    section.innerHTML = this._timelineHTML(combined, state, result?.retry_after);
+    section.innerHTML = this._timelineHTML(combined, state, result?.retry_after, result?.timeline_source || parcel.timeline_source, result?.carrier);
     section.querySelector(".trace-retry")?.addEventListener("click", () => this._loadTimeline(dialog, parcel));
   }
 
@@ -1926,7 +1927,7 @@ class GuoTraceCard extends HTMLElement {
       .timeline-open span { margin-left:auto; font-size:20px; }
       .timeline-open small { flex:none; color:var(--gt-muted); }
       .timeline { margin-top:16px; border-top:1px solid var(--gt-border); overflow-wrap:anywhere; }
-      .timeline h3 { display:flex; align-items:center; gap:10px; font-size:16px; margin:18px 0; }
+      .timeline h3 { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-size:16px; margin:18px 0; }
       .timeline h3 span { font-weight:normal; font-size:12px; color:var(--gt-muted); }
       .timeline .trace-note { color:var(--gt-muted); margin:10px 0 18px; }
       .trace-retry { border:none; background:var(--gt-accent-soft); color:var(--gt-accent); cursor:pointer; padding:7px 14px; border-radius:10px; }

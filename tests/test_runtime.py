@@ -412,3 +412,120 @@ async def test_pending_order_visibility_scope_and_shipping_transition(runtime):
     after = await packages()
     assert after["counts"]["total"] == 1 and key not in json.dumps(after)
     assert not any(a["untracked_orders"] for a in after["accounts"])
+
+
+def paired_accounts(runtime, monkeypatch):
+    domain = {runtime.DATA_COORDINATORS: {}}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain}, bus=MagicMock())
+    clients = {}
+    for name in ("pdd", "cn", "unrelated"):
+        platform = "pdd" if name == "pdd" else "cainiao"
+        entry = SimpleNamespace(
+            title=name,
+            entry_id=name,
+            data={"platform": platform},
+            options={"cainiao_entry_id": "cn"} if name == "pdd" else {},
+            async_on_unload=MagicMock(),
+        )
+        client = SimpleNamespace(
+            async_timeline=AsyncMock(side_effect=runtime.api.CainiaoResponseError("not available")),
+            credential_updates={},
+            async_shipping_detail=AsyncMock(
+                return_value={
+                    "timeline": [
+                        runtime.models.TrackingEvent(text="signed"),
+                        runtime.models.TrackingEvent(text="sent"),
+                    ],
+                    "carrier": "Courier",
+                    "title": "should not replace",
+                    "pickup_code": "never",
+                }
+            ),
+        )
+        monkeypatch.setattr(runtime.coordinator, "create_provider_client", lambda *_: client)
+        coord = runtime.GuoTraceCoordinator(hass, entry)
+        domain[runtime.DATA_COORDINATORS][name] = coord
+        clients[name] = client
+    pdd = domain[runtime.DATA_COORDINATORS]["pdd"]
+    pdd.data = snapshot(runtime, "pdd", "delivered")
+    parcel = pdd.data.parcels[0]
+    parcel.source = "pdd"
+    parcel.carrier = ""
+    parcel.tracking_number = "DEMO987654321"
+    parcel.latest_event = "待评价"
+    return pdd, clients, domain
+
+
+@pytest.mark.asyncio
+async def test_pdd_manual_cainiao_fallback_is_paired_and_scoped(runtime, monkeypatch):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    parcel = pdd.data.parcels[0]
+    assert not await pdd.supplement.enrich(pdd.data, 0)
+    assert (await pdd.async_timeline("not-a-parcel"))["state"] == "missing"
+    clients["cn"].async_shipping_detail.assert_not_awaited()
+    result = await pdd.async_timeline(parcel.parcel_id)
+    assert result["timeline_source"] == "cainiao" and len(result["timeline"]) == 2
+    assert result["carrier"] == "Courier" and "never" not in json.dumps(result)
+    clients["cn"].async_shipping_detail.assert_awaited_once_with(parcel.tracking_number)
+    clients["unrelated"].async_shipping_detail.assert_not_awaited()
+    assert not parcel.timeline and pdd.data.counts["completed"] == 1
+    assert await pdd.supplement.enrich(pdd.data, 1)
+    assert parcel.timeline_source == "cainiao" and parcel.latest_event == "signed"
+    assert parcel.as_dict()["timeline_source"] == "cainiao"
+    assert parcel.title == "private product" and parcel.pickup_code == "private code"
+    assert parcel.source == "pdd" and parcel.carrier == "Courier"
+    assert (
+        pdd.data.counts["completed"] == 1 and clients["cn"].async_shipping_detail.await_count == 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_pdd_auto_budget_and_hidden_waybills(runtime, monkeypatch):
+    from dataclasses import replace
+
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    parcels = pdd.data.parcels = [
+        replace(pdd.data.parcels[0], tracking_number=f"TEST98765432{i}") for i in range(5)
+    ]
+    vis = runtime.visibility
+    domain[vis.DATA_VISIBILITY] = SimpleNamespace(hidden={vis.shipment_key(parcels[0])})
+    parcels[4].canonical_status = runtime.models.ParcelStatus.IN_TRANSIT
+    assert await pdd.supplement.enrich(pdd.data, 12)
+    assert clients["cn"].async_shipping_detail.await_count == 2
+    assert not parcels[0].timeline and parcels[4].timeline
+    assert await pdd.supplement.enrich(pdd.data, 12)
+    assert clients["cn"].async_shipping_detail.await_count == 4
+    assert not parcels[0].timeline and all(p.timeline for p in parcels[1:])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason", ["off", "removed", "wrong_platform", "masked", "provider_auth", "unload"]
+)
+async def test_pdd_supplement_fails_closed(runtime, monkeypatch, reason):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    source = domain[runtime.DATA_COORDINATORS]["cn"]
+    parcel = pdd.data.parcels[0]
+    if reason == "off":
+        pdd.supplement.entry_id = "off"
+    if reason == "removed":
+        domain[runtime.DATA_COORDINATORS].pop("cn")
+    if reason == "wrong_platform":
+        source.platform = "pdd"
+    if reason == "masked":
+        parcel.tracking_number = "AB***456789"
+    if reason == "provider_auth":
+        clients["cn"].async_shipping_detail.side_effect = runtime.api.CainiaoAuthError("private")
+    if reason == "unload":
+
+        async def unload(_):
+            source._stop_lookups()
+            return {"carrier": "wrong"}
+
+        clients["cn"].async_shipping_detail.side_effect = unload
+    assert not await pdd.supplement.enrich(pdd.data, 12)
+    assert not parcel.timeline and not parcel.carrier
+    assert clients["cn"].async_shipping_detail.await_count == int(
+        reason in {"provider_auth", "unload"}
+    )
+    clients["unrelated"].async_shipping_detail.assert_not_awaited()

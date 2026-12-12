@@ -36,6 +36,7 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .models import ParcelSnapshot
+from .supplement import PddSupplement
 from .providers import ParcelProvider, create_provider_client
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,6 +73,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self._timeline_cache: dict[str, tuple[float, dict]] = {}
         self._next_lookup = 0.0
         self._unloaded = False
+        self._supplement_after = 0.0
+        self.supplement = PddSupplement(self)
         entry.async_on_unload(self._stop_lookups)
         self._next_manual = 0.0
         entry.async_on_unload(self.async_add_listener(self._emit_update_event))
@@ -113,6 +116,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
     def _stop_lookups(self) -> None:
         self._unloaded = True
         self._timeline_cache.clear()
+        self.supplement.clear()
 
     async def async_timeline(self, parcel_id: str) -> dict:
         """Only query shipments in this account's current snapshot."""
@@ -123,7 +127,11 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             if parcel is None:
                 return {"state": "missing"}
             if len(parcel.timeline) > 1:
-                return {"state": "ready", "timeline": [e.as_dict() for e in parcel.timeline]}
+                return {
+                    "state": "ready",
+                    "timeline": [e.as_dict() for e in parcel.timeline],
+                    **({"timeline_source": parcel.timeline_source} if parcel.timeline_source else {}),
+                }
             now = monotonic()
             cached = self._timeline_cache.get(parcel_id)
             if cached and now < cached[0]:
@@ -131,6 +139,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             if self._next_lookup > now:
                 return {"state": "busy", "retry_after": ceil(self._next_lookup - now)}
             self._next_lookup = now + 1
+            failed = False
             try:
                 async with asyncio.timeout(18):
                     events = await self.client.async_timeline(parcel.tracking_number)
@@ -142,18 +151,43 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 self._next_lookup = monotonic() + 60
                 return {"state": "busy", "retry_after": 60}
             except (CainiaoError, TimeoutError):
-                return {"state": "unavailable"}
+                failed = True
+                events = []
             if self._unloaded:
                 return {"state": "missing"}
-            self._save_credentials()
+            if not failed:
+                self._save_credentials()
+            supplement = {}
+            if len(events or []) < 2:
+                extra = await self.supplement.lookup(parcel)
+                if self._unloaded:
+                    return {"state": "missing"}
+                if len(extra.get("timeline") or []) > len(events or []):
+                    events = extra["timeline"]
+                    supplement = {"timeline_source": "cainiao", "carrier": extra.get("carrier") or ""}
+                elif failed:
+                    return {"state": "unavailable"}
             if events is None:
                 return {"state": "unsupported"}
             result = {
                 "state": "ready" if events else "empty",
                 "timeline": [event.as_dict() for event in events],
+                **supplement,
             }
             self._timeline_cache[parcel_id] = (monotonic() + (300 if events else 30), result)
             return result
+
+    async def async_paired_ready(self) -> None:
+        """Handle startup when the selected Cainiao entry finishes loading after PDD."""
+        async with self._provider_lock:
+            if self._unloaded or self.data is None or not self.last_update_success:
+                return
+            copy = replace(self.data, parcels=[replace(p) for p in self.data.parcels])
+            limit = int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT))
+            if await self.supplement.enrich(copy, limit) and not self._unloaded:
+                self._revision += 1
+                self._timeline_cache.clear()
+                self.async_set_updated_data(replace(copy, revision=self._revision))
 
     async def _async_update_data(self) -> ParcelSnapshot:
         # Provider requests can rotate credentials. Serialize them per account.
@@ -174,6 +208,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             raise UpdateFailed(str(err)) from err
 
         self._save_credentials()
+        limit = int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT))
+        await self.supplement.enrich(snapshot, limit)
         self._timeline_cache.clear()
         self._revision += 1
         notice = snapshot.coverage_notice(self.data)

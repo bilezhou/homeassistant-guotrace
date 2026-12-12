@@ -60,6 +60,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         entry.async_on_unload(entry.add_update_listener(reload_options))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    for other in hass.data[DOMAIN][DATA_COORDINATORS].values():
+        if other.supplement.entry_id == entry.entry_id:
+            hass.async_create_task(other.async_paired_ready())
     return True
 
 

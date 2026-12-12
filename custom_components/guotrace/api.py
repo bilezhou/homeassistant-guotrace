@@ -665,6 +665,7 @@ class CainiaoClient:
             if signed:
                 signed_time = signed.time
         return {
+            "mail_no": next((v for row in containers if (v := _first(row, ("mailNo", "mail_no", "waybillNo")))), ""),
             "carrier": company,
             "carrier_code": carrier_code,
             "timeline": timeline,
@@ -681,6 +682,13 @@ class CainiaoClient:
         """Read a selected shipment without changing the list's current status."""
         detail = await self._async_detail(tracking_number)
         return detail.get("timeline") or []
+
+    async def async_shipping_detail(self, tracking_number: str) -> dict[str, Any]:
+        """Only expose logistics fields to an explicitly paired Pinduoduo entry."""
+        detail = await self._async_detail(tracking_number)
+        if detail.get("mail_no") and detail["mail_no"].upper() != tracking_number.upper():
+            return {}
+        return {key: detail.get(key) for key in ("carrier", "carrier_code", "timeline")}
 
     async def _async_detail(self, tracking_number: str) -> dict[str, Any]:
         first: dict[str, Any] = {}

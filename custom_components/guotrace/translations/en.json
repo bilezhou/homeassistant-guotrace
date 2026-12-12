@@ -131,7 +131,11 @@
         "title": "GuoTrace account options",
         "data": {
           "account_name": "Account label",
-          "detail_limit": "Tracking details per update"
+          "detail_limit": "Tracking details per update",
+          "cainiao_entry_id": "Cainiao account for missing Pinduoduo tracking"
+        },
+        "data_description": {
+          "cainiao_entry_id": "Optional. Only the waybill is sent to Cainiao with the selected session. Open a parcel for an on-demand lookup. Set details per update to zero for manual use only."
         }
       }
     }

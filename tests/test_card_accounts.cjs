@@ -512,3 +512,10 @@ test("unavailable accounts keep their HA name without borrowing parcels or ignor
   view.setConfig({display_mode:"summary"});
   assert.deepEqual(view._registeredAccounts(hass),[]);
 });
+
+test("logistics dialog labels Cainiao supplements and escapes provider text", () => {
+  const view = freshCard();
+  const events = [{text:"签收", time:"2026-12-12 10:00"}];
+  assert.match(view._timelineHTML(events,"ready",0,"cainiao","<demo>"), /菜鸟补查 · &lt;demo&gt;/);
+  assert.doesNotMatch(view._timelineHTML(events), /菜鸟补查/);
+});

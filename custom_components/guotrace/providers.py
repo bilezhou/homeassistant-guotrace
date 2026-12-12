@@ -1004,6 +1004,9 @@ class TaobaoClient(BaseProvider):
     async def async_timeline(self, tracking: str) -> list[TrackingEvent]:
         return await self._cainiao.async_timeline(tracking)
 
+    async def async_shipping_detail(self, tracking: str) -> dict[str, Any]:
+        return await self._cainiao.async_shipping_detail(tracking)
+
     async def async_validate(self) -> ProviderValidation:
         """Require a real signed MTOP list call instead of accepting an empty HTML shell."""
 

@@ -100,4 +100,6 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
             "partial": data.partial,
             "warning": data.warning,
             **({"order_summary": data.order_summary} if data.order_summary else {}),
+            **({"cainiao_supplemented": sum(p.timeline_source == "cainiao" for p in data.parcels)}
+               if data.platform == "pdd" and self.entity_description.key == "last_update" else {}),
         }

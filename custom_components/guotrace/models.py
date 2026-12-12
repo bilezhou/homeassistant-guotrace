@@ -418,6 +418,7 @@ class Parcel:
     last_seen_at: str = ""
     # Internal correlation only. Never send the source order number to the card.
     order_key: str = ""
+    timeline_source: str = ""
 
     @property
     def parcel_id(self) -> str:
@@ -461,6 +462,7 @@ class Parcel:
             ),
             "pickup_station": self.pickup_station,
             "timeline": [item.as_dict() for item in self.timeline],
+            **({"timeline_source": self.timeline_source} if self.timeline_source else {}),
             "first_seen_at": self.first_seen_at,
             "last_seen_at": self.last_seen_at,
         }

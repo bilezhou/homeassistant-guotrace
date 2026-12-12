@@ -286,3 +286,13 @@ def test_only_pending_orders_no_tracking_requests(client, monkeypatch):
 def test_not_every_missing_waybill_is_a_pending_order(client, status):
     order = {**_pending(), "logisticsStatus": "", "logisticsStatusDesc": status}
     assert client._pending_order(order) is None
+
+
+def test_supplement_only_returns_shipping_fields_for_matching_waybill(client, monkeypatch):
+    response = {"mail_no": "SAMPLE12345", "carrier": "Courier", "timeline": [],
+                "pickup_code": "PRIVATE", "image_url": "PRIVATE", "raw_status": "PRIVATE"}
+    monkeypatch.setattr(client, "_async_detail", AsyncMock(return_value=response))
+    assert asyncio.run(client.async_shipping_detail("WRONG12345")) == {}
+    detail = asyncio.run(client.async_shipping_detail("SAMPLE12345"))
+    assert set(detail) == {"carrier", "carrier_code", "timeline"}
+    assert "PRIVATE" not in json.dumps(detail)

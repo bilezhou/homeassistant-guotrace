@@ -24,6 +24,7 @@ MODULES = (
     "providers",
     "qr_login",
     "sensor",
+    "supplement",
     "visibility",
     "web_login",
     "websocket",

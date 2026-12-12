@@ -43,6 +43,7 @@ from .const import (
     CONF_ACCESS_TOKEN,
     CONF_ACCOUNT_ID,
     CONF_ACCOUNT_NAME,
+    CONF_CAINIAO_ENTRY,
     CONF_COOKIE,
     CONF_DETAIL_LIMIT,
     CONF_LOGIN_METHOD,
@@ -706,6 +707,28 @@ _OptionsFlowBase = getattr(config_entries, "OptionsFlowWithReload", config_entri
 class GuoTraceOptionsFlow(_OptionsFlowBase):
     """Options shared by all configured provider accounts."""
 
+    def _lookup_options(self) -> dict[Any, Any]:
+        if self.config_entry.data.get(CONF_PLATFORM) != PLATFORM_PDD:
+            return {}
+        choices = [{"value": "off", "label": "关闭 · 仅使用拼多多"}]
+        for entry in sorted(self.hass.config_entries.async_entries(DOMAIN), key=lambda e: e.entry_id):
+            platform = entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM)
+            if entry.disabled_by or platform not in (PLATFORM_CAINIAO, PLATFORM_TAOBAO):
+                continue
+            name = entry.options.get(CONF_ACCOUNT_NAME) or entry.data.get(CONF_ACCOUNT_NAME) or entry.title
+            choices.append({
+                "value": entry.entry_id,
+                "label": f"{len(choices)} · {PROVIDERS[platform]['name']} · {name}",
+            })
+        current = self.config_entry.options.get(CONF_CAINIAO_ENTRY)
+        if current not in {item["value"] for item in choices}:
+            current = "off"
+        return {
+            vol.Required(CONF_CAINIAO_ENTRY, default=current): SelectSelector(
+                SelectSelectorConfig(options=choices, mode=SelectSelectorMode.DROPDOWN)
+            )
+        }
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
@@ -736,6 +759,7 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
                             mode=NumberSelectorMode.BOX,
                         )
                     ),
+                    **self._lookup_options(),
                 }
             ),
         )
