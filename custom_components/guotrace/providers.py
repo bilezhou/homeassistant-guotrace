@@ -116,6 +116,8 @@ class ParcelProvider(Protocol):
 
     async def async_validate(self) -> ProviderValidation: ...
 
+    async def async_timeline(self, tracking: str) -> list[TrackingEvent] | None: ...
+
     async def async_fetch_snapshot(
         self,
         account_name: str,
@@ -184,6 +186,24 @@ def _snapshot(
     )
 
 
+def _embedded_timeline(row: dict[str, Any]) -> list[TrackingEvent]:
+    """Read explicit logistics arrays on this shipment, never unrelated order text."""
+    for part in (row, _mapping(row.get("shipping")), _mapping(row.get("logistics"))):
+        for key in ("traces", "traceList", "trackList", "logisticsTraceList", "trackingEvents"):
+            events = []
+            for event in _list(part.get(key))[:100]:
+                text = _first(event, ("info", "desc", "content", "context", "text", "trackInfo"))
+                if text:
+                    events.append(TrackingEvent(
+                        time=_first(event, ("time", "ftime", "timestamp", "operateTime", "msgTime")),
+                        text=text,
+                        location=_first(event, ("location", "address")),
+                    ))
+            if events:
+                return events
+    return []
+
+
 class BaseProvider:
     """Small shared base for account-scoped provider clients."""
 
@@ -195,6 +215,10 @@ class BaseProvider:
     @property
     def credential_updates(self) -> dict[str, Any]:
         return {}
+
+    async def async_timeline(self, tracking: str) -> list[TrackingEvent] | None:
+        """None means the platform has no separate lookup for this shipment."""
+        return None
 
     async def _request_json(
         self,
@@ -291,21 +315,19 @@ class PinduoduoClient(BaseProvider):
             {CONF_ACCESS_TOKEN: self._token, CONF_COOKIE: self._cookie},
         )
 
+    async def async_timeline(self, tracking: str) -> list[TrackingEvent]:
+        return await self._detail(tracking)
+
     async def _detail(self, tracking: str) -> list[TrackingEvent]:
         payload = await self._call(
             f"/api/express/shipping/track?tracking_number={tracking}&entry_source=9",
             None,
         )
-        shipping = _mapping(payload.get("shipping"))
-        return [
-            TrackingEvent(
-                time=_first(item, ("time", "ftime")),
-                text=_first(item, ("info", "desc", "content")),
-                location=_first(item, ("location", "address")),
-            )
-            for item in _list(shipping.get("traces"))[:100]
-            if _first(item, ("info", "desc", "content"))
-        ]
+        for section in (payload, _mapping(payload.get("data")), _mapping(payload.get("result"))):
+            events = _embedded_timeline(section)
+            if events:
+                return events
+        return []
 
     async def _orders(self, tab: int) -> list[dict[str, Any]]:
         """Read embedded JSON, without evaluating scripts or using pasted URLs."""
@@ -386,6 +408,7 @@ class PinduoduoClient(BaseProvider):
                 else:
                     item.raw_status = prompt
             item.refresh_status()
+            item.timeline = item.timeline or _embedded_timeline(row)
 
     async def async_fetch_snapshot(
         self,
@@ -438,6 +461,7 @@ class PinduoduoClient(BaseProvider):
                     title=_first(raw, ("goods_name", "goodsName", "product_name")),
                     image_url=_find_image(raw),
                     raw_status=_first(raw, ("status_desc", "status", "shipping_status")) or ("待取件" if code else ""),
+                    timeline=_embedded_timeline(raw),
                     latest_event=_first(raw, ("latest", "track_info", "status_desc")),
                     latest_time=_first(raw, ("update_time", "time")),
                     pickup_code=code,
@@ -461,7 +485,7 @@ class PinduoduoClient(BaseProvider):
             : max(0, detail_limit)
         ]:
             try:
-                parcel.timeline = await self._detail(parcel.tracking_number)
+                parcel.timeline = await self._detail(parcel.tracking_number) or parcel.timeline
                 parcel.refresh_status()
             except CainiaoAuthError:
                 raise
@@ -659,6 +683,7 @@ class FengchaoClient(BaseProvider):
                         last_seen_at=_now(),
                     )
                     parcel.refresh_status()
+                    parcel.timeline = _embedded_timeline(raw)
                     parcels.append(parcel)
         return _snapshot(
             self.platform,
@@ -835,6 +860,10 @@ class XiaomiClient(BaseProvider):
             raise XiaomiSessionRejected() from err
         return ProviderValidation(self.account_id, self.account_hint, self.credential_updates)
 
+    async def async_timeline(self, tracking: str) -> list[TrackingEvent]:
+        raw = getattr(self, "_lookup_fields", {}).get(tracking)
+        return await self._detail(raw) if raw else []
+
     async def _detail(self, raw: dict[str, Any]) -> list[TrackingEvent]:
         payload = await self._post(
             "/cpa/express/v2/query",
@@ -917,6 +946,11 @@ class XiaomiClient(BaseProvider):
                 raise
             except CainiaoError as err:
                 _LOGGER.debug("Unable to enrich Xiaomi parcel %s: %s", parcel.parcel_id, err)
+        fields = ("mailNo", "trackingNumber", "cpCode", "cpName", "shippingName", "name", "provider", "stateNum")
+        self._lookup_fields = {
+            key: {field: raw[field] for field in fields if field in raw}
+            for key, raw in raw_by_tracking.items()
+        }
         return _snapshot(
             self.platform,
             self.account_id,
@@ -966,6 +1000,9 @@ class TaobaoClient(BaseProvider):
     @property
     def credential_updates(self) -> dict[str, str]:
         return {CONF_COOKIE: self._cainiao.cookie_header}
+
+    async def async_timeline(self, tracking: str) -> list[TrackingEvent]:
+        return await self._cainiao.async_timeline(tracking)
 
     async def async_validate(self) -> ProviderValidation:
         """Require a real signed MTOP list call instead of accepting an empty HTML shell."""
@@ -1107,6 +1144,7 @@ class WebOrderClient(BaseProvider):
                     last_seen_at=_now(),
                 )
                 parcel.refresh_status()
+                parcel.timeline = _embedded_timeline(value)
                 existing = parcels.get(tracking.upper())
                 if existing is None or sum(bool(item) for item in parcel.as_dict().values()) > sum(
                     bool(item) for item in existing.as_dict().values()
@@ -1231,6 +1269,8 @@ class WebOrderClient(BaseProvider):
                     latest_event=event or status, last_seen_at=_now(),
                 )
                 parcel.refresh_status()
+                if len(numbers) == 1:
+                    parcel.timeline = _embedded_timeline(row)
                 parcels[number.upper()] = parcel
         snapshot = _snapshot(
             self.platform, self.account_id, account_name, list(parcels.values()),

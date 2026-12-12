@@ -47,6 +47,7 @@ def runtime(monkeypatch):
         "homeassistant.core": SimpleNamespace(HomeAssistant=object),
         "homeassistant.exceptions": SimpleNamespace(ConfigEntryAuthFailed=PermissionError),
         "homeassistant.helpers.aiohttp_client": sessions,
+        "homeassistant.helpers.storage": SimpleNamespace(Store=MagicMock()),
         "homeassistant.helpers.update_coordinator": SimpleNamespace(
             DataUpdateCoordinator=Coordinator, UpdateFailed=RuntimeError
         ),
@@ -232,3 +233,130 @@ async def test_refresh_scope_independent_cooldowns_and_failure(runtime):
     rows = conn.send_result.call_args.args[1]["accounts"]
     assert not rows[0]["stale"] and rows[1]["stale"]
     accounts["outside"].async_refresh_from_card.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_visibility_survives_reload_and_filters_duplicates_and_lookups(runtime):
+    domain = {runtime.DATA_COORDINATORS: {}}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain}, bus=MagicMock())
+    vis = runtime.visibility
+    hidden = domain[vis.DATA_VISIBILITY] = vis.Visibility(hass)
+    store = hidden._store
+    store.async_save = AsyncMock()
+    for key in ("one", "two"):
+        domain[runtime.DATA_COORDINATORS][key] = SimpleNamespace(
+            data=snapshot(runtime, key, "exception"),
+            last_update_success=True,
+            async_timeline=AsyncMock(),
+        )
+    conn = MagicMock()
+    conn.user.is_admin = True
+
+    async def packages(**extra):
+        await runtime.websocket.websocket_packages(hass, conn, {"id": 1, **extra})
+        return conn.send_result.call_args.args[1]
+
+    initial = await packages()
+    assert len(initial["packages"]) == 1
+    row = initial["packages"][0]
+    key = row["visibility_id"]
+    change = {"id": 2, "action": "hide_exceptions", "keys": [key], "entry_ids": ["one"]}
+    await runtime.websocket.websocket_visibility(hass, conn, change)
+    assert store.async_save.call_args.args == ({"hidden": [key]},)
+    assert "private" not in key and len(key) == 64
+    hass.bus.async_fire.assert_called_once_with(vis.EVENT_VISIBILITY)
+    loaded = domain[vis.DATA_VISIBILITY] = vis.Visibility(hass)
+    loaded._store.async_load = AsyncMock(return_value=store.async_save.call_args.args[0])
+    await loaded.async_load()
+    assert key in loaded.hidden
+    for view in ({}, {"entry_ids": ["one"]}, {"entry_ids": ["two"]}):
+        data = await packages(**view)
+        assert not data["packages"] and data["counts"]["total"] == 0
+        assert data["accounts"][0]["counts"]["exception"] == 0
+        assert set(data["hidden_items"][0]) == {"source", "visibility_id", "masked_tracking_number"}
+    summary = await packages(summary_only=True)
+    assert summary["counts"]["exception"] == 0 and key not in json.dumps(summary)
+    assert domain[runtime.DATA_COORDINATORS]["one"].data.counts["exception"] == 1
+    conn.user.is_admin = False
+    assert "hidden_items" not in await packages()
+    query = {"id": 3, "entry_id": "one", "parcel_id": row["parcel_id"]}
+    await runtime.websocket.websocket_timeline(hass, conn, query)
+    assert conn.send_result.call_args.args[1] == {"state": "missing"}
+    domain[runtime.DATA_COORDINATORS]["one"].async_timeline.assert_not_awaited()
+    restore = {**change, "action": "restore"}
+    await runtime.websocket.websocket_visibility(hass, conn, restore)
+    assert key in loaded.hidden and conn.send_error.call_args.args[1] == "unauthorized"
+    conn.user.is_admin = True
+    await runtime.websocket.websocket_visibility(hass, conn, restore)
+    assert not loaded.hidden and (await packages())["counts"]["total"] == 1
+    domain[runtime.DATA_COORDINATORS]["one"].data = snapshot(runtime, "one", "delivered")
+    await runtime.websocket.websocket_visibility(hass, conn, change)
+    assert not loaded.hidden and conn.send_error.call_args.args[1] == "changed"
+    store.async_save.side_effect = OSError("disk full")
+    with pytest.raises(OSError):
+        await loaded.async_change({key}, True)
+    assert not loaded.hidden
+
+
+@pytest.mark.asyncio
+async def test_on_demand_query_is_bound_to_the_current_account(runtime, monkeypatch):
+    entry = SimpleNamespace(
+        title="test", data={"platform": "pdd"}, options={}, async_on_unload=MagicMock()
+    )
+    client = SimpleNamespace(
+        async_timeline=AsyncMock(return_value=[runtime.models.TrackingEvent(text="signed")]),
+        credential_updates={},
+    )
+    monkeypatch.setattr(runtime.coordinator, "create_provider_client", lambda *_: client)
+    coord = runtime.GuoTraceCoordinator(SimpleNamespace(), entry)
+    coord.data = snapshot(runtime, "current", "delivered")
+    parcel = coord.data.parcels[0]
+    wrong = snapshot(runtime, "other").parcels[0]
+    assert await coord.async_timeline(wrong.parcel_id) == {"state": "missing"}
+    client.async_timeline.assert_not_awaited()
+    first = await coord.async_timeline(parcel.parcel_id)
+    assert first["timeline"][0]["text"] == "signed"
+    assert await coord.async_timeline(parcel.parcel_id) == first
+    client.async_timeline.assert_awaited_once_with(parcel.tracking_number)
+    assert not parcel.timeline and coord.data.counts["completed"] == 1
+    coord._timeline_cache.clear()
+    assert (await coord.async_timeline(parcel.parcel_id))["state"] == "busy"
+    coord._next_lookup = 0
+    client.async_timeline.side_effect = runtime.api.CainiaoAuthError("private credentials")
+    assert await coord.async_timeline(parcel.parcel_id) == {"state": "authentication"}
+    coord._stop_lookups()
+    assert await coord.async_timeline(parcel.parcel_id) == {"state": "missing"}
+
+
+@pytest.mark.asyncio
+async def test_provider_details_from_completed_pdd_xiaomi_and_jd(runtime):
+    p = runtime.providers
+    pdd = p.PinduoduoClient(None, {"access_token": "sample"})
+    pdd._call = AsyncMock(
+        return_value={
+            "data": {"shipping": {"traces": [{"time": "2026-01-01", "content": "signed"}]}}
+        }
+    )
+    assert (await pdd.async_timeline("SAMPLE12345"))[0].text == "signed"
+    mi = p.XiaomiClient(None, {"service_token": "sample", "user_id": "user"})
+    mi._list = AsyncMock(
+        return_value=[{"mailNo": "SAMPLE12345", "stateDesc": "已签收", "cpCode": "demo"}]
+    )
+    mi._detail = AsyncMock(return_value=[p.TrackingEvent(text="signed")])
+    await mi.async_fetch_snapshot("demo", detail_limit=0)
+    mi._detail.assert_not_awaited()
+    assert (await mi.async_timeline("SAMPLE12345"))[0].text == "signed"
+    assert await mi.async_timeline("other") == []
+    jd = p.WebOrderClient(None, "jd", {"cookie": "pin=test; thor=sample"})
+    rows = jd._walk_rows(
+        [
+            {
+                "waybillCode": "SAMPLE12345",
+                "traceList": [{"trackInfo": "sent", "operateTime": "2026-01-01"}],
+            }
+        ],
+        "demo",
+    )
+    assert rows[0].timeline[0].text == "sent"
+    assert await jd.async_timeline("SAMPLE12345") is None
+    assert p._embedded_timeline({"children": [{"traces": [{"text": "another order"}]}]}) == []

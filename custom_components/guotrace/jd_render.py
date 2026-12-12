@@ -144,7 +144,21 @@ _DETAILS = r"""(() => {
     if(!text.includes("订单跟踪") && !text.includes("订单信息"))return null;
     const codes=Array.from(text.matchAll(/(?:物流单号|运单号码?|快递单号|运单编号|配送单号|货运单号)\s*[:：]?\s*([A-Za-z0-9-]{8,48})/g),m=>m[1]);
     const carrier=["京东物流","京东快递","顺丰速运","顺丰快递","中通快递","圆通速递","申通快递","韵达快递","极兔速递","邮政快递","德邦快递"].find(v=>text.includes(v)) || "";
-    return {codes,carrier};
+    const traces=[];
+    // Only read individually dated logistics rows. Never assign one order's
+    // progress to multiple shipments or include arbitrary page text.
+    if (new Set(codes).size === 1) {
+        const selectors = ['.track-list li', '#track-list li', '.track-rcol li',
+            '[class*="trackList"] li', '[class*="logisticsTrack"] li', '.track-list tr'];
+        for (const el of document.querySelectorAll(selectors.join(","))) {
+            const row=(el.innerText||"").replace(/\s+/g," ").trim();
+            const match=row.match(/^(\d{4}[-/]\d{1,2}[-/]\d{1,2})\s*(?:星期[一二三四五六日]\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s+(.{2,500})$/);
+            if (!match || !/快递|配送|签收|包裹|揽收|派送|取件|分拣|运送|到达|发出|出库/.test(match[3])) continue;
+            traces.push({time:match[1]+" "+match[2], text:match[3]});
+            if (traces.length >= 100) break;
+        }
+    }
+    return {codes:[...new Set(codes)],carrier,traces};
 })()"""
 
 

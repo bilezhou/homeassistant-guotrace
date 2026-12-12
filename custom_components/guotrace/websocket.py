@@ -10,9 +10,10 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
-from .const import DATA_COORDINATORS, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES
+from .const import DATA_COORDINATORS, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
 from .coordinator import GuoTraceCoordinator
-from .models import count_statuses
+from .models import PROBLEM_STATUSES, count_statuses, mask_tracking_number
+from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 
 
 def _completeness(package: dict[str, Any]) -> tuple[int, int, int]:
@@ -123,6 +124,10 @@ async def websocket_packages(
         )
         refresh_results = dict(zip(targets, results, strict=True))
     statuses = set(msg.get("statuses") or [])
+    visibility = hass.data.get(DOMAIN, {}).get(DATA_VISIBILITY)
+    hidden = visibility.hidden if visibility else frozenset()
+    manage = bool(visibility and connection.user.is_admin and not msg.get("summary_only"))
+    hidden_items = {}
     summary_only = msg.get("summary_only", False)
     account_rows: list[dict[str, Any]] = []
     package_rows: list[dict[str, Any]] = []
@@ -137,6 +142,21 @@ async def websocket_packages(
         warning = snapshot.warning
         if stale:
             warning = "同步失败，保留上次结果。请在设备与服务中检查账号。"
+        visible = []
+        for parcel in snapshot.parcels:
+            key = shipment_key(parcel)
+            if key in hidden:
+                if manage:
+                    hidden_items.setdefault(
+                        key,
+                        {
+                            "visibility_id": key,
+                            "source": snapshot.platform,
+                            "masked_tracking_number": mask_tracking_number(parcel.tracking_number),
+                        },
+                    )
+                continue
+            visible.append(parcel)
         health = {
             "partial": snapshot.partial,
             "stale": stale,
@@ -152,7 +172,7 @@ async def websocket_packages(
                     "parcel_id": parcel.parcel_id,
                     "canonical_status": parcel.canonical_status.value,
                 }
-                for parcel in snapshot.parcels
+                for parcel in visible
             )
             continue
         account_rows.append(
@@ -167,14 +187,16 @@ async def websocket_packages(
                 ),
                 "updated_at": snapshot.updated_at,
                 "warning": warning,
-                "counts": snapshot.counts,
+                "counts": count_statuses(visible),
                 "order_summary": snapshot.order_summary,
                 "untracked_orders": snapshot.untracked_orders,
             }
         )
         revision_parts.append(f"{entry_id}:{snapshot.revision}")
-        for parcel in snapshot.parcels:
+        for parcel in visible:
             row = parcel.as_dict(include_sensitive=True)
+            if manage:
+                row["visibility_id"] = shipment_key(parcel)
             row["_entry_id"] = entry_id
             package_rows.append(row)
     package_rows = _deduplicate(package_rows)
@@ -207,11 +229,88 @@ async def websocket_packages(
             "accounts": account_rows,
             "counts": count_statuses(package_rows),
             "packages": package_rows,
+            **({"hidden_items": list(hidden_items.values())} if manage else {}),
         },
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_TYPE_TIMELINE,
+        vol.Required("entry_id"): str,
+        vol.Required("parcel_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_timeline(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Resolve opaque parcel IDs locally. Never accept a caller-supplied waybill."""
+    coordinators = hass.data.get(DOMAIN, {}).get(DATA_COORDINATORS, {})
+    coordinator = coordinators.get(msg["entry_id"])
+    result = {"state": "missing"}
+    if coordinator is not None:
+        visibility = hass.data[DOMAIN].get(DATA_VISIBILITY)
+        parcel = (
+            next((p for p in coordinator.data.parcels if p.parcel_id == msg["parcel_id"]), None)
+            if coordinator.data
+            else None
+        )
+        if parcel and (not visibility or shipment_key(parcel) not in visibility.hidden):
+            result = await coordinator.async_timeline(msg["parcel_id"])
+        if coordinators.get(msg["entry_id"]) is not coordinator or (
+            visibility and parcel and shipment_key(parcel) in visibility.hidden
+        ):
+            result = {"state": "missing"}
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/visibility",
+        vol.Required("action"): vol.In(["hide", "restore", "hide_exceptions"]),
+        vol.Required("keys"): vol.All([str], vol.Length(min=1, max=500)),
+        vol.Optional("entry_ids"): [str],
+    }
+)
+@websocket_api.async_response
+async def websocket_visibility(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Change shared dashboard visibility without modifying provider or sensor data."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "需要管理员权限")
+        return
+    domain = hass.data[DOMAIN]
+    visibility = domain[DATA_VISIBILITY]
+    coordinators = domain[DATA_COORDINATORS]
+    keys = set(msg["keys"])
+    valid = set()
+    for entry_id in set(msg.get("entry_ids") or coordinators):
+        coordinator = coordinators.get(entry_id)
+        if not coordinator or not coordinator.data:
+            continue
+        for parcel in coordinator.data.parcels:
+            if (
+                msg["action"] == "hide_exceptions"
+                and parcel.canonical_status not in PROBLEM_STATUSES
+            ):
+                continue
+            valid.add(shipment_key(parcel))
+    if not keys or not keys <= valid:
+        connection.send_error(msg["id"], "changed", "包裹已变更，请刷新列表后重试")
+        return
+    changed = await visibility.async_change(keys, msg["action"] != "restore")
+    connection.send_result(msg["id"], {"changed": changed})
+    if changed:
+        hass.bus.async_fire(EVENT_VISIBILITY)
 
 
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the command exactly once per Home Assistant process."""
 
     websocket_api.async_register_command(hass, websocket_packages)
+    websocket_api.async_register_command(hass, websocket_timeline)
+    websocket_api.async_register_command(hass, websocket_visibility)

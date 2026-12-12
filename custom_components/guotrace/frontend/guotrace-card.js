@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.0";
+const CARD_VERSION = "0.8.1";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -463,7 +463,7 @@ class GuoTraceCard extends HTMLElement {
         show_status_filter: "显示状态筛选",
         show_refresh: "显示刷新按钮",
         show_images: "显示商品图片",
-        show_timeline: "允许展开物流轨迹",
+        show_timeline: "显示物流弹窗入口",
         show_account: "显示所属账号",
         show_platform: "显示平台",
         show_carrier: "显示快递公司",
@@ -622,6 +622,7 @@ class GuoTraceCard extends HTMLElement {
   set hass(value) {
     const first = !this._hass;
     this._hass = value;
+    this._watchVisibility();
     const signature = this._revisionSignature(value);
     if (first || signature !== this._stateSignature) {
       this._stateSignature = signature;
@@ -635,7 +636,34 @@ class GuoTraceCard extends HTMLElement {
     return this._hass;
   }
 
+  _watchVisibility() {
+    const connection = this._hass?.connection;
+    if (!this.isConnected || !connection?.subscribeEvents || this._watchConnection === connection) return;
+    this._unwatchVisibility();
+    this._watchConnection = connection;
+    this._watchPromise = connection.subscribeEvents(() => {
+      if (this.isConnected && connection === this._watchConnection) this._reloadVisibility();
+    }, "guotrace_visibility_changed").catch(() => null);
+  }
+
+  _unwatchVisibility() {
+    this._watchConnection = null;
+    this._watchPromise?.then(remove => remove?.()).catch(() => {});
+    this._watchPromise = null;
+  }
+
+  _reloadVisibility() {
+    this._closeDetails();
+    this._requestSerial++;
+    this._loading = this._loaded = false;
+    this._comparison = null;
+    this._payload = {accounts: [], packages: [], counts: {}};
+    this._render();
+    this._scheduleLoad(true);
+  }
+
   connectedCallback() {
+    this._watchVisibility();
     clearInterval(this._labelTimer);
     this._labelTimer = setInterval(this._updateLabel, 60000);
     if (!this._resizeObserver && "ResizeObserver" in window) {
@@ -651,6 +679,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._unwatchVisibility();
     if (this._loadTimer) window.clearTimeout(this._loadTimer);
     this._loadTimer = null;
     this._requestSerial += 1;
@@ -865,6 +894,7 @@ class GuoTraceCard extends HTMLElement {
       const packages = Array.isArray(response?.packages) ? response.packages : [];
       this._payload = {
         revision: response?.revision ?? Date.now(),
+        hidden_items: Array.isArray(response?.hidden_items) ? response.hidden_items : [],
         accounts: accounts.filter(a => !allowed.size || allowed.has(accountId(a))),
         counts: response?.counts && typeof response.counts === "object" ? response.counts : {},
         packages: packages.filter(p => !allowed.size || (allowed.has(normalizedText(p.entry_id || p.account_id)) &&
@@ -1271,6 +1301,7 @@ class GuoTraceCard extends HTMLElement {
         <div class="card-shell">
           ${header}
           ${this._tools(selectedAccounts)}
+          ${this._managementBar()}
           ${this._visibilityFilter()}
           ${statusNavigation}
           ${notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}</div>`).join("")}
@@ -1367,10 +1398,7 @@ class GuoTraceCard extends HTMLElement {
     const displayTracking = this._config.show_tracking
       ? (this._config.show_tracking_number ? tracking : masked)
       : "";
-    const events = Array.isArray(parcel.timeline) ? parcel.timeline : [];
-    const timeline = events.length && events.every(event => timestamp(event.time))
-      ? [...events].sort((a, b) => timestamp(b.time) - timestamp(a.time))
-      : events;
+    const eventCount = Array.isArray(parcel.timeline) ? parcel.timeline.length : 0;
     const thumbnail = image
       ? `<img src="${escapeHTML(image)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="">`
       : PARCEL_PLACEHOLDER;
@@ -1397,12 +1425,11 @@ class GuoTraceCard extends HTMLElement {
     const latestEvent = this._config.show_event
       ? `<p class="latest-event">${escapeHTML(latest)}${this._config.show_location && location ? `<small>${escapeHTML(location)}</small>` : ""}</p>`
       : "";
-    const timelineBlock = (this._config.show_timeline || (detail && this._config.show_event)) && timeline.length
-      ? `<details class="timeline" data-key="${escapeHTML(parcel.parcel_id)}" ${detail ? "open" : ""}><summary>查看完整物流轨迹 <span>${timeline.length}</span></summary><ol>${timeline.map((event, index) => {
-          const text = eventText(event.text || event.description || event.status) || "物流更新";
-          const eventLocation = this._config.show_location && normalizedText(event.location);
-          return `<li class="${index === 0 ? "latest" : ""}"><time>${escapeHTML(formatDateTime(event.time) || "时间未知")}</time><p>${escapeHTML(text)}</p>${eventLocation ? `<small>${escapeHTML(eventLocation)}</small>` : ""}</li>`;
-        }).join("")}</ol></details>`
+    const timelineBlock = !detail && this._config.show_timeline
+      ? `<button type="button" class="timeline-open" aria-haspopup="dialog">
+          ${eventCount > 1 ? "查看完整物流轨迹" : "查看物流信息"}
+          ${eventCount ? `<small>${eventCount} 条</small>` : ""}<span aria-hidden="true">›</span>
+        </button>`
       : "";
     const canOpen = !detail && this._config.show_details;
     const reason = status === "exception" || status === "unknown";
@@ -1419,7 +1446,6 @@ class GuoTraceCard extends HTMLElement {
         ${hint}
         ${pickup}
         ${timelineBlock}
-        ${detail && !timelineBlock && this._config.show_event ? '<p class="muted">暂无更多轨迹，以上为最新物流信息。</p>' : ""}
       </div>
     </article>`;
   }
@@ -1448,14 +1474,176 @@ class GuoTraceCard extends HTMLElement {
     this._dialog = null;
   }
 
+  _managementBar() {
+    if (!this._hass?.user?.is_admin || this._overview || !this._loaded) return "";
+    const hidden = this._payload.hidden_items?.length || 0;
+    const visible = this._accountFilteredPackages().filter(p => p.visibility_id);
+    const issues = visible.filter(p => canonicalStatus(p) === "exception").length;
+    const canSelect = visible.some(p => this._activeStatus === "all" || canonicalStatus(p) === this._activeStatus);
+    if (!canSelect && !issues && !hidden) return "";
+    return `<div class="manage-bar">
+      ${canSelect ? '<button type="button" data-manage="hide">管理包裹</button>' : ""}
+      ${issues ? `<button type="button" data-manage="hide_exceptions">清理异常 · ${issues}</button>` : ""}
+      ${hidden ? `<button type="button" data-manage="restore">已隐藏 · ${hidden}</button>` : ""}
+    </div>`;
+  }
+
+  _manage(action, single = null) {
+    if (!this._hass?.user?.is_admin || this._config.display_mode === "summary") return;
+    const restore = action === "restore";
+    const issues = action === "hide_exceptions";
+    const rows = single ? [single] : restore ? this._payload.hidden_items || [] :
+      this._accountFilteredPackages().filter(p => p.visibility_id && (issues
+        ? canonicalStatus(p) === "exception"
+        : this._activeStatus === "all" || canonicalStatus(p) === this._activeStatus));
+    if (!rows.length) return;
+    const title = restore ? "恢复已隐藏包裹" : issues ? "清理异常包裹" : "隐藏包裹";
+    this._closeDetails();
+    const dialog = this._showDialog(title, `
+      <div class="manage-body">
+        <p>${restore ? "恢复后，同一运单将在裹迹卡片中重新显示。" :
+          "从所有裹迹卡片隐藏所选运单，包括其他账号中的同一运单。可在「已隐藏」恢复。平台订单与传感器保持不变。"}</p>
+        ${rows.length > 500 ? "<p>每次最多处理 500 件，确认后可继续处理剩余包裹。</p>" : ""}
+        ${rows.length > 1 ? '<label class="select-all"><input type="checkbox"> 全选本页</label>' : ""}
+        <div class="manage-list">${rows.slice(0,500).map((p,i) => {
+          const source = this._config.show_platform ? PLATFORM_NAMES[p.source] || "" : "";
+          const suffix = this._config.show_tracking ? p.masked_tracking_number || maskTracking(p.tracking_number) : "";
+          const label = restore ? [source,suffix].filter(Boolean).join(" · ") || `包裹 ${i+1}` :
+            normalizedText(p.title) || "快递包裹";
+          return `<label><input type="checkbox" value="${i}" ${single ? "checked" : ""}>
+            <span>${escapeHTML(label)}${!restore ? `<small>${escapeHTML([source, suffix].filter(Boolean).join(" · "))}</small>` : ""}</span></label>`;
+        }).join("")}</div>
+        <p class="manage-error" role="alert"></p>
+        <footer><button type="button" class="cancel">取消</button>
+        <button type="button" class="apply"></button></footer>
+      </div>`);
+    const boxes = [...dialog.querySelectorAll(".manage-list input")];
+    const selectAll = dialog.querySelector(".select-all input");
+    const apply = dialog.querySelector(".apply");
+    const selected = () => boxes.filter(b => b.checked).map(b => rows[Number(b.value)].visibility_id);
+    const update = () => {
+      const count = selected().length;
+      if (selectAll) {
+        selectAll.checked = count === boxes.length;
+        selectAll.indeterminate = count > 0 && count < boxes.length;
+      }
+      apply.disabled = !count;
+      apply.textContent = `确认${restore ? "恢复" : "隐藏"} ${count} 件`;
+    };
+    selectAll?.addEventListener("change", () => {
+      boxes.forEach(b => { b.checked = selectAll.checked; });
+      update();
+    });
+    boxes.forEach(b => b.addEventListener("change", update));
+    update();
+    dialog.querySelector(".cancel").onclick = () => dialog.close();
+    apply.onclick = async () => {
+      const keys = selected();
+      if (!keys.length || apply.disabled) return;
+      apply.disabled = true;
+      boxes.forEach(b => { b.disabled = true; });
+      if (selectAll) selectAll.disabled = true;
+      const msg = { type: "guotrace/visibility", action, keys };
+      if (this._activeAccount !== "all") msg.entry_ids = [this._activeAccount];
+      else if (this._config.entry_ids.length) msg.entry_ids = [...this._config.entry_ids];
+      try {
+        await this._hass.callWS(msg);
+        if (this._dialog === dialog) this._reloadVisibility();
+      } catch {
+        if (this._dialog !== dialog) return;
+        dialog.querySelector(".manage-error").textContent = "保存失败，请检查管理员权限并刷新后重试。";
+        boxes.forEach(b => { b.disabled = false; });
+        if (selectAll) selectAll.disabled = false;
+        update();
+      }
+    };
+  }
+
+  _timelineHTML(events, state = "ready", retry = 0) {
+    const rows = events.filter(e => e && typeof e === "object");
+    if (rows.every(e => timestamp(e.time))) rows.sort((a, b) => timestamp(b.time) - timestamp(a.time));
+    const messages = {
+      loading: "正在向当前账号查询物流…",
+      missing: "当前账号中找不到这件包裹，请关闭后刷新账号。",
+      busy: `查询较频繁，请在 ${Math.max(1, Number(retry) || 1)} 秒后重试。`,
+      authentication: "登录已失效，请在设备与服务中重新认证此账号。",
+      verification: "平台需要验证，请先打开官方应用确认。",
+      unsupported: "此平台仅提供已同步的信息，暂无更多轨迹。",
+      empty: "平台本次未返回更多物流轨迹。",
+      unavailable: "暂时无法查询物流，请稍后重试。",
+    };
+    const note = Object.hasOwn(messages, state) ? messages[state] : "";
+    const retryable = ["busy", "unavailable"].includes(state);
+    return `<h3>物流轨迹${rows.length ? `<span>${rows.length} 条</span>` : ""}</h3>
+      ${note ? `<p class="trace-note" role="status">${escapeHTML(note)}
+        ${retryable ? '<button type="button" class="trace-retry">重试</button>' : ""}</p>` : ""}
+      ${rows.length ? `<ol>${rows.map((event, index) => {
+        const text = eventText(event.text || event.description || event.status) || "物流更新";
+        const location = this._config.show_location && normalizedText(event.location);
+        return `<li class="${index === 0 ? "latest" : ""}">
+          <time>${escapeHTML(formatDateTime(event.time) || "时间未知")}</time>
+          <p>${escapeHTML(text)}</p>${location ? `<small>${escapeHTML(location)}</small>` : ""}
+        </li>`;
+      }).join("")}</ol>` : ""}`;
+  }
+
+  async _loadTimeline(dialog, parcel) {
+    const section = dialog.querySelector(".timeline");
+    if (!section || this._dialog !== dialog) return;
+    const events = Array.isArray(parcel.timeline) ? parcel.timeline : [];
+    if (events.length > 1) {
+      section.innerHTML = this._timelineHTML(events);
+      return;
+    }
+    const entry = parcel.entry_id;
+    if (!entry || !parcel.parcel_id || !this._hass?.callWS ||
+        (this._activeAccount !== "all" && this._activeAccount !== entry) ||
+        (this._config.entry_ids.length && !this._config.entry_ids.includes(entry))) {
+      section.innerHTML = this._timelineHTML(events, "missing");
+      return;
+    }
+    section.innerHTML = this._timelineHTML(events, "loading");
+    let result;
+    try {
+      result = await this._hass.callWS({
+        type: "guotrace/timeline", entry_id: entry, parcel_id: parcel.parcel_id,
+      });
+    } catch {
+      result = {state: "unavailable"};
+    }
+    if (this._dialog !== dialog || !dialog.open) return;
+    const fetched = Array.isArray(result?.timeline) ? result.timeline : [];
+    const state = result?.state || "unavailable";
+    const unique = new Set();
+    const combined = [...fetched, ...events].filter(event => {
+      if (!event) return false;
+      const key = JSON.stringify([event.time, event.text, event.location]);
+      if (unique.has(key)) return false;
+      unique.add(key);
+      return true;
+    });
+    section.innerHTML = this._timelineHTML(combined, state, result?.retry_after);
+    section.querySelector(".trace-retry")?.addEventListener("click", () => this._loadTimeline(dialog, parcel));
+  }
+
   _openDetails(parcel) {
     if (!parcel || this._dialog) return;
+    const showTrace = this._config.show_timeline || this._config.show_event;
+    const canHide = this._hass?.user?.is_admin && parcel.visibility_id;
+    const dialog = this._showDialog("包裹详情", `
+      ${this._renderParcel(parcel, true)}
+      ${canHide ? '<button class="hide-one" type="button">隐藏此包裹</button>' : ""}
+      ${showTrace ? '<section class="timeline" aria-label="物流轨迹"></section>' : ""}`);
+    dialog.querySelector(".hide-one")?.addEventListener("click", () => this._manage("hide", parcel));
+    if (showTrace) this._loadTimeline(dialog, parcel);
+  }
+
+  _showDialog(title, body) {
     const dialog = document.createElement("dialog");
     this._dialog = dialog;
     dialog.className = "parcel-detail";
-    dialog.setAttribute("aria-label", "包裹详情");
-    dialog.innerHTML = `<div class="detail-bar"><strong>包裹详情</strong><button aria-label="关闭" type="button" autofocus>×</button></div>
-      ${this._renderParcel(parcel, true)}`;
+    dialog.setAttribute("aria-label", title);
+    dialog.innerHTML = `<div class="detail-bar"><strong>${escapeHTML(title)}</strong><button aria-label="关闭" type="button" autofocus>×</button></div>${body}`;
     dialog.querySelector("button").onclick = () => dialog.close();
     dialog.addEventListener("click", event => {
       if (event.target !== dialog) return;
@@ -1471,10 +1659,14 @@ class GuoTraceCard extends HTMLElement {
     dialog.querySelector("img")?.addEventListener("error", e => e.target.replaceWith(PARCEL_PLACEHOLDER), {once:true});
     this.shadowRoot.append(dialog);
     dialog.showModal();
+    return dialog;
   }
 
   _bindEvents(parcels = []) {
     const root = this.shadowRoot;
+    root.querySelectorAll("[data-manage]").forEach(button => {
+      button.addEventListener("click", () => this._manage(button.dataset.manage));
+    });
     const search = root.querySelector(".search");
     const applySearch = () => {
       if (!search || search.value === this._query) return;
@@ -1497,8 +1689,10 @@ class GuoTraceCard extends HTMLElement {
       this._activeStatus = "delivered";
       this._render();
     });
-    root.querySelectorAll(".parcel-open").forEach((btn, i) => {
-      btn.addEventListener("click", () => this._openDetails(parcels[i]));
+    root.querySelectorAll(".parcel").forEach((row, i) => {
+      row.querySelectorAll(".parcel-open, .timeline-open").forEach(button => {
+        button.addEventListener("click", () => this._openDetails(parcels[i]));
+      });
     });
     this.shadowRoot.querySelectorAll(".status-chip").forEach((button) => {
       button.addEventListener("click", () => {
@@ -1648,18 +1842,24 @@ class GuoTraceCard extends HTMLElement {
       .pickup-icon { color: var(--gt-accent); font-weight: 800; }
       .pickup span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pickup strong { margin-left: auto; color: var(--gt-accent); font-size: 16px; letter-spacing: .08em; white-space: nowrap; }
-      .timeline { margin-top: 8px; border-top: 1px dashed var(--gt-border); }
-      .timeline summary { min-height: 40px; display: flex; align-items: center; gap: 5px; color: var(--gt-accent); cursor: pointer; font-size: 12px; list-style: none; }
-      .timeline summary::-webkit-details-marker { display: none; }
-      .timeline summary::after { content: "⌄"; margin-left: auto; transition: transform .2s ease; }
-      .timeline[open] summary::after { transform: rotate(180deg); }
-      .timeline summary span { color: var(--gt-muted); }
+      .timeline-open { position:relative; z-index:2; display:flex; align-items:center; gap:6px; width:100%; margin-top:8px;
+        padding:8px 0 0; min-height:38px; background:none; color:var(--gt-accent); cursor:pointer; font-size:13px;
+        border:0; border-top:1px dashed var(--gt-border); text-align:left; }
+      .timeline-open span { margin-left:auto; font-size:20px; }
+      .timeline-open small { flex:none; color:var(--gt-muted); }
+      .timeline { margin-top:16px; border-top:1px solid var(--gt-border); overflow-wrap:anywhere; }
+      .timeline h3 { display:flex; align-items:center; gap:10px; font-size:16px; margin:18px 0; }
+      .timeline h3 span { font-weight:normal; font-size:12px; color:var(--gt-muted); }
+      .timeline .trace-note { color:var(--gt-muted); margin:10px 0 18px; }
+      .trace-retry { border:none; background:var(--gt-accent-soft); color:var(--gt-accent); cursor:pointer; padding:7px 14px; border-radius:10px; }
       .timeline ol { margin: 0 0 4px 5px; padding: 0 0 0 18px; border-left: 1px solid color-mix(in srgb, var(--gt-accent) 25%, transparent); list-style: none; }
       .timeline li { position: relative; padding: 0 0 12px 2px; }
       .timeline li::before { content: ""; position: absolute; left: -23px; top: 3px; width: 8px; height: 8px; border: 2px solid var(--gt-surface); border-radius: 50%; background: var(--gt-muted); box-shadow: 0 0 0 1px var(--gt-border); }
       .timeline li.latest::before { background: var(--gt-accent); }
-      .timeline time, .timeline small { color: var(--gt-muted); font-size: 10px; }
-      .timeline p { margin: 2px 0; font-size: 12px; line-height: 1.42; }
+      .timeline time, .timeline small { color: var(--gt-muted); font-size: 12px; }
+      .timeline p { margin: 4px 0; font-size: 14px; line-height: 1.65; }
+      .timeline li.latest time { color: var(--gt-accent); font-weight: 600; }
+      .timeline li.latest p { font-weight: 600; }
       .message-state { min-height: 210px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 26px; text-align: center; }
       .message-state > div { width: 60px; height: 60px; display: grid; place-items: center; border-radius: 20px; background: var(--gt-accent-soft); font-size: 30px; }
       .message-state h3 { margin: 13px 0 4px; font-size: 15px; }
@@ -1732,7 +1932,6 @@ class GuoTraceCard extends HTMLElement {
       .parcel { position: relative; }
       .parcel-open { position: absolute; inset: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; z-index: 1; }
       .parcel-open:hover { background: color-mix(in srgb, var(--gt-accent) 5%, transparent); }
-      .timeline { position: relative; z-index: 2; }
       .status-exception .status-label, .reason { color: var(--error-color, #df5647); }
       .status-exception .status-label i { background: var(--error-color, #df5647); }
       .status-ready_for_pickup .status-label, .overview [data-status="ready_for_pickup"]:not(.selected) { color: var(--success-color, #19936b); }
@@ -1762,12 +1961,28 @@ class GuoTraceCard extends HTMLElement {
       .health li { display:flex; flex-wrap:wrap; justify-content:space-between; padding:6px; gap:6px; font-size:13px; overflow-wrap:anywhere; }
       .health li span { color:var(--gt-muted); }
       .reason, .muted { margin:5px 0; font-size:13px; }
-      .parcel-detail { width:min(540px,94vw); max-height:85dvh; overflow:auto; overscroll-behavior:contain; padding:0 16px 16px; background:var(--gt-surface); color:var(--primary-text-color); border:1px solid var(--gt-border); border-radius:20px; --gt-title-lines:20; --gt-event-lines:50; --gt-font-scale:1; --gt-image-size:76px; }
+      .parcel-detail { width:min(640px,94vw); max-width:94vw; max-height:86dvh; overflow:auto; overscroll-behavior:contain; padding:0 16px 16px; background:var(--gt-surface); color:var(--primary-text-color); border:1px solid var(--gt-border); border-radius:20px; --gt-title-lines:20; --gt-event-lines:50; --gt-font-scale:1; --gt-image-size:76px; }
+      .manage-bar { display:flex; flex-wrap:wrap; gap:6px; padding:0 var(--gt-card-padding) 8px; }
+      .manage-bar button, .hide-one, .manage-body button { background:transparent; color:var(--gt-accent); border:1px solid var(--gt-border);
+        border-radius:10px; padding:7px 12px; font:inherit; font-size:13px; cursor:pointer; min-height:36px; }
+      .manage-bar button:hover, .hide-one:hover { background:var(--gt-accent-soft); }
+      .hide-one { margin-top:12px; }
+      .manage-body { font-size:14px; overflow-wrap:anywhere; }
+      .manage-body p { margin:4px 0 12px; color:var(--gt-muted); line-height:1.6; }
+      .manage-body label { display:flex; gap:10px; align-items:center; padding:12px 0; border-bottom:1px solid var(--gt-border); cursor:pointer; }
+      .manage-body input { width:18px; height:18px; flex:none; accent-color:var(--gt-accent); }
+      .manage-body small { display:block; margin-top:4px; color:var(--gt-muted); }
+      .manage-body footer { position:sticky; bottom:-16px; padding:12px 0; background:var(--gt-surface); display:flex; justify-content:flex-end; gap:10px; }
+      .manage-body .apply { background:var(--gt-accent-soft); font-weight:600; }
+      .manage-body .apply:disabled { opacity:.5; cursor:default; }
+      .manage-body .manage-error { color:var(--error-color,#d64c48); }
       .parcel-detail::backdrop { background:rgba(0,0,0,.5); }
       .detail-bar { position:sticky; top:0; z-index:3; background:var(--gt-surface); padding:6px 0; }
       .detail-bar button { font-size:26px; width:38px; justify-content:center; }
-      .parcel-detail .parcel { display:grid; grid-template-columns:minmax(0,1fr); background:none; border:none; padding:0; }
-      .parcel-detail .parcel-image { width:100%; height:150px; background:transparent; border:none; }
+      .parcel-detail .parcel { display:flex; align-items:flex-start; gap:14px; background:none; border:none; padding:0; }
+      .parcel-detail .parcel-content { flex:1; min-width:0; overflow-wrap:anywhere; }
+      @media (max-width: 400px) { .parcel-detail .parcel { flex-direction:column; } }
+      .parcel-detail .parcel-image { width:76px; height:76px; flex:none; border-radius:14px; }
       .parcel-detail .parcel-image img { object-fit:contain; }
       .parcel-detail .parcel h4, .parcel-detail .latest-event { display:block; overflow:visible; }
       .parcel-detail .parcel-title-row { flex-wrap:wrap; }

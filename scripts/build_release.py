@@ -24,6 +24,7 @@ MODULES = (
     "providers",
     "qr_login",
     "sensor",
+    "visibility",
     "web_login",
     "websocket",
     "xiaomi_qr",

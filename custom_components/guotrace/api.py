@@ -623,6 +623,11 @@ class CainiaoClient:
             "signed_time": signed_time,
         }
 
+    async def async_timeline(self, tracking_number: str) -> list[TrackingEvent]:
+        """Read a selected shipment without changing the list's current status."""
+        detail = await self._async_detail(tracking_number)
+        return detail.get("timeline") or []
+
     async def _async_detail(self, tracking_number: str) -> dict[str, Any]:
         first: dict[str, Any] = {}
         try:

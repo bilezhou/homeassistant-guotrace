@@ -122,7 +122,10 @@ assert.equal(recent._visiblePackages().length, 2);
 assert.ok(!recent.shadowRoot.innerHTML.includes("已显示前"));
 assert.equal(all._visiblePackages().length, 128);
 const eventList = [{time:ago(3),text:"OLDER"}, {time:ago(1),text:"NEWER"}];
-const timelineHTML = all._renderParcel({...signed,timeline:eventList});
+const tile = all._renderParcel({...signed,timeline:eventList});
+assert.ok(tile.includes('class="timeline-open"') && !tile.includes("OLDER"));
+assert.ok(!tile.includes('<details class="timeline"'));
+const timelineHTML = all._timelineHTML(eventList);
 assert.ok(timelineHTML.indexOf("NEWER") < timelineHTML.indexOf("OLDER"));
 assert.equal(eventList[0].text,"OLDER");
 console.log("CARD_FULL_HISTORY_AND_PER_CARD_DAYS_OK");
@@ -218,7 +221,8 @@ console.log("CARD_OVERVIEW_AND_PRIVACY_OK");
     {type:"guotrace/packages",entry_ids:["b"]}]);
   assert.equal(view._latestUpdate(),b.updated_at);
   assert.ok(html().includes('value="a"') && html().includes('value="b" selected'));
-  assert.ok(html().includes("SECOND_TITLE") && html().includes("SECOND_EVENT") && html().includes("SECOND_CODE"));
+  assert.ok(html().includes("SECOND_TITLE") && !html().includes("SECOND_EVENT") && html().includes("SECOND_CODE"));
+  assert.ok(view._timelineHTML(view._payload.packages[0].timeline).includes("SECOND_EVENT"));
   assert.ok(!html().includes("FIRST_") && !html().includes(url));
   assert.equal(view._statusCounts().ready_for_pickup,1);
   assert.equal(view._statusCounts().delivered,0);
@@ -382,4 +386,51 @@ test("summary rejects a legacy response without loading private details", async 
   assert.equal(requests, 1);
   assert.ok(!view._loaded && !JSON.stringify(view._payload).includes("SECRET"));
   assert.match(view.shadowRoot.innerHTML, /无法读取统计/);
+});
+
+test("late timeline results cannot update a different dialog or query another account", async () => {
+  const view = freshCard();
+  view.setConfig({entry_ids:["a","b"],show_location:false});
+  view._activeAccount="b";
+  const calls=[];
+  let reply;
+  view._hass={callWS: msg=>{calls.push(msg);return new Promise(resolve=>{reply=resolve;});}};
+  const section={innerHTML:"",querySelector(){return null;}};
+  const dialog=view._dialog={open:true,querySelector(){return section;}};
+  await view._loadTimeline(dialog,{entry_id:"a",parcel_id:"other"});
+  assert.equal(calls.length,0);
+  const parcel={entry_id:"b",parcel_id:"demo",timeline:[]};
+  const pending=view._loadTimeline(dialog,parcel);
+  assert.deepEqual(calls,[{type:"guotrace/timeline",entry_id:"b",parcel_id:"demo"}]);
+  view._dialog={};
+  reply({state:"ready",timeline:[{text:"PRIVATE_OLD"}]});
+  await pending;
+  assert.ok(!section.innerHTML.includes("PRIVATE_OLD"));
+  view._dialog=dialog;
+  const second=view._loadTimeline(dialog,parcel);
+  reply({state:"ready",timeline:[{text:"<sample>",location:"PRIVATE_LOCATION"}]});
+  await second;
+  assert.ok(section.innerHTML.includes("&lt;sample&gt;"));
+  assert.ok(!section.innerHTML.includes("PRIVATE_LOCATION"));
+  await view._loadTimeline(dialog,{...parcel,timeline:eventList});
+  assert.equal(calls.length,2);
+  assert.match(section.innerHTML,/NEWER/);
+});
+
+test("management controls require an administrator and respect account filters", () => {
+  const view=freshCard();
+  view.setConfig({display_mode:"full"});
+  view._loaded=true;
+  view._payload={accounts:[],hidden_items:[{visibility_id:"test"}],packages:[
+    {entry_id:"a",canonical_status:"exception",visibility_id:"1"},
+    {entry_id:"b",canonical_status:"returned",visibility_id:"2"},
+  ]};
+  view._activeAccount="a";
+  view._hass={user:{is_admin:false}};
+  assert.equal(view._managementBar(),"");
+  view._hass.user.is_admin=true;
+  assert.match(view._managementBar(),/清理异常 · 1/);
+  assert.match(view._managementBar(),/已隐藏 · 1/);
+  view.setConfig({display_mode:"summary"});
+  assert.doesNotMatch(view.shadowRoot.innerHTML,/data-manage/);
 });

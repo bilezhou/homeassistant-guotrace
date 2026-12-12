@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util.yaml import load_yaml
 
 from custom_components.guotrace import config_flow, diagnostics, sensor
+from custom_components.guotrace.visibility import Visibility
 
 
 async def main(directory: str) -> None:
@@ -19,6 +20,15 @@ async def main(directory: str) -> None:
     hass = HomeAssistant(directory)
     print("Home Assistant", version("homeassistant"))
     assert hass.config.config_dir == directory
+    visibility = Visibility(hass)
+    await visibility.async_load()
+    assert not visibility.hidden
+    sample = "a" * 64
+    assert await visibility.async_change({sample}, True) == 1
+    restored = Visibility(hass)
+    await restored.async_load()
+    assert restored.hidden == {sample}
+    assert await restored.async_change({sample}, False) == 1
     assert diagnostics.async_get_config_entry_diagnostics and sensor.async_setup_entry
     assert issubclass(config_flow.GuoTraceOptionsFlow, config_entries.OptionsFlow)
     if hasattr(config_entries, "OptionsFlowWithReload"):

@@ -7,10 +7,10 @@
     <a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=guotrace"><img src="assets/add-guotrace.svg" alt="一键添加裹迹集成" width="200" height="46"></a>
   </p>
   <p>先在 HACS 确认添加并下载 → 重启 Home Assistant → 再点「一键添加裹迹集成」登录。</p>
-  <p><a href="#安装">安装</a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/automation.md">取件提醒</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新记录</a></p>
+  <p><a href="#安装">安装</a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/automation.md">取件提醒</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 </div>
 
-**v0.8.0** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
+**v0.8.1** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
 
 出门前看一眼待取件数，回家时顺路把包裹带上。家人用不同平台下单，可以在一张卡片上看物流。同一运单在「全部账号」只算一件，切换到具体账号时只看该账号的记录。
 
@@ -59,7 +59,7 @@
 2. 以 `/config` 为例，确认文件路径是 `/config/custom_components/guotrace/manifest.json`，避免多套一层文件夹。
 3. 重启 Home Assistant，再继续[添加账号](#添加账号)。
 
-**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.0`。回退前可将 `summary` 卡片改回 `overview`。
+**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.1`。回退前可将 `summary` 卡片改回 `overview`。
 
 ## 添加账号
 
@@ -77,6 +77,12 @@
 | 小米快递 | 小米账号扫码或手动导入 | 建议填写已绑定的收件手机号，查件范围由小米服务决定 |
 
 平台返回的包裹范围、图片和物流详情可能不同。裹迹每 15 分钟自动同步，每个账号每分钟可手动同步一次。默认展示平台本次返回的所有包裹，卡片可单独设置已完成包裹的显示天数。[如何区分多个账号的包裹](docs/dashboard.md#如何区分多个账号的包裹) · [扫码与同步排查](docs/troubleshooting.md)
+
+## 查看物流与清理包裹
+
+点击快递下方的 **查看完整物流轨迹** 或 **查看物流信息**，在弹窗里查看时间线。只有一条或没有轨迹时，裹迹会尝试从该账号补查，平台只提供订单状态时会说明原因。
+
+**不方便显示的快递**可以在详情弹窗点「隐藏此包裹」。管理员也可以在完整仪表盘点「管理包裹」批量选择，或点「清理异常」只处理异常件。隐藏的运单可以从「已隐藏」恢复。[了解作用范围与平台限制](docs/dashboard.md#物流弹窗与隐藏包裹)
 
 ## 手动刷新快递
 

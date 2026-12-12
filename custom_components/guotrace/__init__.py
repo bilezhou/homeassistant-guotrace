@@ -21,6 +21,7 @@ from .const import (
 )
 from .coordinator import GuoTraceCoordinator
 from .frontend import async_register_frontend
+from .visibility import DATA_VISIBILITY, Visibility
 from .websocket import async_register_websocket
 
 
@@ -29,6 +30,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
     domain_data = hass.data.setdefault(DOMAIN, {})
     domain_data.setdefault(DATA_COORDINATORS, {})
+    if DATA_VISIBILITY not in domain_data:
+        visibility = Visibility(hass)
+        await visibility.async_load()
+        domain_data[DATA_VISIBILITY] = visibility
     if not domain_data.get(DATA_WEBSOCKET_REGISTERED):
         async_register_websocket(hass)
         domain_data[DATA_WEBSOCKET_REGISTERED] = True

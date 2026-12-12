@@ -68,6 +68,11 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         )
         self._revision = 0
         self._manual_lock = asyncio.Lock()
+        self._provider_lock = asyncio.Lock()
+        self._timeline_cache: dict[str, tuple[float, dict]] = {}
+        self._next_lookup = 0.0
+        self._unloaded = False
+        entry.async_on_unload(self._stop_lookups)
         self._next_manual = 0.0
         entry.async_on_unload(self.async_add_listener(self._emit_update_event))
 
@@ -105,7 +110,57 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             },
         )
 
+    def _stop_lookups(self) -> None:
+        self._unloaded = True
+        self._timeline_cache.clear()
+
+    async def async_timeline(self, parcel_id: str) -> dict:
+        """Only query shipments in this account's current snapshot."""
+        async with self._provider_lock:
+            if self._unloaded or self.data is None:
+                return {"state": "missing"}
+            parcel = next((p for p in self.data.parcels if p.parcel_id == parcel_id), None)
+            if parcel is None:
+                return {"state": "missing"}
+            if len(parcel.timeline) > 1:
+                return {"state": "ready", "timeline": [e.as_dict() for e in parcel.timeline]}
+            now = monotonic()
+            cached = self._timeline_cache.get(parcel_id)
+            if cached and now < cached[0]:
+                return cached[1]
+            if self._next_lookup > now:
+                return {"state": "busy", "retry_after": ceil(self._next_lookup - now)}
+            self._next_lookup = now + 1
+            try:
+                async with asyncio.timeout(18):
+                    events = await self.client.async_timeline(parcel.tracking_number)
+            except CainiaoVerificationRequired:
+                return {"state": "verification"}
+            except CainiaoAuthError:
+                return {"state": "authentication"}
+            except CainiaoRateLimitError:
+                self._next_lookup = monotonic() + 60
+                return {"state": "busy", "retry_after": 60}
+            except (CainiaoError, TimeoutError):
+                return {"state": "unavailable"}
+            if self._unloaded:
+                return {"state": "missing"}
+            self._save_credentials()
+            if events is None:
+                return {"state": "unsupported"}
+            result = {
+                "state": "ready" if events else "empty",
+                "timeline": [event.as_dict() for event in events],
+            }
+            self._timeline_cache[parcel_id] = (monotonic() + (300 if events else 30), result)
+            return result
+
     async def _async_update_data(self) -> ParcelSnapshot:
+        # Provider requests can rotate credentials. Serialize them per account.
+        async with self._provider_lock:
+            return await self._fetch_snapshot()
+
+    async def _fetch_snapshot(self) -> ParcelSnapshot:
         try:
             snapshot = await self.client.async_fetch_snapshot(
                 self.account_name,
@@ -118,6 +173,16 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         except (CainiaoConnectionError, CainiaoError) as err:
             raise UpdateFailed(str(err)) from err
 
+        self._save_credentials()
+        self._timeline_cache.clear()
+        self._revision += 1
+        notice = snapshot.coverage_notice(self.data)
+        warning = " ".join(filter(None, (snapshot.warning, notice)))
+        return replace(snapshot, revision=self._revision, warning=warning)
+
+    def _save_credentials(self) -> None:
+        if self._unloaded:
+            return
         credential_updates = {
             key: value
             for key, value in self.client.credential_updates.items()
@@ -128,7 +193,3 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 self.entry,
                 data={**self.entry.data, **credential_updates},
             )
-        self._revision += 1
-        notice = snapshot.coverage_notice(self.data)
-        warning = " ".join(filter(None, (snapshot.warning, notice)))
-        return replace(snapshot, revision=self._revision, warning=warning)

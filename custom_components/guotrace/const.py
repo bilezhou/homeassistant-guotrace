@@ -9,7 +9,7 @@ from datetime import timedelta
 
 DOMAIN = "guotrace"
 NAME = "裹迹 · GuoTrace"
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 
 PLATFORMS = ["sensor"]
 
@@ -86,6 +86,7 @@ DATA_WEBSOCKET_REGISTERED = "websocket_registered"
 
 EVENT_UPDATED = f"{DOMAIN}_updated"
 WS_TYPE_PACKAGES = f"{DOMAIN}/packages"
+WS_TYPE_TIMELINE = f"{DOMAIN}/timeline"
 
 CARD_URL = f"/{DOMAIN}/guotrace-card.js?v={VERSION}"
 STATIC_URL = f"/{DOMAIN}"
