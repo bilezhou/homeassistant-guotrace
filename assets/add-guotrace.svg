@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="46" viewBox="0 0 200 46" role="img" aria-labelledby="title">
+  <title id="title">一键添加裹迹集成</title>
+  <rect x=".5" y=".5" width="199" height="45" rx="11" fill="#0866c6" stroke="#358be0"/>
+  <g fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m14 22 11-10 11 10M17 21v12h16V21"/>
+    <path d="M25 21v8m-4-4h8"/>
+  </g>
+  <text x="49" y="28.5" fill="#fff" font-family="system-ui, 'Microsoft YaHei', 'PingFang SC', sans-serif" font-size="16" font-weight="600">一键添加裹迹集成</text>
+</svg>

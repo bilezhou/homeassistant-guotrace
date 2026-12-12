@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="46" viewBox="0 0 200 46" role="img" aria-labelledby="title">
+  <title id="title">一键添加到 HACS</title>
+  <rect x=".5" y=".5" width="199" height="45" rx="11" fill="#103754" stroke="#44708e"/>
+  <g fill="none" stroke="#74ddff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 18h21l-2.7-6H17.7zM15 18v1a3.5 3.5 0 0 0 7 0 3.5 3.5 0 0 0 7 0 3.5 3.5 0 0 0 7 0v-1M17 25v8h17v-8"/>
+    <path d="M25.5 24v6m-2.5-2.5 2.5 2.5 2.5-2.5"/>
+  </g>
+  <text x="49" y="28.5" fill="#fff" font-family="system-ui, 'Microsoft YaHei', 'PingFang SC', sans-serif" font-size="16" font-weight="600">一键添加到 HACS</text>
+</svg>

@@ -2,7 +2,12 @@
   <img src="assets/guotrace-logo-master.png" width="132" alt="裹迹 GuoTrace">
   <h1>裹迹 · GuoTrace</h1>
   <p>把家里不同平台、不同账号的快递，放在同一张 Home Assistant 卡片上。</p>
-  <p><a href="#安装">安装</a> · <a href="#添加账号">添加账号</a> · <a href="#侧边栏没有裹迹">找回侧边栏入口</a> · <a href="#手动添加卡片">手动添加卡片</a> · <a href="#卡片设置">卡片设置</a> · <a href="#来源与支持">来源与支持</a></p>
+  <p>
+    <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=bilezhou&amp;repository=homeassistant-guotrace&amp;category=integration"><img src="assets/add-hacs.svg" alt="一键添加到 HACS" width="200" height="46"></a>
+    <a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=guotrace"><img src="assets/add-guotrace.svg" alt="一键添加裹迹集成" width="200" height="46"></a>
+  </p>
+  <p>先在 HACS 确认添加并下载 → 重启 Home Assistant → 再点「一键添加裹迹集成」登录。</p>
+  <p><a href="#安装">安装</a> · <a href="#添加账号">添加账号</a> · <a href="#概览页单列卡片">概览页单列卡片</a> · <a href="#侧边栏没有裹迹">找回侧边栏入口</a> · <a href="#手动添加卡片">手动添加卡片</a> · <a href="#卡片设置">卡片设置</a> · <a href="#来源与支持">来源与支持</a></p>
 </div>
 
 出门前看一眼「待取」，就知道有没有包裹要带回来。想知道某件快递到了哪里，点开商品下方的物流轨迹就能看。客厅大屏和手机可以各放一张卡片，共用账号，分别设置显示内容。
@@ -27,7 +32,9 @@
 
 ## 安装
 
-**首次使用**　任选一种方式安装 → 重启 Home Assistant → [添加账号](#添加账号) → 点击左侧边栏的 **裹迹**。
+**已经安装 HACS**　点击[一键添加到 HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=bilezhou&repository=homeassistant-guotrace&category=integration)，在自己的 HA 中确认添加仓库并下载「裹迹」。重启 Home Assistant 后，点击[一键添加裹迹集成](https://my.home-assistant.io/redirect/config_flow_start/?domain=guotrace)，选平台并登录。已下载并重启的用户可直接点第二个按钮。
+
+首次使用 My Home Assistant 时，按提示填写平时打开 HA 的地址。跳转失败时可以按下方步骤操作。没有安装 HACS 也可以[手动安装](#手动安装)。
 
 在 Home Assistant 默认的仪表盘存储模式下，添加集成并成功加载后，侧边栏会自动出现 **裹迹**。打开就能看到「包裹」页和「我家的包裹」卡片。前端卡片随集成一起安装，通常无需单独下载或手写 YAML。
 
@@ -73,6 +80,43 @@
 </details>
 
 ## 设置仪表盘
+
+### 概览页单列卡片
+
+裹迹 v0.6.0 已自带独立卡片，无需再安装前端插件。在 **概览** 或其他可编辑的仪表盘上，点右上角铅笔 → **添加卡片**，搜索并选择 **裹迹 · GuoTrace**。它与侧边栏的「裹迹」共用账号，显示设置彼此独立。
+
+想把包裹放在开关、天气等卡片旁边，可以在 **添加卡片 → 手动** 中粘贴下面的配置。待取件排在最前，包裹较多时可在列表内滚动。点顶部状态即可筛选。
+
+<p align="center">
+  <img src="assets/overview-card.png" alt="深色单列裹迹卡片，依次显示待取、派送中和运输中的示例包裹" width="540">
+</p>
+
+*单列预览使用虚构账号与包裹数据。*
+
+```yaml
+type: custom:guotrace-card
+title: 我的快递
+layout: list
+density: compact
+group_by: none
+show_group_heading: false
+sort_by: status
+card_height: 360
+card_padding: 8
+font_scale: 0.9
+status_filter_style: wrap
+image_size: 68
+title_lines: 1
+event_lines: 1
+show_account: false
+show_pickup: false
+show_tracking: false
+show_location: false
+show_timeline: false
+show_untracked_orders: false
+```
+
+`card_height` 限制包裹列表的最大高度，单位为像素，标题和筛选栏另计。设为 `0` 可以随内容展开。想在卡片里展开物流轨迹，把 `show_timeline` 改成 `true`。共用屏幕上可将 `show_images` 和 `show_event` 设为 `false`，隐藏商品图和物流正文。
 
 ### 侧边栏没有裹迹
 
