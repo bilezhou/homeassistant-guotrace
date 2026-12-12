@@ -33,6 +33,8 @@ def test_taobao_renewal_and_distinct_errors_are_translated() -> None:
     for path in [COMPONENT / "strings.json", *(COMPONENT / "translations").glob("*.json")]:
         config = json.loads(path.read_text(encoding="utf-8"))["config"]
         assert config["step"]["taobao_qr"]["data"]["renew_qr"]
+        assert "{qr_count}" in config["step"]["taobao_qr"]["description"]
+        assert config["error"]["qr_repeated"]
         keys = ("qr_parcel_auth_failed", "qr_parcel_response_failed",
                 "qr_parcel_token_failed", "qr_parcel_session_expired")
         assert len({config["error"][key] for key in keys}) == len(keys)

@@ -163,3 +163,40 @@ def test_taobao_only_renews_an_expired_code(flow_module, monkeypatch, status, me
         flow.async_remove()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("platform", ["taobao", "cainiao"])
+@pytest.mark.parametrize("manual", [True, False])
+def test_repeated_code_is_not_displayed_as_a_replacement(flow_module, monkeypatch, platform, manual):
+    async def run():
+        flow = flow_module.GuoTraceConfigFlow()
+        flow.hass = object()
+        flow._platform = platform
+        original = flow_module.QrState("first", "NEW")
+        fresh = flow_module.QrState("second", "NEW")
+        start = AsyncMock(side_effect=[original, original, fresh])
+        check = AsyncMock(return_value=flow_module.QrState("first", "EXPIRED"))
+        monkeypatch.setattr(flow_module.TaobaoQrLogin, "async_start", start)
+        monkeypatch.setattr(flow_module.TaobaoQrLogin, "async_check", check)
+        initial = await flow.async_step_taobao_qr()
+        assert flow._qr_state is original
+        duplicate = await flow.async_step_taobao_qr({"renew_qr": manual})
+        assert duplicate["errors"] == {"base": "qr_repeated"}
+        assert flow._qr_state is None and flow._qr_login is None
+        assert initial["description_placeholders"]["qr_count"] == "1"
+        assert duplicate["description_placeholders"]["qr_count"] == "1"
+        assert start.await_count == 2
+        assert check.await_count == int(not manual)
+        next_form = await flow.async_step_taobao_qr({})
+        assert flow._qr_state is fresh
+        assert next_form["description_placeholders"]["qr_count"] == "2"
+        assert not next_form["errors"]
+        check.return_value = fresh
+        pending = await flow.async_step_taobao_qr({})
+        assert pending["errors"] == {"base": "qr_not_confirmed"}
+        assert pending["description_placeholders"]["qr_count"] == "2"
+        assert start.await_count == 3
+        flow.async_remove()
+        assert not flow._shown_codes
+
+    asyncio.run(run())

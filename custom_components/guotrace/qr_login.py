@@ -47,6 +47,10 @@ class TaobaoQrUnavailable(CainiaoResponseError):
     """No unused challenge was available to display."""
 
 
+class TaobaoQrRepeated(TaobaoQrUnavailable):
+    """The replacement has the same scan content as a previous code."""
+
+
 class TaobaoQrLogin:
     """Keep one account-isolated Taobao QR session in memory."""
 
@@ -172,16 +176,20 @@ class TaobaoQrLogin:
     async def async_start(self) -> QrState:
         """Confirm the code is unused before displaying it. Retry one expired code."""
         ready = False
+        expired_content = ""
         try:
             for attempt in range(2):
                 self._clear_challenge()
                 await self._generate()
                 status, _ = await self._query_status()
                 if status == "NEW":
+                    if self._code_content == expired_content:
+                        raise TaobaoQrRepeated()
                     ready = True
                     return QrState(self._code_content, status)
                 if status != "EXPIRED" or attempt:
                     break
+                expired_content = self._code_content
             raise TaobaoQrUnavailable("淘宝未返回待扫码的新二维码")
         finally:
             if not ready:

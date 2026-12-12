@@ -146,6 +146,23 @@ def test_already_expired_code_is_replaced_before_display(qr_login):
     asyncio.run(run())
 
 
+def test_retry_cannot_reissue_the_same_expired_image(qr_login):
+    async def run():
+        session = Session(
+            *challenge("same"), response({"qrCodeStatus": "EXPIRED"}),
+            *challenge("same"), response({"qrCodeStatus": "NEW"}),
+        )
+        login = qr_login.TaobaoQrLogin(session)
+        with pytest.raises(qr_login.TaobaoQrRepeated):
+            await login.async_start()
+        assert len(session.requests) == 6
+        assert not login.cookie_header
+        with pytest.raises(qr_login.CainiaoAuthError):
+            await login.async_check()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("status", ["CONFIRMED", "CANCELED", "SCANED", "ERROR", "", "EXPIRED"])
 def test_start_does_not_publish_used_or_invalid_challenges(qr_login, status):
     async def run():

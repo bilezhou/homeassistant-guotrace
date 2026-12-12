@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import logging
 import re
 from typing import Any
@@ -72,7 +73,7 @@ from .providers import (
     async_validate_provider,
     web_account_id,
 )
-from .qr_login import QrState, TaobaoQrLogin, TaobaoQrUnavailable
+from .qr_login import QrState, TaobaoQrLogin, TaobaoQrRepeated, TaobaoQrUnavailable
 from .web_login import LOGIN_PAGES, SessionImportError, import_session, manual_cookie
 from .xiaomi_qr import XiaomiQrLogin
 
@@ -153,6 +154,8 @@ def _flow_error(error: Exception) -> str:
         return "rate_limited"
     if isinstance(error, (CainiaoConnectionError, TimeoutError)):
         return "cannot_connect"
+    if isinstance(error, TaobaoQrRepeated):
+        return "qr_repeated"
     if isinstance(error, TaobaoQrUnavailable):
         return "qr_unavailable"
     if isinstance(error, CainiaoResponseError):
@@ -188,6 +191,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._reauth_entry: config_entries.ConfigEntry | None = None
         self._qr_login: TaobaoQrLogin | XiaomiQrLogin | None = None
         self._qr_state: QrState | None = None
+        self._shown_codes: set[bytes] = set()
         self._isolated_session: ClientSession | None = None
         self._phones = ""
 
@@ -210,6 +214,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @callback
     def async_remove(self) -> None:
         self._discard_qr()
+        self._shown_codes.clear()
         if self._isolated_session is not None:
             self._isolated_session.detach()
             self._isolated_session = None
@@ -319,6 +324,22 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> config_entries.ConfigFlowResult:
         return await self._async_qr("xiaomi_qr", XiaomiQrLogin, user_input)
 
+    async def _start_qr(self) -> QrState:
+        """Count distinct Taobao codes across login helper replacements in this flow."""
+        assert self._qr_login is not None
+        try:
+            state = await self._qr_login.async_start()
+            if self._platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO):
+                # Keep only in-memory fingerprints, never old login URLs.
+                fingerprint = sha256(state.code_content.encode()).digest()
+                if fingerprint in self._shown_codes:
+                    raise TaobaoQrRepeated()
+                self._shown_codes.add(fingerprint)
+            return state
+        except TaobaoQrRepeated:
+            self._discard_qr()
+            raise
+
     async def _async_qr(
         self, step: str, login_class: type[TaobaoQrLogin] | type[XiaomiQrLogin],
         user_input: dict[str, Any] | None,
@@ -336,7 +357,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._qr_login = login_class(self._provider_session(self._platform))
         if self._qr_state is None:
             try:
-                self._qr_state = await self._qr_login.async_start()
+                self._qr_state = await self._start_qr()
             except Exception as err:
                 errors["base"] = _flow_error(err)
                 _LOGGER.warning(
@@ -363,7 +384,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     stage = "renew"
                     self._discard_qr()
                     self._qr_login = login_class(self._provider_session(self._platform))
-                    self._qr_state = await self._qr_login.async_start()
+                    self._qr_state = await self._start_qr()
                     errors["base"] = "qr_expired"
                 elif state.status in {"NEW", "SCANED", "SCANNED"}:
                     errors["base"] = "qr_not_confirmed"
@@ -419,6 +440,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "platform": PROVIDERS[self._platform]["name"],
                 "account_name": self._account_name,
+                **({"qr_count": str(len(self._shown_codes))} if step == "taobao_qr" else {}),
             },
         )
 
