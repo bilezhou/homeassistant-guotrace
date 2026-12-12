@@ -9,7 +9,7 @@ from datetime import timedelta
 
 DOMAIN = "guotrace"
 NAME = "裹迹 · GuoTrace"
-VERSION = "0.8.4"
+VERSION = "0.8.5"
 
 PLATFORMS = ["sensor"]
 
@@ -26,6 +26,8 @@ CONF_USER_ID = "user_id"
 CONF_PHONE_NUMBERS = "phone_numbers"
 CONF_DETAIL_LIMIT = "detail_limit"
 CONF_CAINIAO_ENTRY = "cainiao_entry_id"
+DATA_COURIER = "courier"
+COURIER_SERVICES = {"kuaidi100": "快递100", "kdniao": "快递鸟 1002", "kdniao_8001": "快递鸟 8001"}
 
 PLATFORM_CAINIAO = "cainiao"
 PLATFORM_TAOBAO = "taobao"

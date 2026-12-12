@@ -67,6 +67,7 @@ from .const import (
     PLATFORM_XIAOMI,
     PROVIDERS,
 )
+from .const import COURIER_SERVICES as SERVICES, DATA_COURIER
 from .providers import (
     FengchaoChallenge,
     FengchaoClient,
@@ -105,31 +106,31 @@ def _platform_schema(
     )
 
 
-def _cookie_schema(platform: str) -> vol.Schema:
+def _cookie_schema(platform: str, phones: str = "") -> vol.Schema:
     fields: dict[Any, Any] = {
         vol.Required(CONF_COOKIE): TextSelector(
             TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=True)
         )
     }
     if platform == PLATFORM_XIAOMI:
-        fields[vol.Optional(CONF_PHONE_NUMBERS, default="")] = TextSelector(
+        fields[vol.Optional(CONF_PHONE_NUMBERS, default=phones)] = TextSelector(
             TextSelectorConfig()
         )
     return vol.Schema(fields)
 
 
 def _login_method_schema(platform: str) -> vol.Schema:
-    primary = LOGIN_METHOD_WEB if platform in LOGIN_PAGES else LOGIN_METHOD_QR
+    alternative = LOGIN_METHOD_WEB if platform in LOGIN_PAGES else LOGIN_METHOD_QR
     label = "官网登录并快捷导入" if platform in LOGIN_PAGES else (
-        "小米账号扫码（推荐）" if platform == PLATFORM_XIAOMI else "手机淘宝扫码（推荐）"
+        "小米账号扫码（可尝试）" if platform == PLATFORM_XIAOMI else "手机淘宝扫码（可尝试）"
     )
     return vol.Schema(
         {
-            vol.Required(CONF_LOGIN_METHOD, default=primary): SelectSelector(
+            vol.Required(CONF_LOGIN_METHOD, default=LOGIN_METHOD_COOKIE): SelectSelector(
                 SelectSelectorConfig(
                     options=[
-                        {"value": primary, "label": label},
-                        {"value": LOGIN_METHOD_COOKIE, "label": "手动导入 Cookie"},
+                        {"value": LOGIN_METHOD_COOKIE, "label": "导入 Cookie（推荐）"},
+                        {"value": alternative, "label": label},
                     ],
                     mode=SelectSelectorMode.DROPDOWN,
                 )
@@ -242,7 +243,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Offer only methods that are implemented for this account."""
 
         if user_input is not None:
-            method = str(user_input.get(CONF_LOGIN_METHOD, LOGIN_METHOD_QR))
+            method = str(user_input.get(CONF_LOGIN_METHOD, LOGIN_METHOD_COOKIE))
             if method == LOGIN_METHOD_WEB and self._platform in LOGIN_PAGES:
                 return await self.async_step_web_login()
             if method == LOGIN_METHOD_QR and self._platform in _QR_PLATFORMS:
@@ -298,7 +299,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def _qr_schema(self) -> vol.Schema:
         if self._qr_state is None:
-            return vol.Schema({})
+            return vol.Schema({vol.Optional("use_cookie", default=False): BooleanSelector()})
         fields: dict[Any, Any] = {
             vol.Optional("qr_code"): QrCodeSelector(
                 QrCodeSelectorConfig(
@@ -312,6 +313,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             fields[vol.Optional(CONF_PHONE_NUMBERS, default=self._phones)] = TextSelector(
                 TextSelectorConfig()
             )
+        fields[vol.Optional("use_cookie", default=False)] = BooleanSelector()
         fields[vol.Optional("renew_qr", default=False)] = BooleanSelector()
         return vol.Schema(fields)
 
@@ -348,6 +350,15 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Keep each challenge bound to one account, even during reauthentication."""
 
         errors: dict[str, str] = {}
+        if user_input and user_input.get("use_cookie"):
+            # Switching login methods must not poll or renew the old challenge.
+            self._discard_qr()
+            self._shown_codes.clear()
+            if self._platform == PLATFORM_XIAOMI:
+                self._phones = str(user_input.get(CONF_PHONE_NUMBERS, self._phones)).strip()
+            if self._reauth_entry is not None:
+                return await self.async_step_reauth_confirm()
+            return await self.async_step_credentials()
         if user_input is not None and self._platform == PLATFORM_XIAOMI:
             self._phones = str(user_input.get(CONF_PHONE_NUMBERS, self._phones)).strip()
             if self._phones and not re.fullmatch(r"1[0-9]{10}(?:[,，\s]+1[0-9]{10})*", self._phones):
@@ -494,7 +505,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     _LOGGER.warning("GuoTrace validation failed (%s)", type(err).__name__)
         return self.async_show_form(
             step_id="credentials",
-            data_schema=_cookie_schema(self._platform),
+            data_schema=_cookie_schema(self._platform, self._phones),
             errors=errors,
             description_placeholders={
                 "platform": PROVIDERS[self._platform]["name"],
@@ -630,7 +641,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     _LOGGER.warning("GuoTrace reauthentication failed (%s)", type(err).__name__)
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=_cookie_schema(self._platform),
+            data_schema=_cookie_schema(self._platform, self._phones),
             errors=errors,
             description_placeholders={
                 "account_name": self._reauth_entry.title,
@@ -733,7 +744,10 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            self._pending_options = dict(user_input)
+            if self._pending_options.pop("configure_courier", False):
+                return await self.async_step_courier()
+            return self.async_create_entry(title="", data=self._pending_options)
         options = self.config_entry.options
         return self.async_show_form(
             step_id="init",
@@ -760,6 +774,31 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
                         )
                     ),
                     **self._lookup_options(),
+                    vol.Optional("configure_courier", default=False): BooleanSelector(),
                 }
             ),
+        )
+
+    async def async_step_courier(self, user_input=None):
+        """Global settings. Never use saved secret values as form defaults."""
+        courier = self.hass.data[DOMAIN][DATA_COURIER]
+        errors = {}
+        if user_input is not None:
+            if await courier.configure(user_input):
+                return self.async_create_entry(title="", data=self._pending_options)
+            errors["base"] = "courier_credentials"
+        selected = (user_input or {}).get("service", courier.service)
+        choices = [{"value": "off", "label": "关闭 / Off"}]
+        choices.extend({"value": k, "label": v} for k,v in SERVICES.items())
+        return self.async_show_form(
+            step_id="courier",
+            data_schema=vol.Schema({
+                vol.Required("service", default=selected): SelectSelector(
+                    SelectSelectorConfig(options=choices, mode=SelectSelectorMode.DROPDOWN)
+                ),
+                vol.Optional("customer"): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+                vol.Optional("api_key"): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+                vol.Optional("automatic", default=courier.settings.get("automatic", False)): BooleanSelector(),
+            }),
+            errors=errors,
         )

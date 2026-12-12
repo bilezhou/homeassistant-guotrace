@@ -529,3 +529,229 @@ async def test_pdd_supplement_fails_closed(runtime, monkeypatch, reason):
         reason in {"provider_auth", "unload"}
     )
     clients["unrelated"].async_shipping_detail.assert_not_awaited()
+
+
+def courier_fixture(runtime, monkeypatch):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    pdd.supplement.entry_id = "off"
+    cn = domain[runtime.DATA_COORDINATORS]["cn"]
+    cn.data = snapshot(runtime, "other")
+    parcel = pdd.data.parcels[0]
+    cn.data.parcels[0].tracking_number = parcel.tracking_number
+    cn.data.parcels[0].carrier = ""
+    pdd.data.platform = "pdd"
+    api = domain[runtime.DATA_COURIER] = runtime.courier.CourierFallback(pdd.hass)
+    api.store.async_save = AsyncMock()
+    api.settings = {"service": "kuaidi100", "customer": "demo", "api_key": "fake"}
+    request = AsyncMock(return_value=[{"text": "from API", "time": "2026-01-22 01:00:00"}])
+    monkeypatch.setattr(runtime.courier, "query", request)
+    return pdd, cn, parcel, api, request
+
+
+@pytest.mark.asyncio
+async def test_external_only_after_exhausting_all_matching_accounts(runtime, monkeypatch):
+    import asyncio
+
+    pdd, cn, parcel, api, request = courier_fixture(runtime, monkeypatch)
+    offer = await api.resolve(parcel)
+    assert offer["state"] == "api_offer" and not offer["carrier_id"]
+    assert {"provider", "carriers"} <= offer.keys()
+    assert "fake" not in json.dumps(offer)
+    request.assert_not_awaited()
+    assert pdd.client.async_timeline.await_count == cn.client.async_timeline.await_count == 1
+    first, other = await asyncio.gather(
+        *(api.resolve(parcel, "kuaidi100", "zhongtong") for _ in range(2))
+    )
+    assert first == other and first["timeline_source"] == "kuaidi100"
+    request.assert_awaited_once_with(
+        "kuaidi100", "demo", "fake", "zhongtong", parcel.tracking_number
+    )
+    cn.data.parcels[0].timeline = [runtime.models.TrackingEvent(text="local")]
+    assert (await api.resolve(parcel))["timeline"][0]["text"] == "local"
+
+
+@pytest.mark.asyncio
+async def test_external_manual_requires_admin_and_opaque_lookup(runtime, monkeypatch):
+    pdd, _, parcel, api, request = courier_fixture(runtime, monkeypatch)
+    msg = {
+        "entry_id": "pdd",
+        "parcel_id": parcel.parcel_id,
+        "id": 1,
+        "provider": "kuaidi100",
+        "carrier_id": "zhongtong",
+    }
+    conn = MagicMock()
+    conn.user.is_admin = False
+    await runtime.websocket.websocket_timeline(pdd.hass, conn, msg)
+    conn.send_error.assert_called_once()
+    conn.user.is_admin = True
+    await runtime.websocket.websocket_timeline(pdd.hass, conn, {**msg, "parcel_id": "NOT_PRESENT"})
+    request.assert_not_awaited()
+    await runtime.websocket.websocket_timeline(pdd.hass, conn, msg)
+    assert conn.send_result.call_args.args[1]["timeline_source"] == "kuaidi100"
+    request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "disabled",
+        "hidden",
+        "incomplete",
+        "no_key",
+        "wrong_service",
+        "trace",
+        "verification",
+        "stale",
+        "replaced",
+    ],
+)
+async def test_no_unwanted_external_disclosure(runtime, monkeypatch, reason):
+    pdd, cn, parcel, api, request = courier_fixture(runtime, monkeypatch)
+    if reason == "disabled":
+        api.settings = {}
+    if reason == "hidden":
+        vis = runtime.visibility
+        pdd.hass.data[runtime.DOMAIN][vis.DATA_VISIBILITY] = SimpleNamespace(
+            hidden={vis.shipment_key(parcel)}
+        )
+    if reason == "incomplete":
+        parcel.tracking_number = "123****321"
+    if reason == "no_key":
+        parcel.tracking_number = ""
+    if reason == "trace":
+        cn.client.async_timeline.side_effect = None
+        cn.client.async_timeline.return_value = [runtime.models.TrackingEvent(text="own")]
+    if reason == "verification":
+        cn.client.async_timeline.side_effect = runtime.api.CainiaoVerificationRequired("verify")
+    if reason == "stale":
+        cn.last_update_success = False
+    if reason == "replaced":
+
+        async def swap(_):
+            pdd.data = snapshot(runtime, "replacement")
+            return []
+
+        cn.client.async_timeline.side_effect = swap
+    result = await api.resolve(
+        parcel, "kdniao" if reason == "wrong_service" else "kuaidi100", "zhongtong"
+    )
+    if reason == "trace":
+        assert result["timeline"][0]["text"] == "own"
+    request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_paired_cainiao_precedes_external_and_periodic_calls_obey_budget(
+    runtime, monkeypatch
+):
+    from dataclasses import replace
+
+    pdd, cn, parcel, api, request = courier_fixture(runtime, monkeypatch)
+    cn.data.parcels = []
+    pdd.supplement.entry_id = "cn"
+    first = await api.resolve(parcel, "kuaidi100", "zhongtong")
+    assert first["timeline_source"] == "cainiao"
+    request.assert_not_awaited()
+    pdd.supplement.entry_id = "off"
+    pdd._timeline_cache.clear()
+    pdd._next_lookup = 0
+    active = runtime.models.ParcelStatus.IN_TRANSIT
+    pdd.data.parcels = [parcel] + [
+        replace(
+            parcel, tracking_number=f"TRACK98765432{n}", carrier="中通快递", canonical_status=active
+        )
+        for n in range(3)
+    ]
+    await api.poll(None)
+    request.assert_not_awaited()
+    assert await api.configure({"service": "kuaidi100", "automatic": True})
+    await api.poll(None)
+    request.assert_awaited_once()
+    assert request.call_args.args[-1].startswith("TRACK")
+    assert not await api.configure({"service": "kdniao"})
+    assert await api.configure({"service": "off"})
+    assert api.store.async_save.call_args.args == ({},) and not api.cache
+    assert api.service == "off"
+
+
+@pytest.mark.parametrize("provider", ["kuaidi100", "kdniao", "kdniao_8001"])
+def test_courier_signed_forms_and_waybill_validation(runtime, provider):
+    from base64 import b64encode
+    from hashlib import md5
+
+    module = runtime.courier
+    number = "TEST12345678"
+    url, fields = module._form(provider, "example", "synthetic-key", "zhongtong", number)
+    assert url.startswith("https://") and "synthetic-key" not in str(fields)
+    if provider == "kuaidi100":
+        expected = md5((fields["param"] + "synthetic-keyexample").encode()).hexdigest().upper()
+        assert fields["sign"] == expected
+        raw = {
+            "status": "200",
+            "nu": number,
+            "com": "zhongtong",
+            "data": [{"context": "demo", "ftime": "2026-12-12 09:00:00"}],
+        }
+    else:
+        expected = b64encode(
+            md5((fields["RequestData"] + "synthetic-key").encode()).hexdigest().encode()
+        ).decode()
+        assert fields["DataSign"] == expected and fields["RequestType"] == (
+            "1002" if provider == "kdniao" else "8001"
+        )
+        raw = {
+            "Success": True,
+            "LogisticCode": number,
+            "ShipperCode": "ZTO",
+            "Traces": [{"AcceptStation": "demo", "AcceptTime": "2026/12/12 09:00:00"}],
+        }
+    assert module._parse(provider, raw, "zhongtong", number) == [
+        {"time": "2026-12-12 09:00:00", "text": "demo"}
+    ]
+    assert module._parse(provider, raw, "zhongtong", "ANOTHER1234") is None
+    assert module._parse(provider, raw, "yuantong", number) is None
+    assert module._parse(provider, {}, "zhongtong", number) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "taobao"])
+@pytest.mark.parametrize(
+    ("event", "when", "expected"),
+    [
+        ("[自提点]已签收，签收人凭取货码", "2026-12-12T12:00:00+08:00", True),
+        ("包裹已签收！（凭取件码）", "2026-12-12T12:00:00+08:00", True),
+        ("驿站已签收，请凭取件码来取", "2026-12-12T12:00:00+08:00", False),
+        ("包裹已签收！（凭取件码）", "2026-12-11T12:00:00+08:00", False),
+    ],
+)
+async def test_fresh_pickup_from_open_dialog_repairs_stale_count(
+    runtime, platform, event, when, expected
+):
+    entry = SimpleNamespace(
+        title="demo",
+        data={"platform": platform, "cookie": "unb=demo"},
+        options={},
+        async_on_unload=MagicMock(),
+    )
+    coord = runtime.GuoTraceCoordinator(SimpleNamespace(), entry)
+    coord.data = snapshot(runtime, "current", "ready_for_pickup")
+    coord.async_set_updated_data = MagicMock(
+        side_effect=lambda value: setattr(coord, "data", value)
+    )
+    parcel = coord.data.parcels[0]
+    parcel.source = platform
+    parcel.raw_status = "待取件"
+    parcel.latest_time = "2026-12-12T10:00:00+08:00"
+    parcel.timeline = [runtime.models.TrackingEvent(text="旧记录")] * 2
+    client = getattr(coord.client, "_cainiao", coord.client)
+    client._async_detail = AsyncMock(
+        return_value={"timeline": [runtime.models.TrackingEvent(time=when, text=event)]}
+    )
+    result = await coord.async_timeline(parcel.parcel_id)
+    assert bool(result.get("pickup_confirmed")) == expected
+    assert coord.data.counts["completed"] == int(expected)
+    assert coord.data.counts["ready_for_pickup"] == int(not expected)
+    assert bool(coord.data.parcels[0].as_dict()["pickup_code"]) != expected
+    assert bool(client._detail_cache) == expected

@@ -6,7 +6,7 @@ only uses the Home Assistant user's own authorized Taobao/Cainiao session.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import md5, sha256
 import json
@@ -35,6 +35,7 @@ from .models import (
     ParcelSnapshot,
     ParcelStatus,
     TrackingEvent,
+    confirms_recipient_pickup,
     newest_event,
 )
 
@@ -679,9 +680,27 @@ class CainiaoClient:
         }
 
     async def async_timeline(self, tracking_number: str) -> list[TrackingEvent]:
-        """Read a selected shipment without changing the list's current status."""
-        detail = await self._async_detail(tracking_number)
+        """Read a selected shipment after checking its waybill."""
+        detail = await self.async_shipping_detail(tracking_number)
         return detail.get("timeline") or []
+
+    def confirmed_pickup(self, parcel: Parcel, events: list[TrackingEvent]) -> Parcel | None:
+        """Promote only a dated recipient collection for a currently waiting parcel."""
+        latest = newest_event(events)
+        if (parcel.canonical_status != ParcelStatus.READY_FOR_PICKUP or not latest
+                or not confirms_recipient_pickup(latest.text)):
+            return None
+        timestamp = _parse_datetime(latest.time)
+        listed = _parse_datetime(parcel.latest_time)
+        if not timestamp or (listed and timestamp < listed):
+            return None
+        updated = replace(parcel)
+        self._apply_detail(updated, {"timeline": events})
+        if updated.canonical_status != ParcelStatus.PICKED_UP:
+            return None
+        key = parcel.tracking_number.upper()
+        self._detail_cache[key] = {**self._detail_cache.get(key, {}), "timeline": events}
+        return updated
 
     async def async_shipping_detail(self, tracking_number: str) -> dict[str, Any]:
         """Only expose logistics fields to an explicitly paired Pinduoduo entry."""

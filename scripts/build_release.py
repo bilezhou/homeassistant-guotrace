@@ -16,6 +16,7 @@ MODULES = (
     "config_flow",
     "const",
     "coordinator",
+    "courier",
     "diagnostics",
     "entity",
     "frontend",

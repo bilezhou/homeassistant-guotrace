@@ -200,3 +200,35 @@ def test_repeated_code_is_not_displayed_as_a_replacement(flow_module, monkeypatc
         assert not flow._shown_codes
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("platform", ["cainiao", "taobao", "xiaomi"])
+@pytest.mark.parametrize("reauth", [True, False])
+@pytest.mark.parametrize("has_code", [True, False])
+def test_cookie_switch_takes_priority_over_refresh_and_confirmation(
+    flow_module, platform, reauth, has_code
+):
+    async def run():
+        flow = flow_module.GuoTraceConfigFlow()
+        flow.hass = object()
+        flow._platform = platform
+        flow._account_name = "Demo"
+        if reauth:
+            flow._reauth_entry = SimpleNamespace(title="Demo")
+        login_cls = flow_module.XiaomiQrLogin if platform == "xiaomi" else flow_module.TaobaoQrLogin
+        login = login_cls(flow._provider_session(platform))
+        login.async_start = AsyncMock()
+        login.async_check = AsyncMock()
+        flow._qr_login = login
+        if has_code:
+            flow._qr_state = flow_module.QrState("mock-code", "NEW")
+        fn = flow.async_step_xiaomi_qr if platform == "xiaomi" else flow.async_step_taobao_qr
+        result = await fn({"use_cookie": True, "renew_qr": True})
+        assert result["step_id"] == ("reauth_confirm" if reauth else "credentials")
+        assert result["description_placeholders"]["account_name"] == "Demo"
+        login.async_start.assert_not_awaited()
+        login.async_check.assert_not_awaited()
+        assert flow._qr_login is None and flow._qr_state is None
+        flow.async_remove()
+
+    asyncio.run(run())

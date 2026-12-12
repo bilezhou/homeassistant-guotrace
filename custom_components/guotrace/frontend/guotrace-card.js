@@ -9,11 +9,12 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.4";
+const CARD_VERSION = "0.8.5";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
 
+const COURIER_APIS = Object.freeze({kuaidi100:"快递100", kdniao:"快递鸟 1002", kdniao_8001:"快递鸟 8001"});
 const PLATFORM_NAMES = Object.freeze({
   cainiao: "菜鸟",
   taobao: "淘宝",
@@ -1640,10 +1641,16 @@ class GuoTraceCard extends HTMLElement {
       verification: "平台需要验证，请先打开官方应用确认。",
       unsupported: "此平台仅提供已同步的信息，暂无更多轨迹。",
       empty: "平台本次未返回更多物流轨迹。",
+      no_trace: "平台未返回可读取的轨迹。",
+      api_offer: "已添加的账号均未提供这张运单的轨迹。",
+      api_failed: "第三方查询未成功，请核对服务权限、额度和快递公司。部分承运商还需验证手机号。",
+      api_empty: "第三方本次未返回轨迹，稍后可再试。",
       unavailable: "暂时无法查询物流，请稍后重试。",
     };
     const note = Object.hasOwn(messages, state) ? messages[state] : "";
-    const attribution = source === "cainiao" ? `<span>菜鸟补查${carrier ? " · " + escapeHTML(carrier) : ""}</span>` : "";
+    const provider = source === "cainiao" ? "菜鸟补查" : source === "matched" ? "同运单轨迹" :
+      Object.hasOwn(COURIER_APIS, source) ? COURIER_APIS[source] : "";
+    const attribution = provider ? `<span>${provider}${carrier ? " · " + escapeHTML(carrier) : ""}</span>` : "";
     const retryable = ["busy", "unavailable"].includes(state);
     return `<h3>物流轨迹${rows.length ? `<span>${rows.length} 条</span>` : ""}${attribution}</h3>
       ${note ? `<p class="trace-note" role="status">${escapeHTML(note)}
@@ -1658,11 +1665,12 @@ class GuoTraceCard extends HTMLElement {
       }).join("")}</ol>` : ""}`;
   }
 
-  async _loadTimeline(dialog, parcel) {
+  async _loadTimeline(dialog, parcel, lookup = {}) {
     const section = dialog.querySelector(".timeline");
     if (!section || this._dialog !== dialog) return;
     const events = Array.isArray(parcel.timeline) ? parcel.timeline : [];
-    if (events.length > 1) {
+    const recheckPickup = ["cainiao", "taobao"].includes(parcel.source) && canonicalStatus(parcel) === "ready_for_pickup";
+    if (events.length > 1 && !recheckPickup) {
       section.innerHTML = this._timelineHTML(events, "ready", 0, parcel.timeline_source);
       return;
     }
@@ -1677,12 +1685,18 @@ class GuoTraceCard extends HTMLElement {
     let result;
     try {
       result = await this._hass.callWS({
-        type: "guotrace/timeline", entry_id: entry, parcel_id: parcel.parcel_id,
+        type: "guotrace/timeline", entry_id: entry, parcel_id: parcel.parcel_id, ...lookup,
       });
     } catch {
       result = {state: "unavailable"};
     }
     if (this._dialog !== dialog || !dialog.open) return;
+    if (result?.pickup_confirmed) {
+      dialog.querySelector(".pickup")?.remove();
+      const status = dialog.querySelector(".status-label");
+      if (status) status.textContent = "已取件";
+      this._pendingRender = true;
+    }
     const fetched = Array.isArray(result?.timeline) ? result.timeline : [];
     const state = result?.state || "unavailable";
     const unique = new Set();
@@ -1695,6 +1709,27 @@ class GuoTraceCard extends HTMLElement {
     });
     section.innerHTML = this._timelineHTML(combined, state, result?.retry_after, result?.timeline_source || parcel.timeline_source, result?.carrier);
     section.querySelector(".trace-retry")?.addEventListener("click", () => this._loadTimeline(dialog, parcel));
+    if (state === "api_offer" && !combined.length && this._hass?.user?.is_admin &&
+        Object.hasOwn(COURIER_APIS, result.provider)) {
+      const label = COURIER_APIS[result.provider];
+      const choices = Object.entries(result.carriers || {});
+      const name = choices.find(([id]) => id === result.carrier_id)?.[1];
+      const picker = name ? `<strong>${escapeHTML(name)}</strong>` : `<select aria-label="快递公司">
+        <option value="">选择快递公司</option>${choices.map(([id, text]) =>
+          `<option value="${escapeHTML(id)}">${escapeHTML(text)}</option>`).join("")}</select>`;
+      section.insertAdjacentHTML("beforeend", `<div class="courier-check">
+        <small>将运单号和快递公司发给${label}，可能消耗查询额度。</small>
+        ${picker}<button type="button" ${name ? "" : "disabled"}>用${label}查询</button></div>`);
+      const select = section.querySelector(".courier-check select");
+      const button = section.querySelector(".courier-check button");
+      select?.addEventListener("change", () => { button.disabled = !select.value; });
+      button.onclick = () => {
+        const carrier_id = select ? select.value : result.carrier_id;
+        if (!carrier_id || button.disabled) return;
+        button.disabled = true;
+        this._loadTimeline(dialog, parcel, {provider:result.provider, carrier_id});
+      };
+    }
   }
 
   _openDetails(parcel) {
@@ -1929,6 +1964,11 @@ class GuoTraceCard extends HTMLElement {
       .timeline { margin-top:16px; border-top:1px solid var(--gt-border); overflow-wrap:anywhere; }
       .timeline h3 { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-size:16px; margin:18px 0; }
       .timeline h3 span { font-weight:normal; font-size:12px; color:var(--gt-muted); }
+      .courier-check { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:14px; border-radius:12px; background:var(--gt-accent-soft); }
+      .courier-check small { width:100%; line-height:1.6; color:var(--gt-muted); }
+      .courier-check select,.courier-check button { border-radius:10px; padding:9px; font:inherit; color:var(--primary-text-color); background:var(--card-background-color); border:1px solid var(--gt-border); }
+      .courier-check button { color:white; background:var(--gt-accent); border:none; cursor:pointer; margin-left:auto; }
+      .courier-check button:disabled { opacity:.5; cursor:default; }
       .timeline .trace-note { color:var(--gt-muted); margin:10px 0 18px; }
       .trace-retry { border:none; background:var(--gt-accent-soft); color:var(--gt-accent); cursor:pointer; padding:7px 14px; border-radius:10px; }
       .timeline ol { margin: 0 0 4px 5px; padding: 0 0 0 18px; border-left: 1px solid color-mix(in srgb, var(--gt-accent) 25%, transparent); list-style: none; }

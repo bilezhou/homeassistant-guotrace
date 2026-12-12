@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "添加包裹平台账号",
-        "description": "先选择平台和账号昵称。每次添加会创建一个独立账号；同一平台可以重复添加多个账号。",
+        "description": "请选择平台并填写账号昵称。支持 Cookie 的平台建议优先导入 Cookie，扫码可能过期或需要额外验证。丰巢使用短信登录。同一平台可以添加多个账号。",
         "data": {
           "platform": "平台",
           "account_name": "账号昵称"
@@ -16,7 +16,7 @@
       },
       "credentials": {
         "title": "登录 {platform} · {account_name}",
-        "description": "请使用本人有权访问的账号会话。淘宝／京东／菜鸟粘贴完整 Cookie；拼多多可粘贴 PDDAccessToken 或完整 Cookie；小米需同一次小米助手登录的 cUserId 和 assistant_serviceToken 或 serviceToken。凭据只保存在 Home Assistant。",
+        "description": "请仅导入本人有权使用的账号凭据。菜鸟、淘宝或京东使用完整 Cookie，拼多多建议导入完整 Cookie 以读取订单，小米需要同一次小米助手登录的 cUserId 和 assistant_serviceToken 或 serviceToken。请勿将凭据发送到论坛或聊天。",
         "data": {
           "cookie": "登录 Cookie 或访问令牌",
           "phone_numbers": "小米已绑定手机号（可选）"
@@ -28,17 +28,18 @@
       },
       "login_method": {
         "title": "登录 {platform} · {account_name}",
-        "description": "请选择本人账号的登录方式。完成后将通过平台接口验证，会话保存在本机 Home Assistant。",
+        "description": "推荐先选「导入 Cookie」。你也可以在下方选择其他登录方式。扫码可能过期或需要额外验证。请仅在自己可信的 Home Assistant 中导入登录信息。",
         "data": {
           "login_method": "登录方式"
         }
       },
       "taobao_qr": {
         "title": "扫码登录 {platform}",
-        "description": "本窗口已显示 {qr_count} 张不同的二维码。请用手机淘宝扫码确认，关闭「换一张二维码」后提交。需要新码时勾选换码并提交，数字增加才表示已换码。当前没有二维码时，点击「提交」重试。",
+        "description": "扫码失败或提示过期时，建议勾选「改用 Cookie 登录」并提交，无需重新添加账号。\n\n本窗口已显示 {qr_count} 张不同的二维码。请用手机淘宝扫码确认，关闭「换一张二维码」后提交。需要新码时勾选换码并提交，数字增加才表示已换码。当前没有二维码时，点击「提交」重试。",
         "data": {
           "qr_code": "官方登录二维码",
-          "renew_qr": "换一张二维码"
+          "renew_qr": "换一张二维码",
+          "use_cookie": "改用 Cookie 登录（推荐）"
         }
       },
       "fengchao": {
@@ -57,7 +58,7 @@
       },
       "reauth_confirm": {
         "title": "重新登录 {account_name}",
-        "description": "{platform} 会话已失效，请导入同一账号的新凭据。",
+        "description": "为 {platform} 更新同一账号的 Cookie 或登录凭据，无需删除原有账号。",
         "data": {
           "cookie": "新的 Cookie 或访问令牌",
           "phone_numbers": "小米已绑定手机号（可选）"
@@ -78,11 +79,12 @@
       },
       "xiaomi_qr": {
         "title": "小米快递 · {account_name}",
-        "description": "使用小米账号或米家 App 扫码，确认小米助手授权后回到这里提交。可填写已绑定的收件号码。若手机提示过期，勾选「换一张二维码」并提交。若当前没有二维码，点击「提交」获取新码。",
+        "description": "扫码失败或提示过期时，建议勾选「改用 Cookie 登录」并提交，无需重新添加账号。\n\n使用小米账号或米家 App 扫码，确认小米助手授权后回到这里提交。可填写已绑定的收件号码。若手机提示过期，勾选「换一张二维码」并提交。若当前没有二维码，点击「提交」获取新码。",
         "data": {
           "qr_code": "小米账号登录码",
           "phone_numbers": "已绑定的收件手机号（可选）",
-          "renew_qr": "换一张二维码"
+          "renew_qr": "换一张二维码",
+          "use_cookie": "改用 Cookie 登录（推荐）"
         },
         "data_description": {
           "phone_numbers": "多个号码用逗号分隔。这里只查询，不会绑定新号码。"
@@ -104,10 +106,10 @@
       "invalid_response": "平台返回结构发生变化，暂时无法识别",
       "wrong_account": "新凭据不是原来的账号",
       "qr_not_confirmed": "尚未在手机上确认登录，请确认后再次提交",
-      "qr_expired": "上一张二维码已过期，请扫描下方的新码。",
-      "qr_status_failed": "未能读取扫码结果。点击「提交」可获取新码。",
-      "qr_parcel_auth_failed": "淘宝已确认扫码，菜鸟未接受本次登录。请先在官方应用确认能查看包裹，完成必要验证后点击“提交”获取新二维码。",
-      "qr_parcel_response_failed": "淘宝已确认扫码，但未能识别菜鸟返回的包裹列表。请稍后点击“提交”获取新二维码。若仍复现，请反馈 HA 和裹迹版本及此提示。",
+      "qr_expired": "上一张二维码已过期，请扫描下方的新码。 建议改用 Cookie 登录。",
+      "qr_status_failed": "未能读取扫码结果。点击「提交」可获取新码。 建议改用 Cookie 登录。",
+      "qr_parcel_auth_failed": "淘宝已确认扫码，菜鸟未接受本次登录。请先在官方应用确认能查看包裹，完成必要验证后点击“提交”获取新二维码。 建议改用 Cookie 登录。",
+      "qr_parcel_response_failed": "淘宝已确认扫码，但未能识别菜鸟返回的包裹列表。请稍后点击“提交”获取新二维码。若仍复现，请反馈 HA 和裹迹版本及此提示。 建议改用 Cookie 登录。",
       "unknown": "出现未预期的错误，请查看 Home Assistant 日志",
       "invalid_phones": "请填写已绑定的 11 位手机号，多个号码用逗号分隔",
       "xiaomi_service_failed": "手机已确认，但小米未签发助手会话。请在官方应用核对账号状态，再点击「提交」获取新码。",
@@ -117,15 +119,15 @@
       "web_no_cookie": "没有读到登录信息。请先确认能看到订单，刷新后在订单页「文档」请求的「请求标头」中复制 Cookie 的值。",
       "web_jd_incomplete": "京东登录信息不完整。请复制订单页完整 Cookie。裹迹识别电脑版需要 thor 和 pin，手机版需要 pt_key 和 pt_pin。",
       "web_pdd_incomplete": "拼多多登录信息不完整。请检查订单页 Cookie 是否含 PDDAccessToken，切勿把它发给他人。",
-      "qr_parcel_token_failed": "淘宝已确认扫码，菜鸟包裹服务未能更新令牌。请稍后再试或使用手动导入。已能同步的账号无需删除。",
-      "qr_parcel_session_expired": "淘宝已确认扫码，菜鸟提示登录会话已过期。请先在官方应用确认账号状态，再点击“提交”获取新二维码。",
+      "qr_parcel_token_failed": "淘宝已确认扫码，菜鸟包裹服务未能更新令牌。请稍后再试或使用手动导入。已能同步的账号无需删除。 建议改用 Cookie 登录。",
+      "qr_parcel_session_expired": "淘宝已确认扫码，菜鸟提示登录会话已过期。请先在官方应用确认账号状态，再点击“提交”获取新二维码。 建议改用 Cookie 登录。",
       "xiaomi_missing_user": "缺少 cUserId。请确认它与服务令牌来自同一次小米助手登录，数字 userId 不能替代 cUserId。",
       "xiaomi_missing_token": "缺少小米助手服务令牌。请在本机检查小米助手会话是否含 assistant_serviceToken 或 serviceToken。",
       "xiaomi_missing_both": "缺少 cUserId 和小米助手服务令牌。请确认使用的是小米助手会话，切勿向他人发送登录信息。",
       "xiaomi_session_rejected": "小米快递未接受本次会话。请先在官方应用检查账号状态。扫码登录可点击「提交」获取新码，手动导入请使用有效的小米助手会话。",
-      "qr_canceled": "本次扫码登录已取消。如需重新登录，点击「提交」获取新码。",
-      "qr_repeated": "淘宝返回了已显示过或已过期的同一张二维码，已隐藏。请稍后点击「提交」重试。",
-      "qr_unavailable": "淘宝暂未返回待扫码的新二维码。请稍后再试或使用手动导入。",
+      "qr_canceled": "本次扫码登录已取消。如需重新登录，点击「提交」获取新码。 建议改用 Cookie 登录。",
+      "qr_repeated": "淘宝返回了已显示过或已过期的同一张二维码，已隐藏。请稍后点击「提交」重试。 建议改用 Cookie 登录。",
+      "qr_unavailable": "淘宝暂未返回待扫码的新二维码。请稍后再试或使用手动导入。 建议改用 Cookie 登录。",
       "xiaomi_parcel_4001": "小米快递未接受包裹列表请求（4001）。请先在官方应用确认能查看快递。若持续出现，只需反馈错误码、版本和登录步骤。"
     },
     "abort": {
@@ -141,13 +143,30 @@
         "data": {
           "account_name": "账号昵称",
           "detail_limit": "每次补充轨迹的包裹数",
-          "cainiao_entry_id": "拼多多缺少轨迹时，用哪个账号补查"
+          "cainiao_entry_id": "拼多多缺少轨迹时，用哪个账号补查",
+          "configure_courier": "配置第三方物流查询（所有账号共用）"
         },
         "data_description": {
           "detail_limit": "数值越大请求越多；不提供详情的平台会忽略此项",
           "cainiao_entry_id": "默认关闭。启用后将运单号交给选定账号查询，只补充快递公司和物流轨迹。自动补查每轮最多 2 件，详情数量设为 0 时只在打开包裹时补查。"
         }
+      },
+      "courier": {
+        "title": "第三方物流查询",
+        "description": "所有账号均无轨迹时才允许查询。查询会把完整运单号和快递公司交给所选服务，可能收费。快递100 填 Customer 和 Key，快递鸟填 EBusinessID 和 AppKey。同一服务留空沿用原凭据。关闭会清除凭据。",
+        "data": {
+          "service": "查询服务",
+          "customer": "Customer / EBusinessID",
+          "api_key": "Key / AppKey",
+          "automatic": "允许定时补查在途、派送中和异常件"
+        },
+        "data_description": {
+          "automatic": "所有账号合计每 15 分钟最多自动查 1 件。关闭后仅管理员能在物流弹窗中手动查询。"
+        }
       }
+    },
+    "error": {
+      "courier_credentials": "请填写对应服务的客户编号和密钥。更换服务或编号时需重新输入密钥。"
     }
   },
   "entity": {

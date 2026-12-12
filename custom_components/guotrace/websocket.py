@@ -10,8 +10,9 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
-from .const import DATA_COORDINATORS, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
+from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
 from .coordinator import GuoTraceCoordinator
+from .courier import CARRIERS, SERVICES
 from .models import PROBLEM_STATUSES, count_statuses, mask_tracking_number
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 
@@ -244,6 +245,13 @@ async def websocket_packages(
         revision_parts.append(f"{entry_id}:{snapshot.revision}")
         for parcel in visible:
             row = parcel.as_dict(include_sensitive=True)
+            courier = hass.data[DOMAIN].get(DATA_COURIER)
+            if courier and courier.service != "off" and not row["timeline"]:
+                extra = courier.cached(parcel)
+                if extra and extra.get("timeline"):
+                    row["timeline"] = extra["timeline"]
+                    row["timeline_source"] = extra["timeline_source"]
+                    row["carrier"] = row["carrier"] or extra["carrier"]
             if manage:
                 row["visibility_id"] = shipment_key(parcel)
             row["_entry_id"] = entry_id
@@ -289,6 +297,8 @@ async def websocket_packages(
         vol.Required("type"): WS_TYPE_TIMELINE,
         vol.Required("entry_id"): str,
         vol.Required("parcel_id"): str,
+        vol.Optional("provider"): vol.In(list(SERVICES)),
+        vol.Optional("carrier_id"): vol.In(list(CARRIERS)),
     }
 )
 @websocket_api.async_response
@@ -315,7 +325,16 @@ async def websocket_timeline(
             return key in visibility.hidden or key in _hidden_orders(coordinators, visibility.hidden)
 
         if parcel and not is_hidden():
-            result = await coordinator.async_timeline(msg["parcel_id"])
+            courier = hass.data[DOMAIN].get(DATA_COURIER)
+            if msg.get("provider") and not connection.user.is_admin:
+                connection.send_error(msg["id"], "unauthorized", "需要管理员权限")
+                return
+            if courier and courier.service != "off" and not parcel.timeline:
+                result = await courier.resolve(parcel, msg.get("provider", ""), msg.get("carrier_id", ""))
+                if result.get("state") == "api_offer" and not connection.user.is_admin:
+                    result = {"state": "empty"}
+            else:
+                result = await coordinator.async_timeline(msg["parcel_id"])
         if coordinators.get(msg["entry_id"]) is not coordinator or is_hidden():
             result = {"state": "missing"}
     connection.send_result(msg["id"], result)

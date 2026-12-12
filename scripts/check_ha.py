@@ -47,6 +47,17 @@ async def main(directory: str) -> None:
     assert schema({"cainiao_entry_id": "demo"})["cainiao_entry_id"] == "demo"
     selector_test.config_entry.data["platform"] = "jd"
     assert config_flow.GuoTraceOptionsFlow._lookup_options(selector_test) == {}
+    from custom_components.guotrace.courier import CourierFallback
+    courier = CourierFallback(hass)
+    hass.data.setdefault("guotrace", {})["courier"] = courier
+    assert courier.service == "off"
+    assert await courier.configure({"service": "kdniao", "customer": "example", "api_key": "demo-key"})
+    mock = SimpleNamespace(hass=hass, async_show_form=lambda **kwargs: kwargs)
+    api_form = await config_flow.GuoTraceOptionsFlow.async_step_courier(mock)
+    defaults = api_form["data_schema"]({})
+    assert defaults == {"service": "kdniao", "automatic": False}
+    assert await courier.configure({"service": "off"})
+    assert await courier.store.async_load() == {}
     path = Path("blueprints/automation/guotrace/pickup_reminder.yaml")
     blueprint = Blueprint(
         await asyncio.to_thread(load_yaml, str(path)),

@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Add a parcel platform account",
-        "description": "Choose a platform and label. Add the integration again for every additional account, including multiple accounts on the same platform.",
+        "description": "Choose the platform and an account label. For supported platforms, import cookies first. QR sign-in can expire or require additional verification. Fengchao uses SMS.",
         "data": {
           "platform": "Platform",
           "account_name": "Account label"
@@ -20,17 +20,18 @@
       },
       "login_method": {
         "title": "Sign in to {platform} · {account_name}",
-        "description": "Choose how to sign in. Home Assistant checks the session with the provider and stores it locally.",
+        "description": "Cookie import is recommended. Other available sign-in methods can be tried below. Only use your own trusted Home Assistant instance.",
         "data": {
           "login_method": "Sign-in method"
         }
       },
       "taobao_qr": {
         "title": "Scan to sign in to {platform}",
-        "description": "Distinct codes shown in this window: {qr_count}. Scan with Mobile Taobao and confirm, then submit here with Generate a new QR code off. To replace a code, enable that switch and submit. If no code is shown, submit once to retry.",
+        "description": "If scanning fails, select “Switch to cookie import” and submit. Distinct codes shown in this window: {qr_count}. Scan with Mobile Taobao and confirm, then submit here with Generate a new QR code off. To replace a code, enable that switch and submit. If no code is shown, submit once to retry.",
         "data": {
           "qr_code": "Official sign-in QR code",
-          "renew_qr": "Generate a new QR code"
+          "renew_qr": "Generate a new QR code",
+          "use_cookie": "Switch to cookie import (recommended)"
         }
       },
       "fengchao": {
@@ -69,11 +70,12 @@
       },
       "xiaomi_qr": {
         "title": "Xiaomi parcels · {account_name}",
-        "description": "Scan with Xiaomi Account or Xiaomi Home and confirm assistant access. Enter only linked numbers if needed. If the code expires, turn on Generate a new QR code and submit. If no code is visible, submit once for a new code.",
+        "description": "If scanning fails, select “Switch to cookie import” and submit. Scan with Xiaomi Account or Xiaomi Home and confirm assistant access. Enter only linked numbers if needed. If the code expires, turn on Generate a new QR code and submit. If no code is visible, submit once for a new code.",
         "data": {
           "qr_code": "Xiaomi sign-in code",
           "phone_numbers": "Linked phone numbers (optional)",
-          "renew_qr": "Generate a new QR code"
+          "renew_qr": "Generate a new QR code",
+          "use_cookie": "Switch to cookie import (recommended)"
         },
         "data_description": {
           "phone_numbers": "Separate with commas. This does not link new numbers."
@@ -95,10 +97,10 @@
       "invalid_response": "The provider response format is not recognized",
       "wrong_account": "The new credentials belong to a different account",
       "qr_not_confirmed": "The sign-in has not been confirmed on the phone yet",
-      "qr_expired": "The previous code expired. Scan the new code below.",
-      "qr_status_failed": "Could not read the scan status. Submit once to get a new code.",
-      "qr_parcel_auth_failed": "Taobao confirmed the scan but Cainiao rejected the session. Check parcels and any verification prompts in the official app, then submit to get a new QR code.",
-      "qr_parcel_response_failed": "Taobao confirmed the scan but the Cainiao parcel list was not recognized. Submit later to get a new QR code. If this persists, report your HA and GuoTrace versions and this message.",
+      "qr_expired": "The previous code expired. Scan the new code below. You can switch to cookie import.",
+      "qr_status_failed": "Could not read the scan status. Submit once to get a new code. You can switch to cookie import.",
+      "qr_parcel_auth_failed": "Taobao confirmed the scan but Cainiao rejected the session. Check parcels and any verification prompts in the official app, then submit to get a new QR code. You can switch to cookie import.",
+      "qr_parcel_response_failed": "Taobao confirmed the scan but the Cainiao parcel list was not recognized. Submit later to get a new QR code. If this persists, report your HA and GuoTrace versions and this message. You can switch to cookie import.",
       "unknown": "Unexpected error; check the Home Assistant log",
       "invalid_phones": "Enter linked 11-digit numbers separated by commas",
       "xiaomi_service_failed": "Xiaomi did not issue an assistant session after confirmation. Check your account in the official app, then submit to get a new code.",
@@ -108,15 +110,15 @@
       "web_no_cookie": "No login data found. Check that you can see your orders and copy Cookie from Request Headers on the orders document.",
       "web_jd_incomplete": "Incomplete JD login. Copy the full Cookie from the orders page. This integration requires thor and pin on desktop, or pt_key and pt_pin on mobile.",
       "web_pdd_incomplete": "Incomplete Pinduoduo login. Check that the orders page Cookie includes PDDAccessToken. Never send it to anyone.",
-      "qr_parcel_token_failed": "Taobao confirmed the scan but the Cainiao parcel token could not be refreshed. Try again later or use manual import. Keep any working account.",
-      "qr_parcel_session_expired": "Taobao confirmed the scan but Cainiao reported an expired session. Check your account in the official app before submitting for a new code.",
+      "qr_parcel_token_failed": "Taobao confirmed the scan but the Cainiao parcel token could not be refreshed. Try again later or use manual import. Keep any working account. You can switch to cookie import.",
+      "qr_parcel_session_expired": "Taobao confirmed the scan but Cainiao reported an expired session. Check your account in the official app before submitting for a new code. You can switch to cookie import.",
       "xiaomi_missing_user": "Missing cUserId. It must come from the same Xiaomi Assistant session as the service token. A numeric userId cannot replace it.",
       "xiaomi_missing_token": "Missing the Xiaomi Assistant service token. Check for assistant_serviceToken or serviceToken in your own assistant session.",
       "xiaomi_missing_both": "Missing both cUserId and the Xiaomi Assistant service token. Use assistant sign-in and never share these values.",
       "xiaomi_session_rejected": "Xiaomi Express rejected the session. Check the account in the official app. For QR sign-in, submit for a fresh code. For manual import, use a current assistant session.",
-      "qr_canceled": "The sign-in was canceled. Submit once to start again.",
-      "qr_repeated": "Taobao returned a code already shown or expired. It has been hidden. Wait a moment and submit again.",
-      "qr_unavailable": "Taobao did not return an unused QR code. Reopen the setup later or use manual import.",
+      "qr_canceled": "The sign-in was canceled. Submit once to start again. You can switch to cookie import.",
+      "qr_repeated": "Taobao returned a code already shown or expired. It has been hidden. Wait a moment and submit again. You can switch to cookie import.",
+      "qr_unavailable": "Taobao did not return an unused QR code. Reopen the setup later or use manual import. You can switch to cookie import.",
       "xiaomi_parcel_4001": "Xiaomi Express rejected the parcel list request (4001). Check parcel access in the official app. If this persists, report only the error code, versions and sign-in steps."
     },
     "abort": {
@@ -132,12 +134,29 @@
         "data": {
           "account_name": "Account label",
           "detail_limit": "Tracking details per update",
-          "cainiao_entry_id": "Cainiao account for missing Pinduoduo tracking"
+          "cainiao_entry_id": "Cainiao account for missing Pinduoduo tracking",
+          "configure_courier": "Configure shared tracking API"
         },
         "data_description": {
           "cainiao_entry_id": "Optional. Only the waybill is sent to Cainiao with the selected session. Open a parcel for an on-demand lookup. Set details per update to zero for manual use only."
         }
+      },
+      "courier": {
+        "title": "Optional tracking API",
+        "description": "Used only when no linked account provides events. Queries send the waybill and carrier to the selected service and may cost money. Enter Customer and Key for Kuaidi100 or EBusinessID and AppKey for KDNiao. Leave both blank to keep the current credentials. Off deletes saved credentials.",
+        "data": {
+          "service": "Service",
+          "customer": "Customer / EBusinessID",
+          "api_key": "Key / AppKey",
+          "automatic": "Allow periodic fallback for active shipments"
+        },
+        "data_description": {
+          "automatic": "At most one external lookup per 15 minutes across all accounts. Leave off for manual queries."
+        }
       }
+    },
+    "error": {
+      "courier_credentials": "Enter both the customer ID and API key for this service."
     }
   },
   "entity": {

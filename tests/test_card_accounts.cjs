@@ -519,3 +519,24 @@ test("logistics dialog labels Cainiao supplements and escapes provider text", ()
   assert.match(view._timelineHTML(events,"ready",0,"cainiao","<demo>"), /菜鸟补查 · &lt;demo&gt;/);
   assert.doesNotMatch(view._timelineHTML(events), /菜鸟补查/);
 });
+
+test("opening pickup details rechecks even when older traces exist", async () => {
+  const view = freshCard();
+  view.setConfig({});
+  const calls=[];
+  const status={textContent:"待取件"};
+  let removed=false;
+  const section={innerHTML:"",querySelector(){return null;}};
+  const dialog=view._dialog={open:true,querySelector(selector){
+    if(selector===".pickup") return {remove(){removed=true;}};
+    if(selector===".status-label")return status;
+    return section;
+  }};
+  view._hass={callWS: async msg=>{calls.push(msg);return {
+    state:"ready",pickup_confirmed:true,timeline:[{text:"已取件"}]
+  };}};
+  await view._loadTimeline(dialog,{parcel_id:"p",entry_id:"demo",source:"cainiao",
+    canonical_status:"ready_for_pickup",timeline:[{text:"旧记录"},{text:"驿站代签"}]});
+  assert.equal(calls.length,1);
+  assert.ok(removed && status.textContent==="已取件" && section.innerHTML.includes("已取件"));
+});

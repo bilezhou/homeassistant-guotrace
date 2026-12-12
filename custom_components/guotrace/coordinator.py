@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
+from inspect import signature
 from math import ceil
 from time import monotonic
 
@@ -20,6 +21,7 @@ from .api import (
     CainiaoConnectionError,
     CainiaoError,
     CainiaoRateLimitError,
+    CainiaoResponseError,
     CainiaoVerificationRequired,
 )
 from .const import (
@@ -35,11 +37,12 @@ from .const import (
     PLATFORM_XIAOMI,
     UPDATE_INTERVAL,
 )
-from .models import ParcelSnapshot
+from .models import ParcelSnapshot, ParcelStatus
 from .supplement import PddSupplement
 from .providers import ParcelProvider, create_provider_client
 
 _LOGGER = logging.getLogger(__name__)
+_SUPPORTS_ENTRY = "config_entry" in signature(DataUpdateCoordinator.__init__).parameters
 
 
 class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
@@ -52,6 +55,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             name=f"{NAME} · {entry.title}",
             update_interval=UPDATE_INTERVAL,
             always_update=True,
+            **({"config_entry": entry} if _SUPPORTS_ENTRY else {}),
         )
         self.entry = entry
         self.platform = str(entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM))
@@ -126,7 +130,12 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             parcel = next((p for p in self.data.parcels if p.parcel_id == parcel_id), None)
             if parcel is None:
                 return {"state": "missing"}
-            if len(parcel.timeline) > 1:
+            recheck_pickup = (
+                self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO)
+                and parcel.canonical_status == ParcelStatus.READY_FOR_PICKUP
+                and self.last_update_success
+            )
+            if len(parcel.timeline) > 1 and not recheck_pickup:
                 return {
                     "state": "ready",
                     "timeline": [e.as_dict() for e in parcel.timeline],
@@ -140,6 +149,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 return {"state": "busy", "retry_after": ceil(self._next_lookup - now)}
             self._next_lookup = now + 1
             failed = False
+            no_trace = False
             try:
                 async with asyncio.timeout(18):
                     events = await self.client.async_timeline(parcel.tracking_number)
@@ -150,7 +160,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             except CainiaoRateLimitError:
                 self._next_lookup = monotonic() + 60
                 return {"state": "busy", "retry_after": 60}
-            except (CainiaoError, TimeoutError):
+            except (CainiaoError, TimeoutError) as err:
+                no_trace = isinstance(err, CainiaoResponseError)
                 failed = True
                 events = []
             if self._unloaded:
@@ -158,6 +169,12 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             if not failed:
                 self._save_credentials()
             supplement = {}
+            if recheck_pickup and events:
+                if updated := self.client.confirmed_pickup(parcel, events):
+                    parcels = [updated if p is parcel else p for p in self.data.parcels]
+                    self._revision += 1
+                    self.async_set_updated_data(replace(self.data, parcels=parcels, revision=self._revision))
+                    supplement["pickup_confirmed"] = True
             if len(events or []) < 2:
                 extra = await self.supplement.lookup(parcel)
                 if self._unloaded:
@@ -165,16 +182,16 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 if len(extra.get("timeline") or []) > len(events or []):
                     events = extra["timeline"]
                     supplement = {"timeline_source": "cainiao", "carrier": extra.get("carrier") or ""}
-                elif failed:
+                elif failed and not no_trace:
                     return {"state": "unavailable"}
             if events is None:
                 return {"state": "unsupported"}
             result = {
-                "state": "ready" if events else "empty",
+                "state": "ready" if events else ("no_trace" if no_trace else "empty"),
                 "timeline": [event.as_dict() for event in events],
                 **supplement,
             }
-            self._timeline_cache[parcel_id] = (monotonic() + (300 if events else 30), result)
+            self._timeline_cache[parcel_id] = (monotonic() + (300 if events and not recheck_pickup else 30), result)
             return result
 
     async def async_paired_ready(self) -> None:

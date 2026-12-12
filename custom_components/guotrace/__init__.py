@@ -13,13 +13,16 @@ from homeassistant.core import HomeAssistant
 from .const import (
     CONF_PLATFORM,
     DATA_COORDINATORS,
+    DATA_COURIER,
     DATA_FRONTEND_REGISTERED,
     DATA_WEBSOCKET_REGISTERED,
     DEFAULT_PLATFORM,
     DOMAIN,
     PLATFORMS,
+    UPDATE_INTERVAL,
 )
 from .coordinator import GuoTraceCoordinator
+from .courier import CourierFallback
 from .frontend import async_register_frontend
 from .visibility import DATA_VISIBILITY, Visibility
 from .websocket import async_register_websocket
@@ -34,6 +37,13 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         visibility = Visibility(hass)
         await visibility.async_load()
         domain_data[DATA_VISIBILITY] = visibility
+    if DATA_COURIER not in domain_data:
+        from homeassistant.helpers.event import async_track_time_interval
+
+        courier = CourierFallback(hass)
+        courier.settings = await courier.store.async_load() or {}
+        domain_data[DATA_COURIER] = courier
+        async_track_time_interval(hass, courier.poll, UPDATE_INTERVAL)
     if not domain_data.get(DATA_WEBSOCKET_REGISTERED):
         async_register_websocket(hass)
         domain_data[DATA_WEBSOCKET_REGISTERED] = True
