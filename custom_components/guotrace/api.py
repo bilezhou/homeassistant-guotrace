@@ -81,6 +81,14 @@ class CainiaoAuthError(CainiaoError):
     """The imported session is missing, expired, or belongs to no user."""
 
 
+class CainiaoTokenError(CainiaoAuthError):
+    """The parcel service did not issue a usable token refresh."""
+
+
+class CainiaoSessionExpired(CainiaoAuthError):
+    """The parcel service explicitly reported an expired session."""
+
+
 class CainiaoVerificationRequired(CainiaoAuthError):
     """The official service requires interactive verification."""
 
@@ -377,6 +385,7 @@ class CainiaoClient:
         last_code = ""
         for attempt in range(3):
             timestamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+            previous_pair = (self._cookies.get("_m_h5_tk"), self._cookies.get("_m_h5_tk_enc"))
             old_token = extract_mtop_token(self.cookie_header)
             params = {
                 "jsv": "2.7.4",
@@ -428,11 +437,22 @@ class CainiaoClient:
                 raise CainiaoVerificationRequired("平台要求安全验证，请先在淘宝或菜鸟官方页面完成验证")
             if "TRAFFIC_LIMIT" in last_code:
                 raise CainiaoRateLimitError("菜鸟接口暂时限流")
-            refresh = any(term in last_code for term in ("TOKEN_EMPTY", "TOKEN_EXPIRED", "TOKEN_EXOIRED"))
-            if refresh and attempt < 2 and extract_mtop_token(self.cookie_header) != old_token:
-                continue
-            if refresh or any(term in last_code for term in ("SESSION_EXPIRED", "ILLEGAL_ACCESS")):
+            code = last_code.partition("::")[0]
+            if "SESSION_EXPIRED" in code:
+                raise CainiaoSessionExpired("菜鸟登录会话已过期")
+            if "ILLEGAL_ACCESS" in code:
                 raise CainiaoAuthError("会话失效，请重新导入 Cookie")
+            if any(term in code for term in ("TOKEN_EMPTY", "TOKEN_EXPIRED", "TOKEN_EXOIRED")):
+                # A renewal can change just the expiry suffix or the paired cookie.
+                # A deletion, unrelated Set-Cookie or unchanged pair cannot renew it.
+                current_pair = (self._cookies.get("_m_h5_tk"), self._cookies.get("_m_h5_tk_enc"))
+                if (
+                    attempt < 2 and current_pair != previous_pair
+                    and extract_mtop_token(self.cookie_header)
+                    and (current_pair[1] or not previous_pair[1])
+                ):
+                    continue
+                raise CainiaoTokenError("菜鸟包裹服务未能完成令牌更新")
             if "API_NOT" in last_code or "API_UNAUTHORIZED" in last_code:
                 raise CainiaoResponseError("菜鸟接口不存在或当前账号无权访问")
             raise CainiaoResponseError(f"菜鸟接口业务失败：{last_code[:80] or '未知错误'}")

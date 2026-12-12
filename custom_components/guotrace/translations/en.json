@@ -107,7 +107,9 @@
       "web_wrong_site": "The request URL does not match this platform. Copy the HTTPS orders page request from the selected site.",
       "web_no_cookie": "No login data found. Check that you can see your orders and copy Cookie from Request Headers on the orders document.",
       "web_jd_incomplete": "Incomplete JD login. Copy the full Cookie from the orders page. This integration requires thor and pin on desktop, or pt_key and pt_pin on mobile.",
-      "web_pdd_incomplete": "Incomplete Pinduoduo login. Check that the orders page Cookie includes PDDAccessToken. Never send it to anyone."
+      "web_pdd_incomplete": "Incomplete Pinduoduo login. Check that the orders page Cookie includes PDDAccessToken. Never send it to anyone.",
+      "qr_parcel_token_failed": "Taobao confirmed the scan but the Cainiao parcel token could not be refreshed. Try again later or use manual import. Keep any working account.",
+      "qr_parcel_session_expired": "Taobao confirmed the scan but Cainiao reported an expired session. Check your account in the official app before submitting for a new code."
     },
     "abort": {
       "already_configured": "This platform account is already configured",

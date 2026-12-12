@@ -116,7 +116,9 @@
       "web_wrong_site": "请求地址与当前平台不匹配。请在所选平台的官方 HTTPS 订单页重新复制。",
       "web_no_cookie": "没有读到登录信息。请先确认能看到订单，刷新后在订单页「文档」请求的「请求标头」中复制 Cookie 的值。",
       "web_jd_incomplete": "京东登录信息不完整。请复制订单页完整 Cookie。裹迹识别电脑版需要 thor 和 pin，手机版需要 pt_key 和 pt_pin。",
-      "web_pdd_incomplete": "拼多多登录信息不完整。请检查订单页 Cookie 是否含 PDDAccessToken，切勿把它发给他人。"
+      "web_pdd_incomplete": "拼多多登录信息不完整。请检查订单页 Cookie 是否含 PDDAccessToken，切勿把它发给他人。",
+      "qr_parcel_token_failed": "淘宝已确认扫码，菜鸟包裹服务未能更新令牌。请稍后再试或使用手动导入。已能同步的账号无需删除。",
+      "qr_parcel_session_expired": "淘宝已确认扫码，菜鸟提示登录会话已过期。请先在官方应用确认账号状态，再点击“提交”获取新二维码。"
     },
     "abort": {
       "already_configured": "该平台账号已经添加",

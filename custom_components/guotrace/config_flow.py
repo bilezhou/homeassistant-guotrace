@@ -34,6 +34,8 @@ from .api import (
     CainiaoConnectionError,
     CainiaoRateLimitError,
     CainiaoResponseError,
+    CainiaoSessionExpired,
+    CainiaoTokenError,
     CainiaoVerificationRequired,
 )
 from .const import (
@@ -373,10 +375,14 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     else:
                         # Do not keep polling an already confirmed, unusable login.
                         self._discard_qr()
-                        errors["base"] = (
-                            "qr_parcel_auth_failed" if errors["base"] == "invalid_auth"
-                            else "qr_parcel_response_failed"
-                        )
+                        if isinstance(err, CainiaoTokenError):
+                            errors["base"] = "qr_parcel_token_failed"
+                        elif isinstance(err, CainiaoSessionExpired):
+                            errors["base"] = "qr_parcel_session_expired"
+                        elif errors["base"] == "invalid_auth":
+                            errors["base"] = "qr_parcel_auth_failed"
+                        else:
+                            errors["base"] = "qr_parcel_response_failed"
                 elif stage == "check" and self._platform == PLATFORM_XIAOMI and errors["base"] == "invalid_auth":
                     errors["base"] = "xiaomi_service_failed"
                 elif stage == "check" and errors["base"] == "invalid_response":

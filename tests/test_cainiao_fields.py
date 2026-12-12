@@ -3,7 +3,11 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import importlib
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
+from multidict import CIMultiDict
 import pytest
 
 
@@ -11,6 +15,62 @@ import pytest
 def client(qr_login):
     api = importlib.import_module(f"{qr_login.__package__}.api")
     return api.CainiaoClient(None, "userId=test")
+
+
+def _list_response(code, *cookies):
+    body = json.dumps({"ret": [code], "data": {"packages": []}}).encode()
+    response = MagicMock()
+    response.__aenter__.return_value = SimpleNamespace(
+        status=200, headers=CIMultiDict(("Set-Cookie", value) for value in cookies),
+        read=AsyncMock(return_value=body),
+    )
+    return response
+
+
+@pytest.mark.parametrize("change", [
+    "_m_h5_tk_enc=renewed; Path=/; Secure",
+    "_m_h5_tk=sample_200; Path=/; Secure",
+])
+def test_validate_uses_a_refreshed_pair_even_if_signing_prefix_is_unchanged(qr_login, change):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    session = MagicMock()
+    session.get.side_effect = [
+        _list_response("FAIL_SYS_TOKEN_EXPIRED", change), _list_response("SUCCESS"),
+    ]
+    client = api.CainiaoClient(session, "unb=demo; _m_h5_tk=sample_100; _m_h5_tk_enc=old")
+    result = asyncio.run(client.async_validate())
+    assert session.get.call_count == 2
+    assert change.split(";")[0] in result.cookie
+    assert session.get.call_args.kwargs["headers"]["Cookie"] == result.cookie
+
+
+@pytest.mark.parametrize(("code", "change", "error"), [
+    ("FAIL_SYS_TOKEN_EMPTY", "unrelated=other", "CainiaoTokenError"),
+    ("FAIL_SYS_TOKEN_EXPIRED", "_m_h5_tk_enc=; Max-Age=0", "CainiaoTokenError"),
+    ("FAIL_SYS_SESSION_EXPIRED", "_m_h5_tk_enc=renewed", "CainiaoSessionExpired"),
+    ("FAIL_SYS_USER_VALIDATE", "_m_h5_tk_enc=renewed", "CainiaoVerificationRequired"),
+    ("FAIL_SYS_ILLEGAL_ACCESS", "_m_h5_tk_enc=renewed", "CainiaoAuthError"),
+])
+def test_no_retry_without_a_usable_refresh_or_on_auth_denial(qr_login, code, change, error):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    session = MagicMock()
+    session.get.return_value = _list_response(code, change)
+    client = api.CainiaoClient(session, "unb=demo; _m_h5_tk=sample_100; _m_h5_tk_enc=old")
+    with pytest.raises(getattr(api, error)):
+        asyncio.run(client.async_validate())
+    assert session.get.call_count == 1
+
+
+def test_repeated_refreshes_stop_at_three_requests(qr_login):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    session = MagicMock()
+    session.get.side_effect = [
+        _list_response("FAIL_SYS_TOKEN_EXOIRED::expired", f"_m_h5_tk=sample_{n}")
+        for n in (1, 2, 3)
+    ]
+    with pytest.raises(api.CainiaoTokenError):
+        asyncio.run(api.CainiaoClient(session, "unb=demo").async_validate())
+    assert session.get.call_count == 3
 
 
 def test_list_fields_reach_card_without_detail_lookup(client):
