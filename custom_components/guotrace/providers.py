@@ -37,6 +37,7 @@ from .api import (
     CainiaoError,
     CainiaoResponseError,
     CainiaoVerificationRequired,
+    _cainiao_time,
     _find_image,
     _first,
     _list,
@@ -336,7 +337,7 @@ class PinduoduoClient(BaseProvider):
         if not uid:
             return []
         header = f"PDDAccessToken={self._token}; pdd_user_id={uid}"
-        url = LOGIN_PAGES[PLATFORM_PDD] + ("?type=3" if tab == 3 else "")
+        url = LOGIN_PAGES[PLATFORM_PDD] + (f"?type={tab}" if tab in (2, 3) else "")
         try:
             async with self._session.get(
                 url, headers={"Cookie": header, "User-Agent": DEFAULT_USER_AGENT},
@@ -370,6 +371,40 @@ class PinduoduoClient(BaseProvider):
                 return rows[:100]
         raise CainiaoResponseError("拼多多订单页没有有效列表")
 
+    def _order_key(self, row: dict[str, Any]) -> str:
+        """Link order and shipment without exporting an order number."""
+        sn = _first(row, ("orderSn", "order_sn"))
+        if sn.lower() in {"", "0", "-1", "null", "none", "undefined"}:
+            return ""
+        return sha256(f"pdd-order:{self.account_id}:{sn}".encode()).hexdigest()
+
+    def _pending_order(self, row: dict[str, Any]) -> dict[str, str] | None:
+        key = self._order_key(row)
+        prompt = _first(row, ("orderStatusPrompt", "order_status_prompt", "statusDesc"))
+        tracking = _first(row, ("trackingNumber", "tracking_number", "mailNo"))
+        if (
+            not key
+            or not any(s in prompt for s in ("待发货", "等待发货", "等待商家发货", "等待卖家发货"))
+            or any(s in prompt for s in ("退款", "取消", "关闭", "待付", "待支付", "已发货", "售后", "拼单中"))
+            or _first(row, ("payStatus", "pay_status")) not in {"", "2"}
+            or _first(row, ("shippingStatus", "shipping_status")) not in {"", "0"}
+            or _first(row, ("shippingTime", "shipping_time")) not in {"", "0", "-1"}
+            or (_valid_tracking(tracking) and tracking != _first(row, ("orderSn", "order_sn")))
+        ):
+            return None
+        goods = _list(row.get("orderGoods")) or _list(row.get("order_goods"))
+        product = goods[0] if goods else {}
+        title = _first(product, ("goodsName", "goods_name")) or "待发货订单"
+        return {
+            "order_key": key,
+            "kind": "pending_shipment",
+            "title": f"{title} 等 {len(goods)} 种商品" if len(goods) > 1 else title,
+            "image_url": _find_image(product),
+            "date": _cainiao_time(row, ("orderTime", "order_time", "createTime", "create_time")),
+            "source": self.platform,
+            "status": "拼单成功，待发货" if "拼单成功" in prompt else "待发货",
+        }
+
     def _merge_orders(self, parcels: list[Parcel], rows: list[dict[str, Any]], account_name: str) -> None:
         index = {parcel.tracking_number.upper(): parcel for parcel in parcels}
         for row in rows:
@@ -385,6 +420,7 @@ class PinduoduoClient(BaseProvider):
                 parcels.append(item)
             goods = _list(row.get("orderGoods")) or _list(row.get("order_goods"))
             product = goods[0] if goods else {}
+            item.order_key = item.order_key or self._order_key(row)
             item.title = item.title or _first(product, ("goodsName", "goods_name"))
             item.image_url = item.image_url or _find_image(product)
             item.carrier = item.carrier or _first(row, ("shippingName", "shipping_name"))
@@ -471,10 +507,20 @@ class PinduoduoClient(BaseProvider):
                 parcel.refresh_status()
                 parcels.append(parcel)
         missing = []
+        pending: dict[str, dict[str, str]] = {}
         if any(parse_cookie_header(self._cookie).get(key) for key in ("pdd_user_id", "pdduid")):
-            for tab, label in ((3, "待收货"), (0, "最近订单")):
+            # The recent tab can show a cancellation after the saved pending page.
+            # Any real waybill wins even if the tabs disagree.
+            for tab, label in ((3, "待收货"), (2, "待发货"), (0, "最近订单")):
                 try:
-                    self._merge_orders(parcels, await self._orders(tab), account_name)
+                    rows = await self._orders(tab)
+                    self._merge_orders(parcels, rows, account_name)
+                    if tab != 3:
+                        for row in rows:
+                            if order := self._pending_order(row):
+                                pending[order["order_key"]] = order
+                            elif tab == 0 and _first(row, ("orderStatusPrompt", "order_status_prompt", "statusDesc")):
+                                pending.pop(self._order_key(row), None)
                 except CainiaoAuthError:
                     raise
                 except CainiaoError:
@@ -497,8 +543,13 @@ class PinduoduoClient(BaseProvider):
             account_name,
             parcels,
             partial=bool(missing),
-            warning=("拼多多未读取到" + "、".join(missing) + "，仅显示已同步的运单。") if missing else "",
+            warning=("拼多多未读取到" + "、".join(missing) + "，仅显示已同步的记录。") if missing else "",
         )
+        for parcel in parcels:
+            pending.pop(parcel.order_key, None)
+        if pending:
+            snapshot.untracked_orders = sorted(pending.values(), key=lambda o: o["date"], reverse=True)
+            snapshot.order_summary = {"without_tracking": len(pending)}
         return snapshot
 
 

@@ -582,3 +582,25 @@ test("bound phone tabs request separate snapshots and reset when switching accou
     assert.ok(!html().includes("data-scope="));
   }
 });
+
+
+test("PDD pre-shipment orders have a separate tab, search and no parcel count", () => {
+  const view = freshCard();
+  view.setConfig({show_account:true});
+  view._payload = {accounts:[{entry_id:"p",platform:"pdd",account_name:"Test",
+    untracked_orders:["sample A", "sample B"].map(title=>({title,kind:"pending_shipment",source:"pdd",
+      status:"拼单成功，待发货",image_url:url,date:"2026-12-13T01:00:00+08:00"}))}],
+    packages:[{entry_id:"p",canonical_status:"in_transit",title:"parcel in transit"}]};
+  view._render();
+  const html=()=>view.shadowRoot.innerHTML;
+  assert.ok(html().includes("拼多多 · Test · 待发货 · 2 笔") && html().includes("<b>2 笔</b>"));
+  assert.equal(view._statusCounts().all,1);
+  view._activeStatus="pending_shipment";
+  view._query="sample B";
+  view._render();
+  assert.ok(html().includes("sample B") && html().includes(url) && html().includes("<b>1 笔</b>"));
+  assert.ok(!html().includes("sample A") && !html().includes("parcel in transit"));
+  view.setConfig({show_untracked_orders:false});
+  view._render();
+  assert.ok(!html().includes("sample B") && !html().includes('data-status="pending_shipment"'));
+});

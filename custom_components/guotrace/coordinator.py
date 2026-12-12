@@ -33,6 +33,7 @@ from .const import (
     EVENT_UPDATED,
     NAME,
     PLATFORM_CAINIAO,
+    PLATFORM_PDD,
     PLATFORM_TAOBAO,
     PLATFORM_XIAOMI,
     UPDATE_INTERVAL,
@@ -61,7 +62,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self.platform = str(entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM))
         # The provider owns its own cookie state. An HA-wide jar may still hold
         # a previous account's values even after its config entry was removed.
-        if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI):
+        if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI, PLATFORM_PDD):
             session = async_create_clientsession(
                 hass, cookie_jar=DummyCookieJar(), auto_cleanup=False
             )

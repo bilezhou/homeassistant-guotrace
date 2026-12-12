@@ -198,8 +198,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._phones = ""
 
     def _provider_session(self, platform: str) -> ClientSession:
-        """Keep QR provider cookies in the flow, outside the shared HA cookie jar."""
-        if platform not in _QR_PLATFORMS:
+        """Keep each login outside the shared HA cookie jar for these providers."""
+        if platform not in _QR_PLATFORMS and platform != PLATFORM_PDD:
             return async_get_clientsession(self.hass)
         if self._isolated_session is None:
             self._isolated_session = async_create_clientsession(

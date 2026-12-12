@@ -90,7 +90,7 @@ def snapshot(runtime, account, status="in_transit"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("modern", [False, True])
-@pytest.mark.parametrize("platform", ["cainiao", "jd"])
+@pytest.mark.parametrize("platform", ["cainiao", "pdd", "jd"])
 async def test_renewal_does_not_reload_or_leak_listeners(runtime, monkeypatch, modern, platform):
     if not modern:
         del runtime.config_entries.OptionsFlowWithReload
@@ -146,7 +146,7 @@ async def test_renewal_does_not_reload_or_leak_listeners(runtime, monkeypatch, m
     coord.remove_listener.assert_called_once()
     runtime.sessions.async_get_clientsession.return_value.detach.assert_not_called()
     assert runtime.sessions.async_create_clientsession.return_value.detach.call_count == (
-        platform == "cainiao"
+        platform in ("cainiao", "pdd")
     )
 
 

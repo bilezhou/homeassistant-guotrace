@@ -359,7 +359,7 @@ def test_pdd_zero_without_list_gets_orders_and_deduplicates(modules):
         {"ordersStore":{"currentType":0,"uid":123,"orders":[order]}}
     ) + ";</script>"
     rows = client._order_rows(html, "123", 0)
-    client._orders = AsyncMock(side_effect=[rows,rows])
+    client._orders = AsyncMock(side_effect=[rows, [], rows])
     snap = asyncio.run(client.async_fetch_snapshot("test",detail_limit=0))
     assert snap.counts["completed"] == snap.counts["total"] == 1
     assert snap.parcels[0].title == "商品"
@@ -396,3 +396,44 @@ def test_jd_order_is_not_a_waybill(modules):
     assert client._rendered_snapshot({"state":"empty"}, "jd").counts["total"] == 0
     rows[1]["codes"] = []
     assert client._rendered_snapshot({"state":"orders","rows":rows}, "jd").partial
+
+
+def test_pdd_paid_orders_without_waybills_are_shown_once_per_account(modules):
+    def order(sn, prompt="拼单成功，待发货", **fields):
+        return {"orderSn":sn, "trackingNumber":"", "orderStatusPrompt":prompt,
+                "orderTime":1797100000, "shippingStatus":0, "shippingTime":0, "payStatus":2,
+                "orderGoods":[{"goodsName":"示例商品", "thumbUrl":"//images.example/a.jpg"}],
+                **fields}
+
+    def fetch(uid, tabs):
+        client = modules.providers.PinduoduoClient(
+            None, {"cookie":f"PDDAccessToken=demo; pdd_user_id={uid}"}
+        )
+        client._call = AsyncMock(return_value={"success":True,"result":{"count":0}})
+        client._orders = AsyncMock(side_effect=lambda tab: tabs.get(tab, []))
+        client._detail = AsyncMock(return_value=[])
+        result = asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))
+        client._detail.assert_not_awaited()
+        return result
+
+    recent = [order("example-first"), order("cancelled","交易已取消"),
+              order("unpaid","待付款"), order("refund","待发货，退款中"),
+              order("notpaid",payStatus=1), order("sent",shippingTime=1797111111),
+              order("", "待发货"), order("after","已完成"), order("bad",shippingStatus=2)]
+    tab = [order("example-first"), order("example-new", "待发货",orderTime=1797200000000)]
+    snap = fetch("1001",{0:recent,2:tab})
+    assert snap.counts["total"] == 0
+    assert snap.order_summary == {"without_tracking":2}
+    newest, older = snap.untracked_orders
+    assert newest["date"] > older["date"] and newest["title"] == "示例商品"
+    assert newest["image_url"] == "https://images.example/a.jpg"
+    assert newest["kind"] == "pending_shipment" and newest["source"] == "pdd"
+    assert "example-first" not in str(older) and older["status"] == "拼单成功，待发货"
+    other = fetch("1002",{0:[recent[0]]})
+    assert other.untracked_orders[0]["order_key"] != older["order_key"]
+    sent = order("example-first","待收货",trackingNumber="TEST88881111",shippingStatus=1)
+    shipped = fetch("1001",{3:[sent],0:[sent],2:[recent[0]]})
+    assert not shipped.untracked_orders and shipped.counts["total"] == 1
+    assert shipped.parcels[0].order_key == older["order_key"]
+    cancelled = fetch("1001",{0:[order("example-first","已取消")],2:[recent[0]]})
+    assert not cancelled.untracked_orders

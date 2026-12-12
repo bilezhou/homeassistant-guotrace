@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.6";
+const CARD_VERSION = "0.8.7";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1335,15 +1335,25 @@ class GuoTraceCard extends HTMLElement {
     const limited = this._config.max_items > 0 && counts[this._activeStatus] - folded > parcels.length;
     const groups = this._groups(parcels);
     const title = escapeHTML(this._config.title || "裹迹");
+    // Orders without waybills have their own unit and do not inflate parcel counts.
+    const pendingOrders = this._visibility === "all" && this._config.show_untracked_orders &&
+      !this._carrier && (!this._config.statuses.length || this._config.statuses.includes("pending_shipment"))
+      ? selectedAccounts.reduce((n, a) => n + (a.untracked_orders || []).filter(row =>
+        row.kind === "pending_shipment" && (!this._query ||
+          normalizedText(row.title).toLowerCase().includes(this._query.trim().toLowerCase()))).length, 0)
+      : 0;
     const statusChips = Object.keys(STATUS_META)
       .filter(key => key === "all" || key === this._activeStatus || counts[key] > 0 ||
+        (key === "pending_shipment" && pendingOrders > 0) ||
         (!this._overview && !["unknown", "pending_shipment"].includes(key) &&
           (key !== "delivered" || this._config.show_completed) && !this._config.statuses.length))
       .map((key) => {
         const meta = STATUS_META[key];
         const selected = this._activeStatus === key;
         const label = key === "all" && this._overview ? "概览" : meta.label;
-        return `<button class="status-chip ${selected ? "selected" : ""}" data-status="${key}" aria-pressed="${selected}" type="button"><span class="chip-icon" aria-hidden="true">${meta.icon}</span><span>${label}</span><b>${unreadable ? "—" : counts[key] || 0}</b></button>`;
+        const count = key === "pending_shipment" && pendingOrders
+          ? (counts[key] ? counts[key] + " 件 + " : "") + pendingOrders + " 笔" : counts[key] || 0;
+        return `<button class="status-chip ${selected ? "selected" : ""}" data-status="${key}" aria-pressed="${selected}" type="button"><span class="chip-icon" aria-hidden="true">${meta.icon}</span><span>${label}</span><b>${unreadable ? "—" : count}</b></button>`;
       }).join("");
     const accountSelector = accounts.length > 1
       ? `<label class="account-select"><span class="sr-only">筛选账号</span><select aria-label="筛选账号"><option value="all" ${this._activeAccount === "all" ? "selected" : ""}>全部账号</option>${accounts.map((item) => {
@@ -1441,7 +1451,7 @@ class GuoTraceCard extends HTMLElement {
         rows.some(r => r.account_scope === "uncertain") ? "待确认" :
         this._config.show_account ? accountName(account) : seller;
       const description = pending
-        ? `${seller === "淘宝" && !label.includes(seller) ? "淘宝" : ""}待发货 · ${rows.length} 笔`
+        ? `${["淘宝", "拼多多"].includes(seller) && !label.includes(seller) ? seller : ""}待发货 · ${rows.length} 笔`
         : `${rows.length} 笔订单未提供运单号`;
       const open = pending || (!this._overview && (this._activeAccount === id || accounts.length === 1));
       return `<details class="order-note" data-key="order-${escapeHTML(id)}" ${open ? "open" : ""}>
