@@ -2,7 +2,7 @@
   <img src="assets/guotrace-logo-master.png" width="132" alt="裹迹 GuoTrace">
   <h1>裹迹 · GuoTrace</h1>
   <p>把家里不同平台、不同账号的快递，放在同一张 Home Assistant 卡片上。</p>
-  <p><a href="#安装">安装</a> · <a href="#添加账号">添加账号</a> · <a href="#设置仪表盘">卡片设置</a> · <a href="#来源与支持">来源与支持</a></p>
+  <p><a href="#安装">安装</a> · <a href="#添加账号">添加账号</a> · <a href="#侧边栏没有裹迹">找回侧边栏入口</a> · <a href="#手动添加卡片">手动添加卡片</a> · <a href="#卡片设置">卡片设置</a> · <a href="#来源与支持">来源与支持</a></p>
 </div>
 
 出门前看一眼「待取」，就知道有没有包裹要带回来。想知道某件快递到了哪里，点开商品下方的物流轨迹就能看。客厅大屏和手机可以各放一张卡片，共用账号，分别设置显示内容。
@@ -27,21 +27,31 @@
 
 ## 安装
 
+**首次使用**　任选一种方式安装 → 重启 Home Assistant → [添加账号](#添加账号) → 点击左侧边栏的 **裹迹**。
+
+在 Home Assistant 默认的仪表盘存储模式下，添加集成并成功加载后，侧边栏会自动出现 **裹迹**。打开就能看到「包裹」页和「我家的包裹」卡片。前端卡片随集成一起安装，通常无需单独下载或手写 YAML。
+
+已经添加了集成？可以直接查看[侧边栏没有裹迹](#侧边栏没有裹迹)或[卡片加载失败](#卡片加载失败)。
+
 ### 通过 HACS 自定义仓库
 
-1. 在 HACS 的「自定义仓库」里添加 `https://github.com/bilezhou/homeassistant-guotrace`，类型选择「集成」。
-2. 搜索并下载「裹迹 · GuoTrace」，重启 Home Assistant。
+1. 打开 HACS，点击右上角 **⋮ → 自定义仓库**。
+2. 填入 `https://github.com/bilezhou/homeassistant-guotrace`，类型选择 **集成**，点击 **添加**。
+3. 搜索并下载「裹迹 · GuoTrace」，重启 Home Assistant，再继续[添加账号](#添加账号)。
 
 ### 手动安装
 
 1. [下载 main 分支源码](https://github.com/bilezhou/homeassistant-guotrace/archive/refs/heads/main.zip)，解压后把 `custom_components/guotrace` 整个目录复制到 Home Assistant 配置目录下的 `custom_components/`。
-2. 确认目录为 `/config/custom_components/guotrace/manifest.json` 或你实际配置目录中的对应路径，重启 Home Assistant。
+2. 以 `/config` 为例，确认文件路径是 `/config/custom_components/guotrace/manifest.json`，避免多套一层文件夹。
+3. 重启 Home Assistant，再继续[添加账号](#添加账号)。
 
-前端卡片已随集成打包。v0.6.0 在 Home Assistant Core 2026.2.3 上做过部署测试。
+> 裹迹 v0.6.0 已在 Home Assistant Core 2026.2.3 上测试过自动创建仪表盘。不同版本的菜单名称可能略有差异。
 
 ## 添加账号
 
-打开 **设置 → 设备与服务 → 添加集成**，搜索「裹迹」或 `GuoTrace`。选平台、取昵称、按提示登录。再添加一个账号时重复上述步骤。
+1. 打开 **设置 → 设备与服务 → 添加集成**，搜索「裹迹」或 `GuoTrace`。
+2. 选择平台，填写方便辨认的账号昵称，按提示登录。添加同平台的第二个账号或其他平台时，重复这两步即可。
+3. 点击左侧边栏的 **裹迹**，在「包裹」页右上角切换账号。默认选择「全部账号」。
 
 | 平台 | 登录方式 | 数据范围与限制 |
 | --- | --- | --- |
@@ -64,7 +74,58 @@
 
 ## 设置仪表盘
 
-存储模式下集成会尝试自动注册卡片，并创建侧边栏的「裹迹」仪表盘。如果需要添加到已有页面，请选「编辑仪表盘 → 添加卡片 → 裹迹」。如果提示找不到卡片，请在仪表盘资源中添加 JavaScript 模块 `/guotrace/guotrace-card.js?v=0.6.0`，然后刷新浏览器。
+### 侧边栏没有裹迹
+
+先到 **设置 → 设备与服务** 确认裹迹已加载，再强制刷新浏览器（Windows 下按 `Ctrl + F5`）或重新打开手机应用。也可以保留自己的 HA 地址和端口，把网址路径换成 `/guotrace-packages/packages`，直接打开默认的「包裹」页。
+
+| 看到的情况 | 怎么处理 |
+| --- | --- |
+| 页面能打开，侧边栏没有入口 | 长按侧边栏顶部的 **Home Assistant**，在「编辑侧边栏」里恢复显示「裹迹」。也可以从 **个人资料 → 外观** 编辑侧边栏。 |
+| 「设置 → 仪表盘」里已有「裹迹」，但大家都看不到 | 请管理员点击该行的 **⋮ → 编辑**，开启「在侧边栏显示」并保存。检查仪表盘是否限制为仅管理员可见。 |
+| 仪表盘列表里没有「裹迹」 | 按下方步骤新建仪表盘，或直接把卡片添加到已有的仪表盘。 |
+| 已经看到卡片，包裹列表却是空的 | 切回「全部账号」和「全部」，查看该账号的登录状态和最近同步时间。无需重新创建仪表盘。 |
+
+### 手动添加卡片
+
+如果想把包裹放到现有的可编辑仪表盘，直接从第 2 步开始。
+
+1. 用管理员账号打开 **设置 → 仪表盘 → 添加仪表盘**，新建空白仪表盘。标题填「裹迹」，网址路径可填 `guotrace-manual`，勾选「在侧边栏显示」，点击 **创建**。
+2. 打开目标仪表盘，点右上角铅笔进入编辑，选择 **添加卡片**。分区布局请点目标分区内的 **＋**。
+3. 搜索「裹迹」或 `GuoTrace`，选中卡片，点击 **保存 → 完成**。也可以在卡片选择器里选 **手动**，粘贴以下两行并保存。
+
+```yaml
+type: custom:guotrace-card
+title: 我家的包裹
+```
+
+### 卡片加载失败
+
+如果搜不到卡片，或手动添加后提示 `Custom element doesn't exist: guotrace-card`，先确认已添加并加载集成，再检查卡片资源。
+
+1. 用管理员账号在 **个人资料** 中开启 **高级模式**，进入 **设置 → 仪表盘 → 右上角 ⋮ → 资源**。
+2. 查找 `/guotrace/guotrace-card.js`。如果缺少，点击 **添加资源**，类型选择 **JavaScript 模块**，网址填入下方地址。如果同一路径已有旧版本，编辑原记录即可，避免重复加载。
+
+   ```text
+   /guotrace/guotrace-card.js?v=0.6.0
+   ```
+
+3. 保存后强制刷新页面，重新打开卡片。升级集成后，手动维护的地址请把 `v=` 后的版本号改为已安装的版本。
+
+<details>
+<summary>仅适用于已经用 YAML 管理资源的用户</summary>
+
+如果已用 YAML 管理前端资源，将以下条目合并到现有的 `lovelace.resources` 列表，保留其他资源。保存后从仪表盘右上角菜单选择「重新加载资源」，再刷新页面。
+
+```yaml
+- url: /guotrace/guotrace-card.js?v=0.6.0
+  type: module
+```
+
+</details>
+
+相关操作可参考 Home Assistant 官方的[侧边栏设置](https://www.home-assistant.io/dashboards/customizing-the-sidebar/)、[仪表盘管理](https://www.home-assistant.io/dashboards/dashboards/)和[前端资源注册](https://contributors.home-assistant.io/frontend/custom-ui/resources/)。
+
+## 卡片设置
 
 **默认显示本次同步拿到的全部包裹。** 从卡片编辑器修改「已完成包裹保留天数」即可。集成每 15 分钟更新一次，保存的是当前快照。平台不再返回的历史包裹不会在本地永久归档。
 
