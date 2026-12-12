@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -93,6 +94,8 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         vol.Required("type"): WS_TYPE_PACKAGES,
         vol.Optional("entry_ids"): [str],
         vol.Optional("statuses"): [str],
+        vol.Optional("refresh", default=False): bool,
+        vol.Optional("refresh_entry_id"): str,
     }
 )
 @websocket_api.async_response
@@ -107,6 +110,18 @@ async def websocket_packages(
         DATA_COORDINATORS, {}
     )
     requested = set(msg.get("entry_ids") or coordinators)
+    refresh_results: dict[str, int | BaseException] = {}
+    if msg.get("refresh"):
+        selected = msg.get("refresh_entry_id")
+        targets = sorted(
+            key for key in requested
+            if key in coordinators and (not selected or key == selected)
+        )
+        results = await asyncio.gather(
+            *(coordinators[key].async_refresh_from_card() for key in targets),
+            return_exceptions=True,
+        )
+        refresh_results = dict(zip(targets, results, strict=True))
     statuses = set(msg.get("statuses") or [])
     account_rows: list[dict[str, Any]] = []
     package_rows: list[dict[str, Any]] = []
@@ -116,6 +131,11 @@ async def websocket_packages(
         if coordinator is None or coordinator.data is None:
             continue
         snapshot = coordinator.data
+        result = refresh_results.get(entry_id, 0)
+        stale = not coordinator.last_update_success or isinstance(result, BaseException)
+        warning = snapshot.warning
+        if stale:
+            warning = "同步失败，保留上次结果。请在设备与服务中检查账号。"
         account_rows.append(
             {
                 "entry_id": entry_id,
@@ -127,7 +147,9 @@ async def websocket_packages(
                 ),
                 "updated_at": snapshot.updated_at,
                 "partial": snapshot.partial,
-                "warning": snapshot.warning,
+                "warning": warning,
+                "stale": stale,
+                "retry_after": result if isinstance(result, int) else 0,
                 "counts": snapshot.counts,
                 "order_summary": snapshot.order_summary,
                 "untracked_orders": snapshot.untracked_orders,

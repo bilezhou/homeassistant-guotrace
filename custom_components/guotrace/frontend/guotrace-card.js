@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.6.0";
+const CARD_VERSION = "0.7.0";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -26,11 +26,12 @@ const PLATFORM_NAMES = Object.freeze({
 const STATUS_META = Object.freeze({
   all: { label: "全部", icon: "◎", order: 0 },
   ready_for_pickup: { label: "待取", icon: "▣", order: 1 },
-  out_for_delivery: { label: "派送中", icon: "➜", order: 2 },
-  in_transit: { label: "运输中", icon: "↝", order: 3 },
-  delivered: { label: "已完成", icon: "✓", order: 4 },
-  exception: { label: "异常", icon: "!", order: 5 },
+  exception: { label: "异常", icon: "!", order: 2 },
+  out_for_delivery: { label: "派送中", icon: "➜", order: 3 },
+  in_transit: { label: "运输中", icon: "↝", order: 4 },
+  pending_shipment: { label: "待发货", icon: "◷", order: 5 },
   unknown: { label: "其他", icon: "?", order: 6 },
+  delivered: { label: "已完成", icon: "✓", order: 7 },
 });
 
 const DEFAULT_CONFIG = Object.freeze({
@@ -42,6 +43,8 @@ const DEFAULT_CONFIG = Object.freeze({
   max_items: 0,
   completed_days: 0,
   density: "comfortable",
+  display_mode: "auto",
+  show_details: true,
   layout: "auto",
   columns: 0,
   min_item_width: 320,
@@ -203,7 +206,8 @@ function canonicalStatus(parcel) {
   if (["out_for_delivery", "delivering", "courier_delivery", "dispatching"].includes(raw)) {
     return "out_for_delivery";
   }
-  if (["in_transit", "transit", "shipping", "transport", "pending_shipment", "accepted"].includes(raw)) {
+  if (raw === "pending_shipment") return raw;
+  if (["in_transit", "transit", "shipping", "transport", "accepted"].includes(raw)) {
     return "in_transit";
   }
   if (["delivered", "picked_up", "picked", "completed", "complete", "sign", "signed"].includes(raw)) {
@@ -256,6 +260,12 @@ class GuoTraceCard extends HTMLElement {
     return {
       schema: [
         { name: "title", selector: { text: {} } },
+        { name: "display_mode", selector: { select: { options: [
+          { value: "auto", label: "自动（紧凑单列为概览）" },
+          { value: "overview", label: "概览 · 折叠已完成" },
+          { value: "full", label: "完整 · 搜索与账号状态" },
+        ] } } },
+        { name: "show_details", selector: { boolean: {} } },
         { name: "entry_ids", selector: { config_entry: { integration: "guotrace", multiple: true } } },
         {
           name: "statuses",
@@ -267,6 +277,7 @@ class GuoTraceCard extends HTMLElement {
                 { value: "ready_for_pickup", label: "待取" },
                 { value: "out_for_delivery", label: "派送中" },
                 { value: "in_transit", label: "运输中" },
+                { value: "pending_shipment", label: "待发货" },
                 { value: "delivered", label: "已完成" },
                 { value: "exception", label: "异常" },
                 { value: "unknown", label: "其他" },
@@ -374,6 +385,7 @@ class GuoTraceCard extends HTMLElement {
               options: [
                 { value: "all", label: "全部" },
                 { value: "ready_for_pickup", label: "待取" },
+                { value: "pending_shipment", label: "待发货" },
                 { value: "out_for_delivery", label: "派送中" },
                 { value: "in_transit", label: "运输中" },
                 { value: "delivered", label: "已完成" },
@@ -421,6 +433,8 @@ class GuoTraceCard extends HTMLElement {
         max_items: "最多显示件数（0 为不限）",
         completed_days: "已完成包裹保留天数（0 为不限）",
         density: "信息密度",
+        display_mode: "卡片模式",
+        show_details: "点击包裹查看详情和轨迹",
         layout: "布局模式",
         columns: "网格列数（0 为自动）",
         min_item_width: "包裹卡片最小宽度",
@@ -459,7 +473,7 @@ class GuoTraceCard extends HTMLElement {
         border_radius: "圆角大小",
         card_padding: "内容边距",
         item_gap: "包裹间距",
-        card_height: "卡片最大高度（0 为自动）",
+        card_height: "包裹列表最大高度（0 为自动）",
         empty_text: "空状态提示",
       })[schema.name] || schema.name,
     };
@@ -480,6 +494,13 @@ class GuoTraceCard extends HTMLElement {
     this._requestSerial = 0;
     this._loadTimer = null;
     this._resizeObserver = null;
+    this._query = "";
+    this._carrier = "";
+    this._feedback = "";
+    this._updateLabel = () => {
+      const label = this.shadowRoot.querySelector?.(".sync-label");
+      if (label) label.textContent = this._feedback || this._updatedLabel();
+    };
   }
 
   setConfig(config) {
@@ -524,6 +545,8 @@ class GuoTraceCard extends HTMLElement {
       max_items: Math.floor(clampNumber(config.max_items, DEFAULT_CONFIG.max_items, 0, 5000)),
       completed_days: Math.floor(clampNumber(config.completed_days, DEFAULT_CONFIG.completed_days, 0, 3650)),
       density,
+      display_mode: ["overview", "full"].includes(config.display_mode) ? config.display_mode : "auto",
+      show_details: boolValue(config.show_details, DEFAULT_CONFIG.show_details),
       layout,
       columns: clampNumber(config.columns, DEFAULT_CONFIG.columns, 0, 4),
       min_item_width: minItemWidth,
@@ -564,7 +587,11 @@ class GuoTraceCard extends HTMLElement {
       card_height: clampNumber(config.card_height, DEFAULT_CONFIG.card_height, 0, 1600),
       empty_text: normalizedText(config.empty_text ?? DEFAULT_CONFIG.empty_text),
     };
-    this._activeStatus = initialStatus;
+    this._activeStatus = initialStatus === "delivered" && !this._config.show_completed ? "all" : initialStatus;
+    this._query = "";
+    this._carrier = "";
+    this._feedback = "";
+    this._closeDetails();
     this._activeAccount = "all";
     this._applyVisualConfig();
     this._render();
@@ -588,6 +615,8 @@ class GuoTraceCard extends HTMLElement {
   }
 
   connectedCallback() {
+    clearInterval(this._labelTimer);
+    this._labelTimer = setInterval(this._updateLabel, 60000);
     if (!this._resizeObserver && "ResizeObserver" in window) {
       this._resizeObserver = new ResizeObserver((entries) => {
         const width = entries[0]?.contentRect?.width || this.getBoundingClientRect().width;
@@ -604,6 +633,10 @@ class GuoTraceCard extends HTMLElement {
     if (this._loadTimer) window.clearTimeout(this._loadTimer);
     this._loadTimer = null;
     this._requestSerial += 1;
+    this._loading = false;
+    this._closeDetails();
+    clearTimeout(this._feedbackTimer);
+    clearInterval(this._labelTimer);
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
   }
@@ -617,6 +650,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   getCardSize() {
+    if (this._config.card_height) return Math.ceil((this._config.card_height + 160) / 50);
     const count = Math.min(this._visiblePackages().length || 3, 12);
     return Math.max(3, Math.ceil(count * (this._config.density === "compact" ? 0.8 : 1.05)) + 2);
   }
@@ -630,7 +664,7 @@ class GuoTraceCard extends HTMLElement {
     const values = [];
     for (const [entityId, state] of Object.entries(hass.states)) {
       const attributes = state?.attributes || {};
-      if (!attributes.guotrace_entry_id && !attributes.entry_id && attributes.integration !== "guotrace") continue;
+      if (!attributes.guotrace_entry_id && attributes.integration !== "guotrace") continue;
       if (attributes.integration && attributes.integration !== "guotrace") continue;
       const id = attributes.guotrace_entry_id || attributes.entry_id || entityId;
       values.push(`${id}:${attributes.revision ?? state.last_updated ?? state.state}`);
@@ -649,13 +683,21 @@ class GuoTraceCard extends HTMLElement {
   }
 
   async _load(force = false) {
-    if (!this._hass?.callWS || (this._loading && !force)) return;
+    if (!this._hass?.callWS || this._loading) return;
     const request = ++this._requestSerial;
     this._loading = true;
     this._error = "";
-    this._render();
+    if (force) {
+      clearTimeout(this._feedbackTimer);
+      this._feedback = "正在同步…";
+    }
+    if (force || !this._loaded) this._render(true);
     const message = { type: WS_TYPE };
     if (this._config.entry_ids.length) message.entry_ids = [...this._config.entry_ids];
+    if (force) {
+      message.refresh = true;
+      if (this._activeAccount !== "all") message.refresh_entry_id = this._activeAccount;
+    }
     // The card groups multiple provider states together, e.g. picked_up and delivered.
     // Apply status and age filters locally after normalizing the full response.
     try {
@@ -670,16 +712,30 @@ class GuoTraceCard extends HTMLElement {
       };
       this._loaded = true;
       this._error = "";
+      if (force) {
+        const targets = this._payload.accounts.filter(a => !message.refresh_entry_id || accountId(a) === message.refresh_entry_id);
+        const wait = Math.max(0, ...targets.map(a => a.retry_after || 0));
+        this._feedback = !targets.length ? "暂无可同步账号" : targets.some(a => a.stale)
+          ? "有账号同步失败" : wait ? `请在 ${wait} 秒后重试` : "同步完成";
+      }
       if (this._activeAccount !== "all" && !this._payload.accounts.some((item) => accountId(item) === this._activeAccount)) {
         this._activeAccount = "all";
       }
     } catch (error) {
       if (request !== this._requestSerial) return;
-      this._error = normalizedText(error?.message || error) || "无法读取包裹数据";
+      this._feedback = "";
+      this._error = "无法读取包裹数据，请检查 HA 连接和集成状态";
     } finally {
       if (request === this._requestSerial) {
         this._loading = false;
-        this._render();
+        this._render(true);
+        if (force && this._feedback) {
+          clearTimeout(this._feedbackTimer);
+          this._feedbackTimer = setTimeout(() => {
+            this._feedback = "";
+            this._updateLabel();
+          }, 5000);
+        }
       }
     }
   }
@@ -725,7 +781,7 @@ class GuoTraceCard extends HTMLElement {
       const id = accountId(item);
       if (id) derived.set(id, item);
     }
-    return [...derived.values()];
+    return [...derived.values()].sort((a, b) => accountId(a).localeCompare(accountId(b)));
   }
 
   _basePackages() {
@@ -750,17 +806,45 @@ class GuoTraceCard extends HTMLElement {
     });
   }
 
-  _accountFilteredPackages() {
+  get _overview() {
+    const cfg = this._config;
+    return cfg.display_mode === "overview" ||
+      (cfg.display_mode === "auto" && cfg.layout === "list" && cfg.density === "compact");
+  }
+
+  _accountLabel(account, accounts = this._accounts()) {
+    if (this._config.show_account) return accountName(account);
+    const id = accountId(account);
+    const platform = this._config.show_platform && PLATFORM_NAMES[account?.platform];
+    const index = accounts.findIndex(a => accountId(a) === id);
+    return `${platform || "账号"} ${index < 0 ? "" : index + 1}`.trim();
+  }
+
+  _selectedPackages() {
     const parcels = this._basePackages();
     if (this._activeAccount === "all") return parcels;
     return parcels.filter((parcel) => normalizedText(parcel.entry_id || parcel.account_id) === this._activeAccount ||
       parcel.linked_accounts?.some(link => link.entry_id === this._activeAccount));
   }
 
+  _accountFilteredPackages() {
+    const query = this._query.trim().toLowerCase();
+    return this._selectedPackages().filter(p => {
+      if (this._carrier && normalizedText(p.carrier || p.company) !== this._carrier) return false;
+      if (!query) return true;
+      const fields = [p.title, p.carrier, p.company];
+      if (this._config.show_tracking) fields.push(this._config.show_tracking_number
+        ? p.tracking_number : p.masked_tracking_number || maskTracking(p.tracking_number));
+      return fields.some(value => normalizedText(value).toLowerCase().includes(query));
+    });
+  }
+
   _visiblePackages() {
     let parcels = this._accountFilteredPackages();
     if (this._activeStatus !== "all") {
       parcels = parcels.filter((parcel) => canonicalStatus(parcel) === this._activeStatus);
+    } else if (this._overview && this._config.show_status_filter) {
+      parcels = parcels.filter(p => canonicalStatus(p) !== "delivered");
     }
     const sorted = [...parcels].sort((left, right) => this._compareParcels(left, right));
     return this._config.max_items ? sorted.slice(0, this._config.max_items) : sorted;
@@ -768,6 +852,11 @@ class GuoTraceCard extends HTMLElement {
 
   _compareParcels(left, right) {
     const sortBy = this._config.sort_by;
+    if (this._overview && sortBy === "updated") {
+      const priority = p => ({ ready_for_pickup: 0, exception: 1 }[canonicalStatus(p)] ?? 2);
+      const diff = priority(left) - priority(right);
+      if (diff) return diff;
+    }
     if (sortBy === "status") {
       const leftOrder = STATUS_META[canonicalStatus(left)]?.order ?? 99;
       const rightOrder = STATUS_META[canonicalStatus(right)]?.order ?? 99;
@@ -793,7 +882,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _statusCounts() {
-    const counts = { all: 0, ready_for_pickup: 0, out_for_delivery: 0, in_transit: 0, delivered: 0, exception: 0, unknown: 0 };
+    const counts = Object.fromEntries(Object.keys(STATUS_META).map(key => [key, 0]));
     for (const parcel of this._accountFilteredPackages()) {
       const status = canonicalStatus(parcel);
       counts.all += 1;
@@ -810,7 +899,7 @@ class GuoTraceCard extends HTMLElement {
       let label;
       if (this._config.group_by === "account") {
         key = normalizedText(parcel.entry_id || parcel.account_id) || "unknown-account";
-        label = normalizedText(parcel.account_name || parcel.account || parcel.account_alias) || "未命名账号";
+        label = this._accountLabel({ entry_id: key, account_name: parcel.account_name || parcel.account || parcel.account_alias, platform: parcel.source });
       } else {
         key = canonicalStatus(parcel);
         label = STATUS_META[key]?.label || "其他";
@@ -827,54 +916,97 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _latestUpdate() {
-    const explicit = this._payload?.updated_at;
-    if (explicit) return explicit;
-    let latest = 0;
-    for (const account of this._accounts()) latest = Math.max(latest, timestamp(account.last_update || account.updated_at));
-    for (const parcel of this._payload?.packages || []) latest = Math.max(latest, parcelTime(parcel));
-    return latest || "";
+    const accounts = this._payload.accounts || [];
+    if (this._activeAccount !== "all") {
+      const a = accounts.find(item => accountId(item) === this._activeAccount);
+      return a?.updated_at || a?.last_update || "";
+    }
+    return this._payload.updated_at || Math.max(0, ...accounts.map(a => timestamp(a.updated_at || a.last_update)));
   }
 
-  _render() {
+  _updatedLabel() {
+    const t = this._latestUpdate();
+    const prefix = this._activeAccount === "all" && this._accounts().length > 1 ? "最近同步" : "更新于";
+    return t ? `${prefix} ${relativeTime(t)}` : "等待首次同步";
+  }
+
+  _tools(accounts) {
+    if (this._overview) return "";
+    const carriers = [...new Set(this._selectedPackages().map(p => normalizedText(p.carrier || p.company)).filter(Boolean))].sort();
+    const selected = accounts.filter(a => this._activeAccount === "all" || accountId(a) === this._activeAccount);
+    const issues = selected.filter(a => a.warning || a.partial || a.stale).length;
+    const health = selected.map(a => {
+      const label = a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
+      const extra = a.order_summary?.without_tracking ? ` · ${Number(a.order_summary.without_tracking)} 笔无运单号` : "";
+      const updated = a.updated_at ? formatDateTime(a.updated_at) : "等待同步";
+      return `<li><strong>${escapeHTML(this._accountLabel(a, accounts))}</strong><span>${label} · ${escapeHTML(updated)}${extra}</span></li>`;
+    }).join("");
+    return `<div class="tools">
+      <input type="search" class="search" aria-label="搜索包裹" placeholder="搜索商品、快递公司${this._config.show_tracking ? "或单号尾号" : ""}" value="${escapeHTML(this._query)}">
+      ${this._config.show_carrier ? `<select class="carrier-filter" aria-label="筛选快递公司"><option value="">全部快递公司</option>
+        ${carriers.map(c => `<option value="${escapeHTML(c)}" ${c === this._carrier ? "selected" : ""}>${escapeHTML(c)}</option>`).join("")}</select>` : ""}
+      ${health ? `<details class="health"><summary>账号状态 · ${issues ? `${issues} 个需关注` : `${selected.length} 个正常`}</summary><ul>${health}</ul></details>` : ""}
+    </div>`;
+  }
+
+  _render(preserve = false) {
     if (!this.shadowRoot) return;
+    if (this._dialog?.open) {
+      this._pendingRender = true;
+      return;
+    }
+    const root = this.shadowRoot;
+    const oldSearch = preserve && root.activeElement?.matches(".search") ? root.activeElement : null;
+    const cursor = oldSearch?.selectionStart;
+    const scroll = preserve ? root.querySelector?.(".parcel-scroll")?.scrollTop || 0 : 0;
+    const stripLeft = preserve ? root.querySelector?.(".status-strip")?.scrollLeft || 0 : 0;
+    const opened = new Set(preserve ? Array.from(root.querySelectorAll?.("details[open][data-key]") || [], d => d.dataset.key) : []);
+    const keepHealth = preserve && root.querySelector?.(".health")?.open;
     this._applyVisualConfig();
     const accounts = this._accounts();
-    const notices = accounts.filter(account =>
-      account.warning && (this._activeAccount === "all" || this._activeAccount === accountId(account))
-    );
+    const selectedAccounts = accounts.filter(a => this._activeAccount === "all" || this._activeAccount === accountId(a));
+    const notices = selectedAccounts.filter(a => a.warning || a.partial || a.stale);
     const unreadable = notices.some(account =>
       account.platform === "jd" && account.partial && !account.counts?.total
     ) && (this._activeAccount !== "all" || accounts.length === 1);
+    if (this._carrier && !this._selectedPackages().some(p => normalizedText(p.carrier || p.company) === this._carrier)) this._carrier = "";
     const counts = this._statusCounts();
+    const folded = this._overview && this._config.show_status_filter && this._activeStatus === "all" ? counts.delivered : 0;
     const parcels = this._visiblePackages();
-    const limited = this._config.max_items > 0 && counts[this._activeStatus] > parcels.length;
+    const limited = this._config.max_items > 0 && counts[this._activeStatus] - folded > parcels.length;
     const groups = this._groups(parcels);
     const title = escapeHTML(this._config.title || "裹迹");
-    const latestUpdate = this._latestUpdate();
     const statusChips = Object.keys(STATUS_META)
-      .filter((key) => key !== "unknown" || counts.unknown > 0)
+      .filter(key => key === "all" || key === this._activeStatus || counts[key] > 0 ||
+        (!this._overview && !["unknown", "pending_shipment"].includes(key) &&
+          (key !== "delivered" || this._config.show_completed) && !this._config.statuses.length))
       .map((key) => {
         const meta = STATUS_META[key];
         const selected = this._activeStatus === key;
-        return `<button class="status-chip ${selected ? "selected" : ""}" data-status="${key}" aria-pressed="${selected}" type="button"><span class="chip-icon" aria-hidden="true">${meta.icon}</span><span>${meta.label}</span><b>${unreadable ? "—" : counts[key] || 0}</b></button>`;
+        const label = key === "all" && this._overview ? "概览" : meta.label;
+        return `<button class="status-chip ${selected ? "selected" : ""}" data-status="${key}" aria-pressed="${selected}" type="button"><span class="chip-icon" aria-hidden="true">${meta.icon}</span><span>${label}</span><b>${unreadable ? "—" : counts[key] || 0}</b></button>`;
       }).join("");
     const accountSelector = accounts.length > 1
       ? `<label class="account-select"><span class="sr-only">筛选账号</span><select aria-label="筛选账号"><option value="all" ${this._activeAccount === "all" ? "selected" : ""}>全部账号</option>${accounts.map((item) => {
           const id = accountId(item);
-          return `<option value="${escapeHTML(id)}" ${this._activeAccount === id ? "selected" : ""}>${escapeHTML(accountName(item))}</option>`;
+          return `<option value="${escapeHTML(id)}" ${this._activeAccount === id ? "selected" : ""}>${escapeHTML(this._accountLabel(item, accounts))}</option>`;
         }).join("")}</select></label>`
       : accounts.length === 1 && this._config.show_account
         ? `<span class="single-account">${escapeHTML(accountName(accounts[0]))}</span>`
         : "";
     const orders = this._renderUntrackedOrders(accounts);
+    const noWaybill = selectedAccounts.length === 1 && Number(selectedAccounts[0].order_summary?.without_tracking);
+    const noParcel = !counts.all && !this._query && !this._carrier && noWaybill && !orders
+      ? `<div class="quiet">京东已同步 ${noWaybill} 笔无运单号订单，未计入包裹。</div>` : "";
     const body = this._error && !this._loaded
       ? this._renderError()
       : parcels.length
         ? groups.map((group) => this._renderGroup(group)).join("")
-        : unreadable || orders ? "" : this._renderEmpty();
-    const updatedLabel = latestUpdate ? `更新于 ${escapeHTML(relativeTime(latestUpdate))}` : "等待首次同步";
+        : noParcel || (unreadable || orders ? "" : folded ? '<div class="quiet">暂时没有待处理的包裹</div>' : this._renderEmpty());
+    const updatedLabel = escapeHTML(this._feedback || this._updatedLabel());
     const cardClasses = [
       "guotrace",
+      this._overview ? "overview" : "full",
       this._config.density,
       `layout-${this._config.layout}`,
       `columns-${this._config.columns}`,
@@ -888,7 +1020,7 @@ class GuoTraceCard extends HTMLElement {
       ? `<header class="card-header">
           <div class="brand" title="裹迹 · GuoTrace v${CARD_VERSION}">
             ${this._config.show_logo ? `<span class="brand-logo-wrap"><img class="brand-logo" src="/guotrace/guotrace-logo.png" alt="" aria-hidden="true"><span class="brand-fallback" aria-hidden="true">📦</span></span>` : ""}
-            <span class="brand-copy"><strong>${title}</strong><small>${updatedLabel}</small></span>
+            <span class="brand-copy"><strong>${title}</strong><small class="sync-label" role="status">${updatedLabel}</small></span>
           </div>
           <div class="header-actions">${accountSelector}${this._config.show_refresh ? `<button class="refresh ${this._loading ? "loading" : ""}" type="button" aria-label="刷新包裹数据" title="刷新" ${this._loading ? "disabled" : ""}>↻</button>` : ""}</div>
         </header>`
@@ -901,35 +1033,54 @@ class GuoTraceCard extends HTMLElement {
       <ha-card class="${escapeHTML(cardClasses)}" aria-label="${title}包裹卡片">
         <div class="card-shell">
           ${header}
+          ${this._tools(accounts)}
           ${statusNavigation}
-          ${notices.map(account => `<div class="inline-warning" role="status">${escapeHTML(accountName(account))} · ${escapeHTML(account.warning)}</div>`).join("")}
+          ${notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}</div>`).join("")}
           ${orders}
           ${this._error && this._loaded ? `<div class="inline-warning" role="status">同步暂时失败：${escapeHTML(this._error)}，以下为上次数据。</div>` : ""}
           <main class="parcel-scroll" aria-busy="${this._loading}">
             ${this._loading && !this._loaded ? this._renderSkeletons() : body}
           </main>
+          ${this._overview ? `<footer class="overview-foot">
+            ${folded ? `<button type="button" class="history-link">已完成 ${folded} 件 · 展开</button>` : `<span>${this._activeStatus === "all" ? "" : "已按状态筛选"}</span>`}
+            <a href="/guotrace-packages/packages">查看全部 ›</a>
+          </footer>` : ""}
           ${this._loaded && limited ? `<footer class="limit-note">已显示前 ${this._config.max_items} 件，可在卡片设置中调整</footer>` : ""}
         </div>
       </ha-card>`;
     this._applyResponsiveSize(this.getBoundingClientRect().width);
-    this._bindEvents();
+    this._bindEvents(groups.flatMap(group => group.parcels));
+    if (preserve && root.querySelector) {
+      const list = root.querySelector(".parcel-scroll");
+      const strip = root.querySelector(".status-strip");
+      if (keepHealth && root.querySelector(".health")) root.querySelector(".health").open = true;
+      for (const d of root.querySelectorAll("details[data-key]")) if (opened.has(d.dataset.key)) d.open = true;
+      if (list) list.scrollTop = scroll;
+      if (strip) strip.scrollLeft = stripLeft;
+      if (oldSearch) {
+        const next = root.querySelector(".search");
+        next?.focus({preventScroll:true});
+        next?.setSelectionRange(cursor, cursor);
+      }
+    }
   }
 
   _renderUntrackedOrders(accounts) {
-    if (!this._config.show_untracked_orders || this._activeStatus !== "all") return "";
+    if (!this._config.show_untracked_orders || this._activeStatus !== "all" || this._carrier) return "";
     return accounts.map(account => {
       const id = accountId(account);
       if (this._activeAccount !== "all" && this._activeAccount !== id) return "";
       if (this._config.entry_ids.length && !this._config.entry_ids.includes(id)) return "";
       const list = Array.isArray(account.untracked_orders) ? account.untracked_orders : [];
       const rows = list.filter(row => {
+        if (this._query && !normalizedText(row.title).toLowerCase().includes(this._query.trim().toLowerCase())) return false;
         const complete = ["已完成", "已签收", "已收货", "交易成功", "已评价", "待评价"].includes(row.status);
         if (complete && !this._config.show_completed) return false;
         if (!this._config.statuses.length) return true;
         return this._config.statuses.includes(complete ? "delivered" : "unknown");
       });
       if (!rows.length) return "";
-      return `<details class="order-note" ${this._activeAccount === id || accounts.length === 1 ? "open" : ""}>
+      return `<details class="order-note" data-key="order-${escapeHTML(id)}" ${this._activeAccount === id || accounts.length === 1 ? "open" : ""}>
         <summary>${escapeHTML(this._config.show_account ? accountName(account) : "京东")} · ${rows.length} 笔订单未提供运单号</summary>
         <div class="order-items">${rows.map(row => {
           const image = this._config.show_images && safeImageURL(row.image_url);
@@ -951,11 +1102,11 @@ class GuoTraceCard extends HTMLElement {
       : "";
     return `<section class="parcel-group status-${escapeHTML(status)}" ${heading ? `aria-labelledby="group-${escapeHTML(group.key)}"` : ""}>
       ${heading}
-      <div class="parcel-grid">${group.parcels.map((parcel) => this._renderParcel(parcel)).join("")}</div>
+      <div class="parcel-grid">${group.parcels.map(parcel => this._renderParcel(parcel)).join("")}</div>
     </section>`;
   }
 
-  _renderParcel(parcel) {
+  _renderParcel(parcel, detail = false) {
     const status = canonicalStatus(parcel);
     const meta = STATUS_META[status] || STATUS_META.unknown;
     const title = normalizedText(parcel.title || parcel.item_title || parcel.goods_name) || "快递包裹";
@@ -1004,22 +1155,29 @@ class GuoTraceCard extends HTMLElement {
     const latestEvent = this._config.show_event
       ? `<p class="latest-event">${escapeHTML(latest)}${this._config.show_location && location ? `<small>${escapeHTML(location)}</small>` : ""}</p>`
       : "";
-    const timelineBlock = this._config.show_timeline && timeline.length
-      ? `<details class="timeline"><summary>查看完整物流轨迹 <span>${timeline.length}</span></summary><ol>${timeline.slice(0, 60).map((event, index) => {
+    const timelineBlock = (this._config.show_timeline || (detail && this._config.show_event)) && timeline.length
+      ? `<details class="timeline" data-key="${escapeHTML(parcel.parcel_id)}" ${detail ? "open" : ""}><summary>查看完整物流轨迹 <span>${timeline.length}</span></summary><ol>${timeline.map((event, index) => {
           const text = eventText(event.text || event.description || event.status) || "物流更新";
-          const eventLocation = normalizedText(event.location);
+          const eventLocation = this._config.show_location && normalizedText(event.location);
           return `<li class="${index === 0 ? "latest" : ""}"><time>${escapeHTML(formatDateTime(event.time) || "时间未知")}</time><p>${escapeHTML(text)}</p>${eventLocation ? `<small>${escapeHTML(eventLocation)}</small>` : ""}</li>`;
         }).join("")}</ol></details>`
       : "";
+    const canOpen = !detail && this._config.show_details;
+    const reason = status === "exception" || status === "unknown";
+    const hint = reason && this._config.show_event && !parcel.latest_event
+      ? `<p class="reason">${status === "exception" ? "平台标记为异常" : "平台状态尚未识别"}，请在官方应用核对。</p>` : "";
     return `<article class="parcel status-${status}">
+      ${canOpen ? `<button type="button" class="parcel-open" aria-haspopup="dialog" aria-label="查看详情 · ${escapeHTML(title)}"></button>` : ""}
       ${imageBlock}
       <div class="parcel-content">
         <div class="parcel-title-row"><span class="status-label"><i aria-hidden="true">${meta.icon}</i>${statusLabel}</span>${etaLine}${latestTimeBlock}</div>
         <h4>${escapeHTML(title)}</h4>
         ${metaRow}
         ${latestEvent}
+        ${hint}
         ${pickup}
         ${timelineBlock}
+        ${detail && !timelineBlock && this._config.show_event ? '<p class="muted">暂无更多轨迹，以上为最新物流信息。</p>' : ""}
       </div>
     </article>`;
   }
@@ -1029,6 +1187,8 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _renderEmpty() {
+    if (this._query || this._carrier) return '<div class="quiet">没有匹配的包裹，请更换关键词或快递公司。</div>';
+    if (this._overview) return `<div class="quiet">${escapeHTML(this._config.empty_text)}</div>`;
     return `<section class="message-state empty-state"><div aria-hidden="true">📦</div><h3>${escapeHTML(this._config.empty_text)}</h3><p>可以切换状态或账号筛选，也可以手动刷新。</p></section>`;
   }
 
@@ -1036,7 +1196,65 @@ class GuoTraceCard extends HTMLElement {
     return `<div class="skeleton-list" aria-label="正在加载包裹">${Array.from({ length: 3 }, () => `<div class="skeleton"><i></i><span><b></b><b></b><b></b></span></div>`).join("")}</div>`;
   }
 
-  _bindEvents() {
+  _closeDetails() {
+    this._pendingRender = false;
+    this._dialog?.close();
+    this._dialog?.remove();
+    this._dialog = null;
+  }
+
+  _openDetails(parcel) {
+    if (!parcel || this._dialog) return;
+    const dialog = document.createElement("dialog");
+    this._dialog = dialog;
+    dialog.className = "parcel-detail";
+    dialog.setAttribute("aria-label", "包裹详情");
+    dialog.innerHTML = `<div class="detail-bar"><strong>包裹详情</strong><button aria-label="关闭" type="button" autofocus>×</button></div>
+      ${this._renderParcel(parcel, true)}`;
+    dialog.querySelector("button").onclick = () => dialog.close();
+    dialog.addEventListener("click", event => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+    });
+    dialog.addEventListener("close", () => {
+      if (this._dialog !== dialog) return;
+      const pending = this._pendingRender;
+      this._closeDetails();
+      if (pending) this._render(true);
+    }, {once:true});
+    dialog.querySelector("img")?.addEventListener("error", e => e.target.replaceWith(PARCEL_PLACEHOLDER), {once:true});
+    this.shadowRoot.append(dialog);
+    dialog.showModal();
+  }
+
+  _bindEvents(parcels = []) {
+    const root = this.shadowRoot;
+    const search = root.querySelector(".search");
+    const applySearch = () => {
+      if (!search || search.value === this._query) return;
+      const caret = search.selectionStart;
+      this._query = search.value;
+      this._activeStatus = "all";
+      this._render();
+      const next = root.querySelector(".search");
+      next?.focus({preventScroll:true});
+      next?.setSelectionRange(caret, caret);
+    };
+    search?.addEventListener("input", e => { if (!e.isComposing) applySearch(); });
+    search?.addEventListener("compositionend", applySearch);
+    root.querySelector(".carrier-filter")?.addEventListener("change", e => {
+      this._carrier = e.target.value;
+      this._activeStatus = "all";
+      this._render();
+    });
+    root.querySelector(".history-link")?.addEventListener("click", () => {
+      this._activeStatus = "delivered";
+      this._render();
+    });
+    root.querySelectorAll(".parcel-open").forEach((btn, i) => {
+      btn.addEventListener("click", () => this._openDetails(parcels[i]));
+    });
     this.shadowRoot.querySelectorAll(".status-chip").forEach((button) => {
       button.addEventListener("click", () => {
         this._activeStatus = button.dataset.status || "all";
@@ -1047,6 +1265,9 @@ class GuoTraceCard extends HTMLElement {
     select?.addEventListener("change", (event) => {
       this._activeAccount = event.currentTarget.value || "all";
       this._activeStatus = "all";
+      this._feedback = "";
+      this._carrier = "";
+      this._query = "";
       this._render();
     });
     this.shadowRoot.querySelector(".refresh")?.addEventListener("click", () => this._load(true));
@@ -1231,6 +1452,55 @@ class GuoTraceCard extends HTMLElement {
         .image-auto .parcel-image { width: 100%; height: clamp(110px, 42cqi, 150px); }
         .card-header { align-items: flex-start; }
         .header-actions { width: 100%; justify-content: space-between; }
+      }
+      .parcel { position: relative; }
+      .parcel-open { position: absolute; inset: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; z-index: 1; }
+      .parcel-open:hover { background: color-mix(in srgb, var(--gt-accent) 5%, transparent); }
+      .timeline { position: relative; z-index: 2; }
+      .status-exception .status-label, .reason { color: var(--error-color, #df5647); }
+      .status-exception .status-label i { background: var(--error-color, #df5647); }
+      .status-ready_for_pickup .status-label, .overview [data-status="ready_for_pickup"]:not(.selected) { color: var(--success-color, #19936b); }
+      .status-ready_for_pickup .status-label i { background: var(--success-color, #19936b); }
+      .status-unknown .status-label, .overview [data-status="unknown"]:not(.selected) { color: var(--warning-color, #c98423); }
+      .status-unknown .status-label i { background: var(--warning-color, #c98423); }
+      .overview [data-status="exception"]:not(.selected) { color: var(--error-color, #df5647); }
+      .overview .status-strip { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 4px; overflow: hidden; }
+      .overview .status-chip { align-items: center; justify-content: center; gap: 2px; flex-direction: column-reverse; min-width: 0; padding: 5px 0; font-size: 12px; line-height: 1.25; }
+      .overview .status-chip b { font-size: 17px; }
+      .overview .chip-icon { display:none; }
+      .overview .status-chip span { white-space: nowrap; }
+      .overview .parcel-scroll { scrollbar-width: thin; }
+      .overview-foot, .detail-bar { display:flex; gap:8px; justify-content:space-between; align-items:center; }
+      .overview-foot { padding: 0 calc(var(--gt-card-padding) + 4px) 3px; border-top: 1px solid var(--gt-border); font-size: 13px; }
+      .overview-foot a, .history-link, .detail-bar button { color:var(--gt-accent); background:none; border:0; padding:0; min-height:38px; display:inline-flex; align-items:center; cursor:pointer; text-decoration:none; }
+      .history-link, .overview-foot span, .muted { color:var(--gt-muted); }
+      .quiet { color:var(--gt-muted); text-align:center; font-size:14px; padding:18px 8px; }
+      .tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin: 5px var(--gt-card-padding) 10px; }
+      .tools input, .tools select, .health summary { height:38px; border:1px solid var(--gt-border); color:var(--primary-text-color); background:var(--secondary-background-color, transparent); border-radius:10px; padding:0 10px; font:inherit; font-size:13px; }
+      .tools input { flex:1 1 190px; min-width:100px; max-width:100%; }
+      .tools select { max-width:100%; }
+      .health { min-width:0; }
+      .health[open] { flex-basis:100%; }
+      .health summary { line-height:36px; cursor:pointer; }
+      .health ul { margin:6px 0; padding:0; }
+      .health li { display:flex; flex-wrap:wrap; justify-content:space-between; padding:6px; gap:6px; font-size:13px; overflow-wrap:anywhere; }
+      .health li span { color:var(--gt-muted); }
+      .reason, .muted { margin:5px 0; font-size:13px; }
+      .parcel-detail { width:min(540px,94vw); max-height:85dvh; overflow:auto; overscroll-behavior:contain; padding:0 16px 16px; background:var(--gt-surface); color:var(--primary-text-color); border:1px solid var(--gt-border); border-radius:20px; --gt-title-lines:20; --gt-event-lines:50; --gt-font-scale:1; --gt-image-size:76px; }
+      .parcel-detail::backdrop { background:rgba(0,0,0,.5); }
+      .detail-bar { position:sticky; top:0; z-index:3; background:var(--gt-surface); padding:6px 0; }
+      .detail-bar button { font-size:26px; width:38px; justify-content:center; }
+      .parcel-detail .parcel { display:grid; grid-template-columns:minmax(0,1fr); background:none; border:none; padding:0; }
+      .parcel-detail .parcel-image { width:100%; height:150px; background:transparent; border:none; }
+      .parcel-detail .parcel-image img { object-fit:contain; }
+      .parcel-detail .parcel h4, .parcel-detail .latest-event { display:block; overflow:visible; }
+      .parcel-detail .parcel-title-row { flex-wrap:wrap; }
+      @container (max-width: 420px) {
+        .overview .status-strip:has(.status-chip:nth-child(7)) { grid-auto-flow:row; grid-template-columns:repeat(4,minmax(0,1fr)); }
+        .overview .status-chip { font-size:11px; }
+        .overview .status-chip b { font-size:15px; }
+        .overview .brand-copy strong { font-size:16px; }
+        .overview .card-header { gap:6px; }
       }
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

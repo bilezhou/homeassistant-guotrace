@@ -457,3 +457,13 @@ class ParcelSnapshot:
     @property
     def counts(self) -> dict[str, int]:
         return count_statuses(self.parcels)
+
+    def coverage_notice(self, previous: ParcelSnapshot | None) -> str:
+        """Flag an abrupt change without treating outdated parcels as current."""
+        if previous is None or previous.account_id != self.account_id:
+            return ""
+        before, after = len(previous.parcels), len(self.parcels)
+        difference = abs(before - after)
+        if before == after or (after and (difference < 4 or difference * 5 < max(before, after) * 2)):
+            return ""
+        return f"上次 {before} 件，本次 {after} 件。平台返回范围可能有变化，请核对官方应用。"

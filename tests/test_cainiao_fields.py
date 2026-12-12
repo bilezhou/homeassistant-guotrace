@@ -94,3 +94,26 @@ def test_snapshot_keeps_old_and_recent_deliveries(client, monkeypatch):
     assert [p.tracking_number for p in snapshot.parcels] == ["TEST1000000", "TEST1000001"]
     assert snapshot.counts["completed"] == 2
     assert all(p.signed_time.endswith("+08:00") for p in snapshot.parcels)
+
+
+@pytest.mark.parametrize("later", [[], None, [{"mailNo": "TEST1000001"}]])
+def test_partial_following_page_is_reported(client, monkeypatch, later):
+    responses = iter([[{"mailNo": "TEST1000001"}], later])
+
+    async def fake_list(*args, **kwargs):
+        return {"data": {"packages": next(responses), "totalPage": 2}}
+
+    monkeypatch.setattr(client, "_async_call", fake_list)
+    snapshot = asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))
+    assert len(snapshot.parcels) == 1
+    assert snapshot.partial and snapshot.warning
+
+
+def test_bad_page_does_not_erase_all_parcels(client, monkeypatch):
+    async def fake_list(*args, **kwargs):
+        return {"data": {"packages": [{"invalid": "no waybill"}]}}
+
+    monkeypatch.setattr(client, "_async_call", fake_list)
+    api = importlib.import_module(type(client).__module__)
+    with pytest.raises(api.CainiaoResponseError):
+        asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))

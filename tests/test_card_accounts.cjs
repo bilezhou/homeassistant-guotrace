@@ -123,7 +123,42 @@ assert.ok(timelineHTML.indexOf("NEWER") < timelineHTML.indexOf("OLDER"));
 assert.equal(eventList[0].text,"OLDER");
 console.log("CARD_FULL_HISTORY_AND_PER_CARD_DAYS_OK");
 
+const small = freshCard();
+small.setConfig({layout:"list", density:"compact", show_account:false, group_by:"none",
+  show_untracked_orders:false, sort_by:"status"});
+small._payload = {
+  accounts:[{entry_id:"a", platform:"cainiao",name:"SECRET_ONE",updated_at:ago(1)},
+            {entry_id:"j",platform:"jd",name:"SECRET_TWO",updated_at:ago(2),
+              order_summary:{without_tracking:1}}],
+  packages:["delivered","unknown","exception","ready_for_pickup","pending_shipment","in_transit"]
+    .map(canonical_status=>({canonical_status,entry_id:"a",account_name:"SECRET_ONE"}))
+};
+small._render();
+assert.equal(small._overview,true);
+assert.deepEqual(small._visiblePackages().map(p=>p.canonical_status),
+  ["ready_for_pickup","exception","in_transit","pending_shipment","unknown"]);
+assert.ok(!small.shadowRoot.innerHTML.includes("SECRET_"));
+assert.ok(small.shadowRoot.innerHTML.includes("已完成 1 件 · 展开"));
+assert.equal(small._statusCounts().in_transit,1);
+small._activeStatus = "delivered";
+assert.equal(small._visiblePackages().length,1);
+small._activeAccount="j";
+small._activeStatus="all";
+small._render();
+assert.ok(small.shadowRoot.innerHTML.includes("1 笔无运单号订单"));
+assert.equal(small._latestUpdate(),small._payload.accounts[1].updated_at);
+assert.ok(!small.shadowRoot.innerHTML.includes("SECRET_"));
+console.log("CARD_OVERVIEW_AND_PRIVACY_OK");
+
 (async () => {
+  const calls=[];
+  small._hass = {callWS: async msg=>{calls.push(msg);return small._payload;}};
+  await small._load();
+  await small._load(true);
+  clearTimeout(small._feedbackTimer);
+  assert.deepEqual(calls,[{type:"guotrace/packages"},
+    {type:"guotrace/packages",refresh:true,refresh_entry_id:"j"}]);
+  console.log("CARD_MANUAL_SYNC_OK");
   recent.setConfig({statuses:["delivered"]});
   recent._hass = {callWS: async msg => {
     assert.ok(!msg.statuses);

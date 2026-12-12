@@ -52,7 +52,7 @@
 2. 以 `/config` 为例，确认文件路径是 `/config/custom_components/guotrace/manifest.json`，避免多套一层文件夹。
 3. 重启 Home Assistant，再继续[添加账号](#添加账号)。
 
-> 裹迹 v0.6.0 已在 Home Assistant Core 2026.2.3 上测试过自动创建仪表盘。不同版本的菜单名称可能略有差异。
+> v0.7.0 新增概览模式和完整模式。升级后重启 Home Assistant，强制刷新浏览器。不同版本的菜单名称可能略有差异。
 
 ## 添加账号
 
@@ -83,9 +83,9 @@
 
 ### 概览页单列卡片
 
-裹迹 v0.6.0 已自带独立卡片，无需再安装前端插件。在 **概览** 或其他可编辑的仪表盘上，点右上角铅笔 → **添加卡片**，搜索并选择 **裹迹 · GuoTrace**。它与侧边栏的「裹迹」共用账号，显示设置彼此独立。
+裹迹自带独立卡片，无需再安装前端插件。在 **概览** 或其他可编辑的仪表盘上，点右上角铅笔 → **添加卡片**，搜索并选择 **裹迹 · GuoTrace**。它与侧边栏的「裹迹」共用账号，显示设置彼此独立。
 
-想把包裹放在开关、天气等卡片旁边，可以在 **添加卡片 → 手动** 中粘贴下面的配置。待取件排在最前，包裹较多时可在列表内滚动。点顶部状态即可筛选。
+想把包裹放在开关、天气等卡片旁边，可以在 **添加卡片 → 手动** 中粘贴下面的配置。待取和异常优先，已完成默认折叠。点状态切换列表，点商品查看详情和平台已提供的轨迹，点底部「查看全部」打开独立仪表盘。
 
 <p align="center">
   <img src="assets/overview-card.png" alt="深色单列裹迹卡片，依次显示待取、派送中和运输中的示例包裹" width="540">
@@ -96,6 +96,7 @@
 ```yaml
 type: custom:guotrace-card
 title: 我的快递
+display_mode: overview
 layout: list
 density: compact
 group_by: none
@@ -150,7 +151,7 @@ title: 我家的包裹
 2. 查找 `/guotrace/guotrace-card.js`。如果缺少，点击 **添加资源**，类型选择 **JavaScript 模块**，网址填入下方地址。如果同一路径已有旧版本，编辑原记录即可，避免重复加载。
 
    ```text
-   /guotrace/guotrace-card.js?v=0.6.0
+   /guotrace/guotrace-card.js?v=0.7.0
    ```
 
 3. 保存后强制刷新页面，重新打开卡片。升级集成后，手动维护的地址请把 `v=` 后的版本号改为已安装的版本。
@@ -161,7 +162,7 @@ title: 我家的包裹
 如果已用 YAML 管理前端资源，将以下条目合并到现有的 `lovelace.resources` 列表，保留其他资源。保存后从仪表盘右上角菜单选择「重新加载资源」，再刷新页面。
 
 ```yaml
-- url: /guotrace/guotrace-card.js?v=0.6.0
+- url: /guotrace/guotrace-card.js?v=0.7.0
   type: module
 ```
 
@@ -171,10 +172,17 @@ title: 我家的包裹
 
 ## 卡片设置
 
+**概览和完整页**　原来使用紧凑密度和单列列表的卡片会自动切换为概览。完整页可搜索商品、快递公司和已显示的运单号片段，按快递公司筛选，展开「账号状态」查看各账号最后成功时间。选择单个账号后，时间和手动同步只针对该账号。
+
+**同步与数量**　点击刷新会请求平台更新。同一账号的手动刷新间隔为 60 秒。同步失败时会标记旧数据，数量大幅变化或分页异常时会给出提示。京东没有运单号的订单单独说明，不计入包裹数。拼多多订单页只取首屏，历史范围取决于平台。即使数量稳定，也不代表平台返回了全部历史订单。
+
 **默认显示本次同步拿到的全部包裹。** 从卡片编辑器修改「已完成包裹保留天数」即可。集成每 15 分钟更新一次，保存的是当前快照。平台不再返回的历史包裹不会在本地永久归档。
 
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
+| `display_mode` | `auto` | `overview` 为概览，`full` 为完整页，自动模式下 `layout: list` 配合 `density: compact` 启用概览 |
+| `show_details` | `true` | 点击商品查看详情和轨迹。共享屏幕可关闭此项，同时关闭行内轨迹 `show_timeline` |
+| `show_account` | `true` | 关闭后隐藏昵称，账号选择器改用平台和序号 |
 | `completed_days` | `0` | 不限天数。填 `7` 只保留近 7 天的已完成包裹，进行中的包裹照常显示。完成时间不明的记录保留 |
 | `max_items` | `0` | 不限数量。填正整数可限制当前账号与状态筛选下的显示件数 |
 | `show_completed` | `true` | 关闭后隐藏已完成组 |
@@ -203,6 +211,7 @@ show_timeline: true
 ```yaml
 type: custom:guotrace-card
 title: 出门前看一眼
+display_mode: overview
 statuses:
   - ready_for_pickup
   - out_for_delivery
@@ -213,6 +222,7 @@ show_tracking: false
 show_account: false
 show_location: false
 show_event: false
+show_details: false
 show_timeline: false
 ```
 

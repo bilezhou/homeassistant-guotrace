@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 import logging
+from math import ceil
+from time import monotonic
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -52,7 +55,19 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             async_get_clientsession(hass), self.platform, dict(entry.data)
         )
         self._revision = 0
+        self._manual_lock = asyncio.Lock()
+        self._next_manual = 0.0
         self.async_add_listener(self._emit_update_event)
+
+    async def async_refresh_from_card(self) -> int:
+        """Run a real refresh once per account per minute, across all clients."""
+        async with self._manual_lock:
+            remaining = self._next_manual - monotonic()
+            if remaining > 0:
+                return ceil(remaining)
+            self._next_manual = monotonic() + 60
+            await self.async_refresh()
+            return 0
 
     @property
     def account_name(self) -> str:
@@ -101,4 +116,6 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 data={**self.entry.data, **credential_updates},
             )
         self._revision += 1
-        return replace(snapshot, revision=self._revision)
+        notice = snapshot.coverage_notice(self.data)
+        warning = " ".join(filter(None, (snapshot.warning, notice)))
+        return replace(snapshot, revision=self._revision, warning=warning)

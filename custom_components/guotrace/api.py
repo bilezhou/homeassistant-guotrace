@@ -710,11 +710,23 @@ class CainiaoClient:
             if not isinstance(entries_value, list):
                 if page == 1:
                     raise CainiaoResponseError("未找到包裹列表字段，接口结构可能已变化")
+                partial = True
+                warning = "后续分页缺少包裹列表，仅显示已读取的页面。"
                 break
             entries = _list(entries_value)
+            if page == 1 and len(entries) >= 50 and "totalPage" not in body:
+                partial = True
+                warning = "本页已满，平台未提供总页数，历史记录可能不完整。"
+            if page > 1 and not entries:
+                partial = True
+                warning = "平台提前返回了空页，部分历史记录可能缺失。"
+                break
+            size_before = len(seen)
+            skipped = len(entries) != len(entries_value)
             for raw in entries:
                 parcel = self._parse_package(raw, account_name)
                 if parcel is None:
+                    skipped = True
                     continue
                 key = parcel.tracking_number.upper()
                 if key in seen:
@@ -723,16 +735,28 @@ class CainiaoClient:
                 if cached := self._detail_cache.get(key):
                     self._apply_detail(parcel, cached, cached=True)
                 parcels.append(parcel)
+            if skipped:
+                partial = True
+                warning = "平台返回的部分记录缺少有效运单信息，已跳过。"
             try:
                 total_pages = max(1, int(str(body.get("totalPage", 1))))
             except ValueError:
                 total_pages = 1
+                partial = True
+                warning = "平台未提供有效页数，仅显示已读取的页面。"
+            if entries and len(seen) == size_before:
+                if not seen:
+                    raise CainiaoResponseError("包裹列表中没有可识别的运单")
+                partial = True
+                warning = "平台返回重复或无效分页，部分历史记录可能缺失。"
+                break
             if page >= total_pages or not entries:
                 break
             if page == 10:
                 partial = True
                 warning = "账号包裹超过 10 页，本次仅读取前 10 页"
 
+        self._detail_cache = {key: value for key, value in self._detail_cache.items() if key in seen}
         limit = max(0, min(MAX_DETAIL_LIMIT, int(detail_limit)))
         candidates = [
             parcel
