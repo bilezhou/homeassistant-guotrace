@@ -65,7 +65,7 @@ from .const import (
 )
 from .providers import FengchaoChallenge, FengchaoClient, async_validate_provider, web_account_id
 from .qr_login import QrState, TaobaoQrLogin
-from .web_login import LOGIN_PAGES, import_session
+from .web_login import LOGIN_PAGES, SessionImportError, import_session, manual_cookie
 from .xiaomi_qr import XiaomiQrLogin
 
 _LOGGER = logging.getLogger(__name__)
@@ -149,17 +149,17 @@ def _flow_error(error: Exception) -> str:
 def _credential_data(platform: str, user_input: dict[str, Any]) -> dict[str, Any]:
     """Normalize form fields without persisting transient values."""
 
+    value = manual_cookie(str(user_input.get(CONF_COOKIE, "")))
     if platform == PLATFORM_PDD:
-        value = str(user_input.get(CONF_COOKIE, "")).strip()
         if not value.startswith("PDDAccessToken=") and ";" not in value and "=" not in value.rstrip("="):
             return {CONF_ACCESS_TOKEN: value}
         return {CONF_COOKIE: value}
     if platform == PLATFORM_XIAOMI:
         return {
-            CONF_COOKIE: str(user_input.get(CONF_COOKIE, "")).strip(),
+            CONF_COOKIE: value,
             CONF_PHONE_NUMBERS: str(user_input.get(CONF_PHONE_NUMBERS, "")).strip(),
         }
-    return {CONF_COOKIE: str(user_input.get(CONF_COOKIE, "")).strip()}
+    return {CONF_COOKIE: value}
 
 
 class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -250,8 +250,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 credentials = import_session(self._platform, str(user_input[CONF_COOKIE]))
-            except CainiaoAuthError:
-                errors["base"] = "web_missing_session"
+            except SessionImportError as err:
+                errors["base"] = err.code
             else:
                 try:
                     if self._reauth_entry is not None:

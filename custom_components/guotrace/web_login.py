@@ -16,6 +16,34 @@ _DOMAINS = {
     PLATFORM_JD: ("jd.com",),
     PLATFORM_PDD: ("pinduoduo.com", "pinduoduo.net", "yangkeduo.com"),
 }
+_COOKIE_PAIR = re.compile(r"[\w!#$%&'*+.^\x60|~-]+=")
+_CONTINUATION = re.compile(r";[ \t]*\r?\n[ \t]*(?=" + _COOKIE_PAIR.pattern + r")")
+
+
+class SessionImportError(CainiaoAuthError):
+    """A translation key describing a local paste error, never the pasted data."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _unwrap(value: str) -> str:
+    """Unwrap only a cookie continuation, never an unrelated header or request body."""
+    return _CONTINUATION.sub("; ", value)
+
+
+def manual_cookie(value: str) -> str:
+    """Accept a Cookie field or its value, including a plain PDD token."""
+    raw = re.sub(r"(?i)^cookie[ \t]*[:：]\s*", "", value.strip(), count=1)
+    raw = _unwrap(raw)
+    if (
+        not raw or len(raw) > 65536 or len(raw.splitlines()) != 1
+        or re.match(r"(?i)^curl(?:\.exe)?\s", raw)
+        or re.match(r"^[\w-]+[ \t]*[:：]", raw)
+    ):
+        raise CainiaoAuthError("invalid_auth")
+    return raw
 
 
 def _check_origin(platform: str, source: str) -> None:
@@ -27,14 +55,42 @@ def _check_origin(platform: str, source: str) -> None:
                 return
     except ValueError:
         pass
-    raise CainiaoAuthError("请复制对应平台官方网页的请求")
+    raise SessionImportError("web_wrong_site")
+
+
+def _browser_headers(platform: str, value: str) -> dict[str, str]:
+    """Recognize copied DevTools fields even when the label is on its own line."""
+    lines = _unwrap(value).splitlines()
+    if len(lines) == 1 and _COOKIE_PAIR.match(lines[0]):
+        return {"cookie": lines[0]}
+    headers = {}
+    for index, line in enumerate(lines):
+        if not line.strip():
+            break
+        field = re.match(
+            r"^\s*(request url|请求网址|请求 url|cookie|accesstoken)\s*[:：]\s*(.*)$", line, re.I
+        )
+        if not field:
+            continue
+        key, content = field[1].lower(), field[2].strip()
+        if not content and index + 1 < len(lines):
+            content = lines[index + 1].strip()
+        if key == "cookie":
+            if _COOKIE_PAIR.match(content):
+                headers[key] = content
+        elif key == "accesstoken":
+            if content and not re.search(r"[\s:：;]", content):
+                headers[key] = content
+        else:
+            _check_origin(platform, content)
+    return headers
 
 
 def import_session(platform: str, value: str) -> dict[str, str]:
     """Discard the URL, unrelated headers, and body. Never contact a pasted URL."""
     value = value.strip()
     if not value or len(value) > 65536 or platform not in LOGIN_PAGES:
-        raise CainiaoAuthError("请选择已登录的订单请求")
+        raise SessionImportError("web_missing_session")
     headers: dict[str, str] = {}
     if re.match(r"(?i)^curl(?:\.exe)?\s", value):
         # DevTools cURL (bash or cmd). Never run commands or read files.
@@ -43,26 +99,23 @@ def import_session(platform: str, value: str) -> dict[str, str]:
         value = value.replace("^\r\n", " ").replace("\\\n", " ")
         url = re.match(r"""(?i)^curl(?:\.exe)?\s+['"]?(https://[^'"\s]+)""", value)
         if not url:
-            raise CainiaoAuthError("未识别请求来源")
+            raise SessionImportError("web_wrong_site")
         _check_origin(platform, url[1])
-        for match in re.finditer(r"""(?:^|\s)(-b|--cookie|-H|--header)\s+(['"])([^\r\n]*?)\2""", value):
+        for match in re.finditer(
+            r"""(?:^|\s)(-b|--cookie|-H|--header)(?:\s+|=)(['"])([^\r\n]*?)\2""", value
+        ):
             if match[1] in {"-b", "--cookie"}:
                 headers["cookie"] = match[3]
             else:
                 key, _, content = match[3].partition(":")
-                headers[key.lower()] = content.strip()
+                if key.strip().lower() in {"cookie", "accesstoken"}:
+                    headers[key.strip().lower()] = content.strip()
     else:
-        for line in value.splitlines():
-            key, _, content = line.partition(":")
-            key = key.strip().lower()
-            if key in {"request url", "请求网址", "请求 url"}:
-                _check_origin(platform, content.strip())
-            if key in {"cookie", "accesstoken"}:
-                headers[key] = content.strip()
-        if not headers and len(value.splitlines()) == 1:
-            headers["cookie"] = value
+        headers = _browser_headers(platform, value)
     raw_cookie = headers.get("cookie", "")
     cookies = parse_cookie_header(raw_cookie)
+    if not cookies and not (platform == PLATFORM_PDD and headers.get("accesstoken")):
+        raise SessionImportError("web_no_cookie")
     if platform == PLATFORM_JD:
         for pair in (("pt_key", "pt_pin"), ("thor", "pin")):
             if all(cookies.get(name) for name in pair):
@@ -79,4 +132,4 @@ def import_session(platform: str, value: str) -> dict[str, str]:
                 if cookies.get(name):
                     keep[name] = cookies[name]
             return {CONF_ACCESS_TOKEN: token, CONF_COOKIE: format_cookie_header(keep)}
-    raise CainiaoAuthError("请求中没有本平台的登录信息")
+    raise SessionImportError("web_jd_incomplete" if platform == PLATFORM_JD else "web_pdd_incomplete")

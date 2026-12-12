@@ -12,7 +12,7 @@
       },
       "credentials": {
         "title": "Sign in to {platform} · {account_name}",
-        "description": "Use a session for an account you are authorized to access. Credentials remain in Home Assistant.",
+        "description": "Use only your own session. Paste the Cookie field or just its value. Only JD and Pinduoduo quick import support cURL. Credentials remain in Home Assistant.",
         "data": {
           "cookie": "Login Cookie or access token",
           "phone_numbers": "Xiaomi bound phone numbers (optional)"
@@ -81,7 +81,7 @@
       },
       "web_login": {
         "title": "Quick sign-in · {account_name}",
-        "description": "1. [Open {platform} orders]({login_url}) and sign in on the official site.\n2. Open F12 → Network and reload. Right-click the orders document and choose Copy as cURL.\n3. Paste it here, or paste only its Cookie header.\n\nUse a trusted connection. Never share or run this text. Only session fields are saved.",
+        "description": "1. [Open the {platform} orders page]({login_url}) and sign in. Check that your orders are visible.\n2. Open F12 → Network, reload and select the orders page document. In Request Headers, copy the Cookie value. You can also use Copy as cURL.\n3. Paste only into your own Home Assistant over a trusted connection. Never run or share this text. JD desktop saves the full order page Cookie.",
         "data": {
           "cookie": "Orders request or Cookie (paste only)"
         }
@@ -103,7 +103,11 @@
       "invalid_phones": "Enter linked 11-digit numbers separated by commas",
       "xiaomi_service_failed": "Xiaomi did not issue an assistant session. Verify your account and scan again.",
       "xiaomi_parcel_failed": "The scan succeeded, but Xiaomi Express rejected the session or returned an unrecognized list. Check the linked numbers.",
-      "web_missing_session": "No matching session was found. Sign in and copy the orders request again. Pinduoduo also supports manual token entry."
+      "web_missing_session": "Paste the Cookie or a single orders page request (up to 65,536 characters).",
+      "web_wrong_site": "The request URL does not match this platform. Copy the HTTPS orders page request from the selected site.",
+      "web_no_cookie": "No login data found. Check that you can see your orders and copy Cookie from Request Headers on the orders document.",
+      "web_jd_incomplete": "Incomplete JD login. Copy the full Cookie from the orders page. This integration requires thor and pin on desktop, or pt_key and pt_pin on mobile.",
+      "web_pdd_incomplete": "Incomplete Pinduoduo login. Check that the orders page Cookie includes PDDAccessToken. Never send it to anyone."
     },
     "abort": {
       "already_configured": "This platform account is already configured",

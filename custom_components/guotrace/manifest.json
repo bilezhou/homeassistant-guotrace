@@ -1,7 +1,7 @@
 {
   "domain": "guotrace",
   "name": "裹迹 · GuoTrace",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "config_flow": true,
   "documentation": "https://github.com/bilezhou/homeassistant-guotrace",
   "issue_tracker": "https://github.com/bilezhou/homeassistant-guotrace/issues",

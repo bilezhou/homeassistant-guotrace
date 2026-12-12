@@ -22,7 +22,7 @@
           "phone_numbers": "小米已绑定手机号（可选）"
         },
         "data_description": {
-          "cookie": "粘贴值本身，不要包含 Cookie: 前缀",
+          "cookie": "可以粘贴 Cookie 请求头或它的值。只有京东和拼多多的快捷导入支持 cURL。",
           "phone_numbers": "多个手机号用逗号分隔；仅填写本人账号已绑定号码"
         }
       },
@@ -90,7 +90,7 @@
       },
       "web_login": {
         "title": "快捷登录 · {account_name}",
-        "description": "1. [打开{platform}订单页]({login_url})，在官网完成登录。京东可用 App 扫码，拼多多以官网提供的方式为准。\n2. 在订单页按 F12，选择「网络」，刷新后右键订单页的文档请求，选择「复制 → 复制为 cURL」。\n3. 回到这里粘贴并提交，也可只粘贴该请求的 Cookie。\n\n请使用可信连接。京东电脑版将保存该订单页的完整 Cookie。请勿将登录信息发送给他人或在终端执行。",
+        "description": "1. [打开{platform}页面]({login_url})，登录后确认能看到订单。\n2. 按 F12 → 网络，刷新页面，选中订单页的「文档」请求。在「请求标头」里复制 Cookie 的值，也可以右键「复制为 cURL」。\n3. 仅通过可信连接粘贴到自己的 HA。京东电脑版会保存该订单页的完整 Cookie。请勿对外发送或在终端执行。",
         "data": {
           "cookie": "订单请求或 Cookie（仅粘贴）"
         }
@@ -112,7 +112,11 @@
       "invalid_phones": "请填写已绑定的 11 位手机号，多个号码用逗号分隔",
       "xiaomi_service_failed": "手机已确认，小米尚未签发快递服务会话。请完成小米账号安全验证后重新扫码。",
       "xiaomi_parcel_failed": "扫码已确认，小米快递未接受会话或没有返回可识别的包裹列表。请检查已绑定的收件号码。",
-      "web_missing_session": "未识别到该平台的登录信息。请确认官网已登录，再复制订单页请求。拼多多也可在手动导入中填写访问令牌。"
+      "web_missing_session": "请粘贴订单页 Cookie 或单条订单请求，长度不超过 65536 个字符。",
+      "web_wrong_site": "请求地址与当前平台不匹配。请在所选平台的官方 HTTPS 订单页重新复制。",
+      "web_no_cookie": "没有读到登录信息。请先确认能看到订单，刷新后在订单页「文档」请求的「请求标头」中复制 Cookie 的值。",
+      "web_jd_incomplete": "京东登录信息不完整。请复制订单页完整 Cookie。裹迹识别电脑版需要 thor 和 pin，手机版需要 pt_key 和 pt_pin。",
+      "web_pdd_incomplete": "拼多多登录信息不完整。请检查订单页 Cookie 是否含 PDDAccessToken，切勿把它发给他人。"
     },
     "abort": {
       "already_configured": "该平台账号已经添加",

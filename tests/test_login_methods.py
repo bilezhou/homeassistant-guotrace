@@ -211,12 +211,55 @@ def test_windows_curl_escaping(modules):
     assert modules.web_login.import_session("jd", copied) == {"cookie":"pin=%E4; thor=sample=="}
 
 
+@pytest.mark.parametrize(("platform", "source", "expected"), [
+    ("jd", "Request URL:\r\nhttps://order.jd.com/center/list.action\r\nCookie:\r\n"
+     "pin=demo;\r\n  thor=sample==\r\nOther: discard", {"cookie": "pin=demo; thor=sample=="}),
+    ("jd", "pin=demo;\nthor=sample==", {"cookie": "pin=demo; thor=sample=="}),
+    ("jd", "curl 'https://order.jd.com/' --cookie='pin=demo; thor=sample=='",
+     {"cookie": "pin=demo; thor=sample=="}),
+    ("pdd", "请求网址：\nhttps://mobile.yangkeduo.com/orders.html\ncookie：\n"
+     "pdd_user_id=99;\nPDDAccessToken=sample==\nAccept: text/html",
+     {"access_token": "sample==", "cookie": "PDDAccessToken=sample==; pdd_user_id=99"}),
+    ("pdd", "curl.exe https://mobile.yangkeduo.com/ --header=\"Cookie: PDDAccessToken=sample==\"",
+     {"access_token": "sample==", "cookie": "PDDAccessToken=sample=="}),
+])
+def test_import_wrapped_browser_headers(modules, platform, source, expected):
+    assert modules.web_login.import_session(platform, source) == expected
+
+
+@pytest.mark.parametrize(("platform", "source", "code"), [
+    ("jd", "curl 'https://order.jd.com/' -H 'Accept: text/html'", "web_no_cookie"),
+    ("jd", "Cookie: other=example; pin=demo", "web_jd_incomplete"),
+    ("pdd", "Cookie: pdd_user_id=12345", "web_pdd_incomplete"),
+    ("jd", "Request URL:\nhttps://example.invalid/\nCookie: pin=demo; thor=sample", "web_wrong_site"),
+    ("pdd", "curl https://order.jd.com/ -b 'PDDAccessToken=sample'", "web_wrong_site"),
+    ("jd", "Cookie:\nAuthorization: example\npin=demo; thor=sample", "web_no_cookie"),
+])
+def test_import_errors_do_not_include_pasted_values(modules, platform, source, code):
+    with pytest.raises(modules.api.CainiaoAuthError) as error:
+        modules.web_login.import_session(platform, source)
+    assert str(error.value) == code
+
+
+def test_manual_cookie_supports_prefix_and_rejects_other_headers(modules):
+    parse = modules.web_login.manual_cookie
+    assert parse("Cookie:\r\nunb=demo;\r\n cookie2=sample==") == "unb=demo; cookie2=sample=="
+    assert parse("Cookie：unb=demo; cookie2=sample==") == "unb=demo; cookie2=sample=="
+    assert parse("sample==") == "sample=="
+    for text in ("Cookie: unb=demo\nAuthorization: sample", "curl https://example.invalid -b 'a=b'"):
+        with pytest.raises(modules.api.CainiaoAuthError):
+            parse(text)
+
+
 def test_translations_for_all_login_flows():
     from pathlib import Path
     base = Path(__file__).resolve().parents[1] / "custom_components" / "guotrace"
     for path in [base / "strings.json", *(base / "translations").glob("*.json")]:
         config = json.loads(path.read_text(encoding="utf-8"))["config"]
         assert {"taobao_qr", "xiaomi_qr", "web_login", "login_method"} <= config["step"].keys()
+        keys = ("web_missing_session", "web_wrong_site", "web_no_cookie",
+                "web_jd_incomplete", "web_pdd_incomplete")
+        assert len({config["error"][key] for key in keys}) == len(keys)
         assert {"invalid_phones", "web_missing_session", "xiaomi_service_failed", "xiaomi_parcel_failed"} <= config["error"].keys()
 
 
