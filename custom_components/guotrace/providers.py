@@ -671,6 +671,10 @@ class FengchaoClient(BaseProvider):
 class XiaomiSessionRejected(CainiaoAuthError):
     """The parcel service rejected an otherwise complete Xiaomi session."""
 
+    def __init__(self, *, service_code: str = "") -> None:
+        self.service_code = "4001" if service_code == "4001" else ""
+        super().__init__("小米快递未接受当前会话" + ("（4001）" if self.service_code else ""))
+
 
 class XiaomiClient(BaseProvider):
     """Xiaomi assistant parcel client."""
@@ -789,7 +793,7 @@ class XiaomiClient(BaseProvider):
         code = _first(payload, ("code", "error_code")) or _first(_mapping(payload.get("status")), ("code",))
         if code != "0":
             if code in {"4001", "401", "403"}:
-                raise CainiaoAuthError("小米会话失效或服务不接受当前会话")
+                raise XiaomiSessionRejected(service_code=code)
             raise CainiaoResponseError(f"小米业务接口失败：{code[:30] or '未知'}")
         if isinstance(payload.get("data"), str) and payload["data"]:
             try:
@@ -825,10 +829,10 @@ class XiaomiClient(BaseProvider):
     async def async_validate(self) -> ProviderValidation:
         try:
             await self._list()
-        except CainiaoVerificationRequired:
+        except (CainiaoVerificationRequired, XiaomiSessionRejected):
             raise
         except CainiaoAuthError as err:
-            raise XiaomiSessionRejected("小米快递未接受当前会话") from err
+            raise XiaomiSessionRejected() from err
         return ProviderValidation(self.account_id, self.account_hint, self.credential_updates)
 
     async def _detail(self, raw: dict[str, Any]) -> list[TrackingEvent]:

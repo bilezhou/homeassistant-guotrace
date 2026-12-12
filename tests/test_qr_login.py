@@ -47,6 +47,7 @@ def test_confirmation_keeps_scoped_cookies_and_ignores_unrelated_hops(qr_login):
         session = Session(
             response(cookie="anonymous=sample; Path=/; Secure"),
             response({"t": 1, "ck": "example", "codeContent": "https://login.m.taobao.com/qr"}),
+            response({"qrCodeStatus": "NEW"}),
             response(
                 {
                     "qrCodeStatus": "CONFIRMED",
@@ -65,7 +66,7 @@ def test_confirmation_keeps_scoped_cookies_and_ignores_unrelated_hops(qr_login):
         assert (await login.async_check()).status == "CONFIRMED"
         assert login.cookie_header == "unb=sample-user"
         assert (await login.async_check()).status == "CONFIRMED"
-        assert len(session.requests) == 4
+        assert len(session.requests) == 5
         assert set(session.requests[-1][2]) == {"unb"}
 
     asyncio.run(run())
@@ -76,6 +77,7 @@ def test_confirmation_stops_for_platform_verification(qr_login):
         session = Session(
             response(),
             response({"t": 1, "ck": "example", "codeContent": "https://login.m.taobao.com/qr"}),
+            response({"qrCodeStatus": "NEW"}),
             response(
                 {
                     "qrCodeStatus": "CONFIRMED",
@@ -88,7 +90,7 @@ def test_confirmation_stops_for_platform_verification(qr_login):
         await login.async_start()
         with pytest.raises(qr_login.CainiaoVerificationRequired):
             await login.async_check()
-        assert len(session.requests) == 3
+        assert len(session.requests) == 4
 
     asyncio.run(run())
 
@@ -99,10 +101,12 @@ def test_new_challenge_forgets_confirmed_account(qr_login):
         session = Session(
             response(),
             response({"t": 1, "ck": "first", "codeContent": "https://login.m.taobao.com/first"}),
+            response({"qrCodeStatus": "NEW"}),
             response({"qrCodeStatus": "CONFIRMED"},
                      cookie="unb=first; Domain=taobao.com; Path=/; Secure"),
             response(),
             response({"t": 2, "ck": "second", "codeContent": "https://login.m.taobao.com/second"}),
+            response({"qrCodeStatus": "NEW"}),
             response({"qrCodeStatus": "NEW"}),
             response({"qrCodeStatus": "CONFIRMED"},
                      cookie="unb=second; Domain=taobao.com; Path=/; Secure"),
@@ -116,6 +120,68 @@ def test_new_challenge_forgets_confirmed_account(qr_login):
         assert (await login.async_check()).status == "NEW"
         assert (await login.async_check()).status == "CONFIRMED"
         assert login.cookie_header == "unb=second"
-        assert all("unb" not in r[2] for r in session.requests[3:])
+        assert all("unb" not in r[2] for r in session.requests[4:])
+
+    asyncio.run(run())
+
+
+def challenge(name):
+    return (
+        response(),
+        response({"t": 1, "ck": name, "codeContent": f"https://login.m.taobao.com/{name}"}),
+    )
+
+
+def test_already_expired_code_is_replaced_before_display(qr_login):
+    async def run():
+        session = Session(
+            *challenge("stale"), response({"qrCodeStatus": "EXPIRED"}),
+            *challenge("fresh"), response({"qrCodeStatus": "NEW"}),
+        )
+        login = qr_login.TaobaoQrLogin(session)
+        displayed = await login.async_start()
+        assert displayed.code_content.endswith("/fresh")
+        assert len(session.requests) == 6
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", ["CONFIRMED", "CANCELED", "SCANED", "ERROR", "", "EXPIRED"])
+def test_start_does_not_publish_used_or_invalid_challenges(qr_login, status):
+    async def run():
+        session = Session(
+            *challenge("stale"),
+            response({"qrCodeStatus": status, "asyncUrls": ["https://www.taobao.com/redirect"]}),
+            *challenge("also-stale"), response({"qrCodeStatus": "EXPIRED"}),
+        )
+        login = qr_login.TaobaoQrLogin(session)
+        with pytest.raises(qr_login.CainiaoResponseError):
+            await login.async_start()
+        assert len(session.requests) == (6 if status == "EXPIRED" else 3)
+        assert not login.cookie_header
+        with pytest.raises(qr_login.CainiaoAuthError):
+            await login.async_check()
+
+    asyncio.run(run())
+
+
+def test_preflight_security_check_is_not_retried(qr_login):
+    async def run():
+        session = Session(*challenge("verify"), response({"iframeRedirect": True}))
+        login = qr_login.TaobaoQrLogin(session)
+        with pytest.raises(qr_login.CainiaoVerificationRequired):
+            await login.async_start()
+        assert len(session.requests) == 3
+
+    asyncio.run(run())
+
+
+def test_preflight_rate_limit_stops_without_retry(qr_login):
+    async def run():
+        session = Session(*challenge("slowdown"), response(status=429))
+        login = qr_login.TaobaoQrLogin(session)
+        with pytest.raises(qr_login.CainiaoRateLimitError):
+            await login.async_start()
+        assert len(session.requests) == 3
 
     asyncio.run(run())

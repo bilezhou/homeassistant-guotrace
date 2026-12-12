@@ -16,6 +16,7 @@ from yarl import URL
 from .api import (
     CainiaoAuthError,
     CainiaoConnectionError,
+    CainiaoRateLimitError,
     CainiaoResponseError,
     CainiaoVerificationRequired,
 )
@@ -40,6 +41,10 @@ class QrState:
 
     code_content: str
     status: str
+
+
+class TaobaoQrUnavailable(CainiaoResponseError):
+    """No unused challenge was available to display."""
 
 
 class TaobaoQrLogin:
@@ -104,6 +109,7 @@ class TaobaoQrLogin:
             headers = {
                 "User-Agent": _USER_AGENT,
                 "Accept": "application/json,text/plain,*/*",
+                "Cache-Control": "no-store, no-cache",
             }
             if referer:
                 headers["Referer"] = referer
@@ -132,6 +138,8 @@ class TaobaoQrLogin:
                     self._cookies.update_cookies(response.cookies, response.url)
             except (ClientError, TimeoutError) as err:
                 raise CainiaoConnectionError("连接淘宝扫码登录服务失败") from err
+            if status == 429:
+                raise CainiaoRateLimitError("淘宝登录请求频繁")
             if status not in {301, 302, 303, 307, 308} or not location:
                 return status, raw, current
             if redirect_index >= redirects:
@@ -155,12 +163,31 @@ class TaobaoQrLogin:
             raise CainiaoResponseError(f"{context}响应结构无效")
         return value
 
-    async def async_start(self) -> QrState:
-        """Create a fresh official Taobao QR challenge."""
-
+    def _clear_challenge(self) -> None:
         self._confirmation = None
         self._cookies.clear()
         self._code_content = self._t = self._ck = ""
+        self._csrf = self._umid = ""
+
+    async def async_start(self) -> QrState:
+        """Confirm the code is unused before displaying it. Retry one expired code."""
+        ready = False
+        try:
+            for attempt in range(2):
+                self._clear_challenge()
+                await self._generate()
+                status, _ = await self._query_status()
+                if status == "NEW":
+                    ready = True
+                    return QrState(self._code_content, status)
+                if status != "EXPIRED" or attempt:
+                    break
+            raise TaobaoQrUnavailable("淘宝未返回待扫码的新二维码")
+        finally:
+            if not ready:
+                self._clear_challenge()
+
+    async def _generate(self) -> None:
         login_url = (
             f"{_TAOBAO_LOGIN}/havanaone/login/login.htm"
             f"?bizName=taobao&f=top&redirectURL={quote(_RETURN_URL, safe='')}"
@@ -204,7 +231,6 @@ class TaobaoQrLogin:
         if not self._allowed(self._code_content):
             raise CainiaoResponseError("淘宝二维码内容不是受信任的官方地址")
         self._created_at = time.monotonic()
-        return QrState(self._code_content, "NEW")
 
     async def _finish_redirects(self, data: dict[str, Any]) -> None:
         urls = data.get("asyncUrls")
@@ -248,6 +274,17 @@ class TaobaoQrLogin:
             raise CainiaoAuthError("尚未生成淘宝登录二维码")
         if time.monotonic() - self._created_at > 180:
             return QrState(self._code_content, "EXPIRED")
+        qr_status, query_data = await self._query_status()
+        if qr_status == "CONFIRMED":
+            await self._finish_redirects(query_data)
+            if not self.cookie_header:
+                raise CainiaoAuthError("淘宝扫码成功但未获得登录会话")
+            self._confirmation = QrState(self._code_content, qr_status)
+            return self._confirmation
+        return QrState(self._code_content, qr_status)
+
+    async def _query_status(self) -> tuple[str, dict[str, Any]]:
+        """Read the status without completing a login or following redirects."""
         status, raw, _final = await self._request(
             "POST",
             f"{_TAOBAO_LOGIN}/havanaone/loginLegacy/qrCode/query.do",
@@ -282,17 +319,11 @@ class TaobaoQrLogin:
         query_data = content.get("data") if isinstance(content, dict) else None
         if not isinstance(query_data, dict):
             raise CainiaoResponseError("淘宝扫码状态接口返回失败")
-        qr_status = str(query_data.get("qrCodeStatus") or "ERROR").upper()
+        qr_status = str(query_data.get("qrCodeStatus") or "ERROR").strip().upper()
         if str(query_data.get("iframeRedirect")).lower() in {"true", "1"}:
             raise CainiaoVerificationRequired("淘宝要求在官方页面完成额外安全验证")
         if payload.get("hasError") and qr_status not in {"EXPIRED", "CANCELED", "CANCELLED"}:
             raise CainiaoResponseError("淘宝扫码状态接口返回失败")
         if qr_status == "CANCELLED":
             qr_status = "CANCELED"
-        if qr_status == "CONFIRMED":
-            await self._finish_redirects(query_data)
-            if not self.cookie_header:
-                raise CainiaoAuthError("淘宝扫码成功但未获得登录会话")
-            self._confirmation = QrState(self._code_content, qr_status)
-            return self._confirmation
-        return QrState(self._code_content, qr_status)
+        return qr_status, query_data

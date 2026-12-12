@@ -104,3 +104,62 @@ def test_xiaomi_manual_entry_and_reauthentication_show_missing_field(flow_module
         flow.async_remove()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("code", "expected"), [
+    (4001, "xiaomi_parcel_4001"), ("401", "xiaomi_session_rejected"),
+    (403, "xiaomi_session_rejected"),
+])
+def test_xiaomi_parcel_rejection_is_reported_without_retry(flow_module, monkeypatch, code, expected):
+    async def run():
+        providers = import_module(f"{flow_module.__package__}.providers")
+        mock = AsyncMock(return_value=({"code": code, "message": "not for display"}, {}))
+        monkeypatch.setattr(providers.XiaomiClient, "_request_json", mock)
+        flow = flow_module.GuoTraceConfigFlow()
+        flow.hass = object()
+        flow._platform = "xiaomi"
+        flow._qr_state = flow_module.QrState("sample", "NEW")
+        login = flow_module.XiaomiQrLogin(flow._provider_session("xiaomi"))
+        login._credentials = {"service_token": "demo", "user_id": "test"}
+        flow._qr_login = login
+        result = await flow.async_step_xiaomi_qr({})
+        assert result["errors"] == {"base": expected}
+        assert flow._qr_state is None and flow._qr_login is None
+        mock.assert_awaited_once()
+        result = await flow.async_step_credentials({"cookie": "serviceToken=demo; cUserId=test"})
+        assert result["errors"] == {"base": expected}
+        assert mock.await_count == 2
+        flow.async_remove()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("status", "message"), [
+    ("EXPIRED", "qr_expired"),
+    ("CANCELED", "qr_canceled"),
+    ("ERROR", "qr_status_failed"),
+    ("UNKNOWN", "qr_status_failed"),
+    ("SCANED", "qr_not_confirmed"),
+])
+def test_taobao_only_renews_an_expired_code(flow_module, monkeypatch, status, message):
+    async def run():
+        flow = flow_module.GuoTraceConfigFlow()
+        flow.hass = object()
+        flow._platform = "cainiao"
+        flow._qr_state = flow_module.QrState("demo", "NEW")
+        login = flow_module.TaobaoQrLogin(flow._provider_session("cainiao"))
+        flow._qr_login = login
+        login.async_check = AsyncMock(return_value=flow_module.QrState("demo", status))
+        start = AsyncMock(return_value=flow_module.QrState("fresh", "NEW"))
+        monkeypatch.setattr(flow_module.TaobaoQrLogin, "async_start", start)
+        result = await flow.async_step_taobao_qr({})
+        assert result["errors"] == {"base": message}
+        if status == "EXPIRED":
+            start.assert_awaited_once()
+            assert flow._qr_state.code_content == "fresh"
+        else:
+            start.assert_not_awaited()
+            assert (flow._qr_state is not None) == (status == "SCANED")
+        flow.async_remove()
+
+    asyncio.run(run())

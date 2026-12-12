@@ -72,7 +72,7 @@ from .providers import (
     async_validate_provider,
     web_account_id,
 )
-from .qr_login import QrState, TaobaoQrLogin
+from .qr_login import QrState, TaobaoQrLogin, TaobaoQrUnavailable
 from .web_login import LOGIN_PAGES, SessionImportError, import_session, manual_cookie
 from .xiaomi_qr import XiaomiQrLogin
 
@@ -146,13 +146,15 @@ def _flow_error(error: Exception) -> str:
     if isinstance(error, SessionImportError):
         return error.code
     if isinstance(error, XiaomiSessionRejected):
-        return "xiaomi_session_rejected"
+        return "xiaomi_parcel_4001" if error.service_code == "4001" else "xiaomi_session_rejected"
     if isinstance(error, CainiaoAuthError):
         return "invalid_auth"
     if isinstance(error, CainiaoRateLimitError):
         return "rate_limited"
     if isinstance(error, (CainiaoConnectionError, TimeoutError)):
         return "cannot_connect"
+    if isinstance(error, TaobaoQrUnavailable):
+        return "qr_unavailable"
     if isinstance(error, CainiaoResponseError):
         return "invalid_response"
     return "unknown"
@@ -357,14 +359,19 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     return await self._async_create_provider_entry(
                         self._platform, self._account_name, credentials
                     )
-                if state.status in {"EXPIRED", "CANCELED", "ERROR"}:
+                if state.status == "EXPIRED":
                     stage = "renew"
                     self._discard_qr()
                     self._qr_login = login_class(self._provider_session(self._platform))
                     self._qr_state = await self._qr_login.async_start()
                     errors["base"] = "qr_expired"
-                else:
+                elif state.status in {"NEW", "SCANED", "SCANNED"}:
                     errors["base"] = "qr_not_confirmed"
+                else:
+                    self._discard_qr()
+                    errors["base"] = (
+                        "qr_canceled" if state.status == "CANCELED" else "qr_status_failed"
+                    )
             except ValueError as err:
                 errors["base"] = (
                     "wrong_account" if str(err) == "wrong_account" else "unknown"
@@ -377,14 +384,15 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     type(err).__name__,
                     errors["base"],
                 )
-                if self._platform == PLATFORM_XIAOMI and errors["base"] in {
-                    "invalid_auth", "xiaomi_session_rejected"
-                }:
+                if self._platform == PLATFORM_XIAOMI and (
+                    errors["base"] == "invalid_auth" or isinstance(err, XiaomiSessionRejected)
+                ):
                     # A failed waiter or a rejected service session cannot be reused.
                     self._discard_qr()
-                    errors["base"] = (
-                        "xiaomi_service_failed" if stage == "check" else "xiaomi_session_rejected"
-                    )
+                    if errors["base"] == "invalid_auth":
+                        errors["base"] = (
+                            "xiaomi_service_failed" if stage == "check" else "xiaomi_session_rejected"
+                        )
                 elif stage == "parcel validation" and errors["base"] in {
                     "invalid_auth", "invalid_response"
                 }:
@@ -402,6 +410,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         else:
                             errors["base"] = "qr_parcel_response_failed"
                 elif stage == "check" and errors["base"] == "invalid_response":
+                    self._discard_qr()
                     errors["base"] = "qr_status_failed"
         return self.async_show_form(
             step_id=step,

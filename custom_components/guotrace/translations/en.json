@@ -27,7 +27,7 @@
       },
       "taobao_qr": {
         "title": "Scan to sign in to {platform}",
-        "description": "Scan with Mobile Taobao, confirm on your phone, then submit. To start over, select Generate a new QR code and submit. If no code is shown, submit to get one.",
+        "description": "Use Mobile Taobao to scan and confirm, then submit here. To replace an expired code, enable Generate a new QR code and submit. Turn that switch off before confirming. If no code is visible, submit once for a new one.",
         "data": {
           "qr_code": "Official sign-in QR code",
           "renew_qr": "Generate a new QR code"
@@ -95,8 +95,8 @@
       "invalid_response": "The provider response format is not recognized",
       "wrong_account": "The new credentials belong to a different account",
       "qr_not_confirmed": "The sign-in has not been confirmed on the phone yet",
-      "qr_expired": "The QR code expired or was cancelled; a new one was generated",
-      "qr_status_failed": "Could not read the scan result. Reopen the QR sign-in dialog and try again.",
+      "qr_expired": "The previous code expired. Scan the new code below.",
+      "qr_status_failed": "Could not read the scan status. Submit once to get a new code.",
       "qr_parcel_auth_failed": "Taobao confirmed the scan but Cainiao rejected the session. Check parcels and any verification prompts in the official app, then submit to get a new QR code.",
       "qr_parcel_response_failed": "Taobao confirmed the scan but the Cainiao parcel list was not recognized. Submit later to get a new QR code. If this persists, report your HA and GuoTrace versions and this message.",
       "unknown": "Unexpected error; check the Home Assistant log",
@@ -113,7 +113,10 @@
       "xiaomi_missing_user": "Missing cUserId. It must come from the same Xiaomi Assistant session as the service token. A numeric userId cannot replace it.",
       "xiaomi_missing_token": "Missing the Xiaomi Assistant service token. Check for assistant_serviceToken or serviceToken in your own assistant session.",
       "xiaomi_missing_both": "Missing both cUserId and the Xiaomi Assistant service token. Use assistant sign-in and never share these values.",
-      "xiaomi_session_rejected": "Xiaomi Express rejected the session. Check the account in the official app. For QR sign-in, submit for a fresh code. For manual import, use a current assistant session."
+      "xiaomi_session_rejected": "Xiaomi Express rejected the session. Check the account in the official app. For QR sign-in, submit for a fresh code. For manual import, use a current assistant session.",
+      "qr_canceled": "The sign-in was canceled. Submit once to start again.",
+      "qr_unavailable": "Taobao did not return an unused QR code. Reopen the setup later or use manual import.",
+      "xiaomi_parcel_4001": "Xiaomi Express rejected the parcel list request (4001). Check parcel access in the official app. If this persists, report only the error code, versions and sign-in steps."
     },
     "abort": {
       "already_configured": "This platform account is already configured",
