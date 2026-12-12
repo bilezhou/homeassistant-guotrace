@@ -1,0 +1,772 @@
+"""Asynchronous Cainiao MTOP client used by GuoTrace.
+
+Protocol details are adapted from O96u/ParcelHelper (GPL-3.0-only). The client
+only uses the Home Assistant user's own authorized Taobao/Cainiao session.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from hashlib import md5, sha256
+import json
+import logging
+import re
+from http.cookies import SimpleCookie
+from typing import Any, Iterable
+from urllib.parse import unquote
+
+from aiohttp import ClientError, ClientSession
+
+from .const import (
+    DEFAULT_USER_AGENT,
+    MAX_DETAIL_LIMIT,
+    MTOP_APP_KEY,
+    MTOP_BASE,
+    MTOP_CP_API,
+    MTOP_DETAIL_API,
+    MTOP_LIST_API,
+    MTOP_TRACE_API,
+    SOURCE_CAINIAO,
+)
+from .models import (
+    COMPLETED_STATUSES,
+    Parcel,
+    ParcelSnapshot,
+    TrackingEvent,
+    newest_event,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+_MAIL_RE = re.compile(r"^[A-Za-z0-9-]{8,48}$")
+_ITEM_PATH = re.compile(
+    r"(?:i[0-9]/(?:[0-9]+/)?)?[A-Za-z0-9_!-]{1,260}\.(?:jpg|jpeg|png|webp|gif|avif)",
+    re.IGNORECASE,
+)
+_ITEM_FIELDS = {"itemPic", "item_pic", "allPicUrl", "recommendPackagePic", "recommend_package_pic"}
+_IMAGE_KEYS = (
+    "recommendPackagePic",
+    "recommend_package_pic",
+    "itemPic",
+    "item_pic",
+    "allPicUrl",
+    "itemImage",
+    "item_image",
+    "imageUrl",
+    "image_url",
+    "picUrl",
+    "pic_url",
+    "thumbUrl",
+    "thumb_url",
+    "goods_img",
+)
+_IDENTITY_KEYS = ("unb", "lgc", "tracknick", "_nk_", "uid", "user_id", "cookie2", "cna")
+_TOKEN_KEYS = {
+    "_m_h5_tk",
+    "_m_h5_tk_enc",
+    "t",
+    "_tb_token_",
+    "isg",
+    "l",
+    "tfstk",
+}
+
+
+class CainiaoError(Exception):
+    """Base provider error."""
+
+
+class CainiaoAuthError(CainiaoError):
+    """The imported session is missing, expired, or belongs to no user."""
+
+
+class CainiaoVerificationRequired(CainiaoAuthError):
+    """The official service requires interactive verification."""
+
+
+class CainiaoRateLimitError(CainiaoError):
+    """The provider temporarily rate-limited requests."""
+
+
+class CainiaoConnectionError(CainiaoError):
+    """Network or HTTP transport failed."""
+
+
+class CainiaoResponseError(CainiaoError):
+    """The provider returned an unsupported response."""
+
+
+@dataclass(slots=True, frozen=True)
+class AccountValidation:
+    """Validated account identity and possibly refreshed cookie."""
+
+    account_id: str
+    account_hint: str
+    cookie: str
+
+
+def parse_cookie_header(cookie_header: str) -> dict[str, str]:
+    """Parse a browser Cookie header without logging or exposing its values."""
+
+    result: dict[str, str] = {}
+    for section in cookie_header.replace("\r", "").replace("\n", "").split(";"):
+        name, separator, value = section.strip().partition("=")
+        if separator and name:
+            result[name] = value.strip()
+    return result
+
+
+def format_cookie_header(cookies: dict[str, str]) -> str:
+    """Serialize a cookie mapping for an HTTP Cookie request header."""
+
+    return "; ".join(f"{key}={value}" for key, value in cookies.items() if key and value)
+
+
+def extract_mtop_token(cookie_header: str) -> str:
+    """Return the token prefix required by the MTOP signing algorithm."""
+
+    value = parse_cookie_header(cookie_header).get("_m_h5_tk", "")
+    return value.split("_", 1)[0]
+
+
+def mtop_sign(token: str, timestamp: int | str, data_json: str) -> str:
+    """Create the MTOP MD5 signature used by ParcelHelper."""
+
+    source = f"{token}&{timestamp}&{MTOP_APP_KEY}&{data_json}".encode("utf-8")
+    return md5(source, usedforsecurity=False).hexdigest()
+
+
+def _mask_identity(value: str) -> str:
+    text = unquote(value).strip()
+    if not text:
+        return "菜鸟账号"
+    if len(text) <= 2:
+        return f"{text[0]}*" if text else "菜鸟账号"
+    return f"{text[0]}{'*' * min(6, len(text) - 2)}{text[-1]}"
+
+
+def cookie_identity(cookie_header: str) -> tuple[str, str]:
+    """Derive a stable opaque account id and a masked display hint."""
+
+    cookies = parse_cookie_header(cookie_header)
+    if not cookies:
+        raise CainiaoAuthError("Cookie 为空")
+    identity_name = next((name for name in _IDENTITY_KEYS if cookies.get(name)), "")
+    if identity_name:
+        material = f"{identity_name}={cookies[identity_name]}"
+    else:
+        stable = [(key, value) for key, value in cookies.items() if key not in _TOKEN_KEYS]
+        if not stable:
+            stable = list(cookies.items())
+        material = json.dumps(sorted(stable), ensure_ascii=False, separators=(",", ":"))
+    account_id = f"cainiao-{sha256(material.encode()).hexdigest()[:24]}"
+    hint_value = next(
+        (cookies.get(key, "") for key in ("tracknick", "_nk_", "lgc", "unb") if cookies.get(key)),
+        "",
+    )
+    return account_id, _mask_identity(hint_value)
+
+
+def _first(mapping: dict[str, Any] | None, keys: Iterable[str]) -> str:
+    if not mapping:
+        return ""
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, (str, int, float)):
+            text = str(value).strip()
+            if text:
+                return text
+    return ""
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: Any) -> list[dict[str, Any]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _payload(root: dict[str, Any]) -> dict[str, Any]:
+    outer = _mapping(root.get("data"))
+    inner = _mapping(outer.get("data"))
+    return inner or outer
+
+
+def _valid_https_url(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().replace("\\/", "/")
+    if text.startswith("//"):
+        text = "https:" + text
+    return text if text.lower().startswith("https://") else ""
+
+
+def _cainiao_item_url(value: Any) -> str:
+    """Resolve Cainiao product paths without treating arbitrary text as a URL."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().replace("\\/", "/")
+    if _ITEM_PATH.fullmatch(text):
+        return "https://img.alicdn.com/bao/uploaded/" + text
+    if re.match(r"^http://(?:[a-z0-9-]+\.)*alicdn\.com/", text, re.IGNORECASE):
+        return "https:" + text[5:]
+    return _valid_https_url(text)
+
+
+def _find_image(value: Any, depth: int = 0, *, cainiao: bool = False) -> str:
+    if depth > 5:
+        return ""
+    if isinstance(value, dict):
+        for key in _IMAGE_KEYS:
+            if key not in value:
+                continue
+            parse = _cainiao_item_url if cainiao and key in _ITEM_FIELDS else _valid_https_url
+            if image := parse(value[key]):
+                return image
+        for child in value.values():
+            if isinstance(child, (dict, list)) and (image := _find_image(child, depth + 1, cainiao=cainiao)):
+                return image
+    elif isinstance(value, list):
+        for child in value[:30]:
+            if image := _find_image(child, depth + 1, cainiao=cainiao):
+                return image
+    return ""
+
+
+def _pickup_code(value: str, tracking_number: str = "") -> str:
+    code = value.strip()
+    if code.casefold() in {"", "0", "-1", "null", "none", "needsms", "need_sms", "true", "false"}:
+        return ""
+    if tracking_number and code.casefold() == tracking_number.casefold():
+        return ""
+    if len(code) > 32:
+        return ""
+    return code
+
+
+def _parse_datetime(value: str, *, default_tz: timezone = timezone.utc) -> datetime | None:
+    text = value.strip()
+    if not text:
+        return None
+    if text.isdigit():
+        number = int(text)
+        if number > 10_000_000_000:
+            number //= 1000
+        try:
+            return datetime.fromtimestamp(number, timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=default_tz)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=default_tz)
+        except ValueError:
+            continue
+    return None
+
+
+_CAINIAO_TZ = timezone(timedelta(hours=8))
+_SIGN_DATES = ("signedDate", "signedTime", "signTime", "deliveredTime")
+_SIGN_CODES = {"SIGN", "SIGNED", "TMS_SIGN", "DELIVERED"}
+_STATUS_TEXT = {
+    **dict.fromkeys(_SIGN_CODES, "已签收"),
+    "CONSIGN": "已发货",
+    "ACCEPT": "已揽收",
+    "TRANSPORT": "运输中",
+    "DELIVERING": "派送中",
+    "FAILED": "物流异常",
+}
+
+
+def _cainiao_time(row: dict[str, Any], keys: Iterable[str]) -> str:
+    """Cainiao returns local China dates, sometimes Unix timestamps."""
+    for key in keys:
+        text = _first(row, (key,))
+        if not text or (text.isdigit() and len(text) not in (10, 13)):
+            continue
+        dt = _parse_datetime(text, default_tz=_CAINIAO_TZ)
+        if dt and dt.year >= 2000:
+            return dt.astimezone(_CAINIAO_TZ).isoformat()
+    return ""
+
+
+def _status_text(value: str) -> str:
+    return _STATUS_TEXT.get(value.upper(), value)
+
+
+def _cainiao_status(row: dict[str, Any]) -> str:
+    status = _mapping(row.get("status"))
+    text = _first(row, ("logisticsStatusDesc", "statusDesc")) or _first(status, ("statusDesc",))
+    if text and text != "点击查看最新状态":
+        return _status_text(text)
+    code = _first(row, ("logisticsStatus", "packageStatus", "status", "statusCode", "latestStatus"))
+    return _status_text(code or _first(status, ("statusCode",)))
+
+
+class CainiaoClient:
+    """Minimal account-isolated Cainiao MTOP API client."""
+
+    def __init__(
+        self,
+        session: ClientSession,
+        cookie: str,
+        *,
+        user_agent: str = DEFAULT_USER_AGENT,
+    ) -> None:
+        self._session = session
+        self._cookies = parse_cookie_header(cookie)
+        if not self._cookies:
+            raise CainiaoAuthError("Cookie 为空")
+        self._user_agent = user_agent
+        self._account_id, self._account_hint = cookie_identity(cookie)
+        self._detail_cache: dict[str, dict[str, Any]] = {}
+        self._detail_cursor = 0
+
+    @property
+    def cookie_header(self) -> str:
+        return format_cookie_header(self._cookies)
+
+    @property
+    def account_id(self) -> str:
+        return self._account_id
+
+    @property
+    def account_hint(self) -> str:
+        return self._account_hint
+
+    @property
+    def platform(self) -> str:
+        """Return the provider key used by the multi-platform coordinator."""
+
+        return SOURCE_CAINIAO
+
+    @property
+    def credential_updates(self) -> dict[str, str]:
+        """Return refreshed credentials that should be persisted by Home Assistant."""
+
+        return {"cookie": self.cookie_header}
+
+    def _update_set_cookies(self, headers: Any) -> None:
+        try:
+            values = headers.getall("Set-Cookie", [])
+        except (AttributeError, KeyError):
+            values = []
+        for value in values:
+            parsed = SimpleCookie()
+            try:
+                parsed.load(value)
+            except Exception:  # pragma: no cover - defensive against malformed provider headers
+                continue
+            for name, morsel in parsed.items():
+                if morsel.value and morsel["max-age"] != "0":
+                    self._cookies[name] = morsel.value
+                else:
+                    self._cookies.pop(name, None)
+
+    async def _async_call(self, api: str, data: dict[str, Any]) -> dict[str, Any]:
+        if not self._cookies:
+            raise CainiaoAuthError("没有可用会话")
+        url = f"{MTOP_BASE}/{api.lower()}/1.0/"
+        data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        last_code = ""
+        for attempt in range(3):
+            timestamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+            old_token = extract_mtop_token(self.cookie_header)
+            params = {
+                "jsv": "2.7.4",
+                "appKey": MTOP_APP_KEY,
+                "t": str(timestamp),
+                "sign": mtop_sign(old_token, timestamp, data_json),
+                "api": api,
+                "v": "1.0",
+                "type": "originaljson",
+                "dataType": "json",
+                "data": data_json,
+            }
+            headers = {
+                "Cookie": self.cookie_header,
+                "User-Agent": self._user_agent,
+                "Referer": "https://h5.m.taobao.com/",
+                "Accept": "application/json",
+            }
+            try:
+                async with self._session.get(
+                    url,
+                    params=params,
+                    headers=headers,
+                    allow_redirects=False,
+                ) as response:
+                    self._update_set_cookies(response.headers)
+                    raw = await response.read()
+                    if len(raw) > 8 * 1024 * 1024:
+                        raise CainiaoResponseError("响应超过大小限制")
+                    if response.status in (401, 403):
+                        raise CainiaoAuthError("会话失效或需要官方验证")
+                    if response.status != 200:
+                        raise CainiaoConnectionError(f"接口 HTTP {response.status}")
+            except CainiaoError:
+                raise
+            except (ClientError, TimeoutError) as err:
+                raise CainiaoConnectionError("连接菜鸟接口失败") from err
+            try:
+                root = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as err:
+                raise CainiaoResponseError("接口未返回 JSON") from err
+            if not isinstance(root, dict):
+                raise CainiaoResponseError("接口响应结构无效")
+            ret = root.get("ret")
+            last_code = str(ret[0] if isinstance(ret, list) and ret else ret or "").upper()
+            if last_code.startswith("SUCCESS"):
+                return root
+            if "USER_VALIDATE" in last_code or "RGV587" in last_code:
+                raise CainiaoVerificationRequired("平台要求安全验证，请先在淘宝或菜鸟官方页面完成验证")
+            if "TRAFFIC_LIMIT" in last_code:
+                raise CainiaoRateLimitError("菜鸟接口暂时限流")
+            refresh = any(term in last_code for term in ("TOKEN_EMPTY", "TOKEN_EXPIRED", "TOKEN_EXOIRED"))
+            if refresh and attempt < 2 and extract_mtop_token(self.cookie_header) != old_token:
+                continue
+            if refresh or any(term in last_code for term in ("SESSION_EXPIRED", "ILLEGAL_ACCESS")):
+                raise CainiaoAuthError("会话失效，请重新导入 Cookie")
+            if "API_NOT" in last_code or "API_UNAUTHORIZED" in last_code:
+                raise CainiaoResponseError("菜鸟接口不存在或当前账号无权访问")
+            raise CainiaoResponseError(f"菜鸟接口业务失败：{last_code[:80] or '未知错误'}")
+        raise CainiaoResponseError(f"菜鸟接口重试失败：{last_code[:80]}")
+
+    async def async_validate(self) -> AccountValidation:
+        """Validate credentials with a real signed list call."""
+
+        root = await self._async_call(
+            MTOP_LIST_API,
+            {
+                "pageSize": 1,
+                "currentPage": 1,
+                "needTemporality": False,
+                "needDynInfo": "{'needFindTemporality':true,'needAppointment':true}",
+            },
+        )
+        if not isinstance(_payload(root).get("packages"), list):
+            raise CainiaoResponseError("未找到包裹列表字段，接口结构可能已变化")
+        return AccountValidation(self.account_id, self.account_hint, self.cookie_header)
+
+    def _parse_package(self, raw: dict[str, Any], account_name: str) -> Parcel | None:
+        tracking = _first(raw, ("mailNo", "mail_no", "trackingNumber", "waybillNo"))
+        if not _MAIL_RE.fullmatch(tracking) or not any(char.isdigit() for char in tracking):
+            return None
+        station = _mapping(raw.get("packageStation"))
+        feature = _mapping(raw.get("feature"))
+        items = _list(raw.get("packageItem"))
+        first_item = items[0] if items else {}
+        carrier_info = _mapping(raw.get("cpInfo"))
+        logistics = _mapping(raw.get("logisticsCompany"))
+        carrier = _first(
+            raw,
+            (
+                "partnerName",
+                "tpName",
+                "cpName",
+                "cp_name",
+                "companyName",
+                "logisticsCompanyName",
+                "expressCompanyName",
+                "expressName",
+            ),
+        ) or _first(carrier_info, ("cpName", "companyName", "name")) or _first(
+            logistics, ("name", "companyName", "cpName")
+        )
+        carrier_code = _first(raw, ("partnerCode", "tpCode", "cpCode", "companyCode")) or _first(carrier_info, ("cpCode", "code"))
+        title = _first(feature, ("recommendPackageTitle", "recommend_package_title")) or _first(
+            first_item, ("itemTitle", "item_title", "goodsName", "title")
+        )
+        code = _pickup_code(
+            _first(station, ("authCode", "auth_code", "showPickupCode", "pickUpCode", "pickupCode"))
+            or _first(feature, ("stationOrderPickUpCode", "station_order_pick_up_code")),
+            tracking,
+        )
+        status = _cainiao_status(raw)
+        latest = _first(raw, ("lastLogisticDetail", "latestTrace", "latestDesc", "structureLogisticDetail", "latestStatus"))
+        signed_time = _cainiao_time(raw, _SIGN_DATES)
+        latest_time = _cainiao_time(raw, ("statusTime", "latestTime", "logisticsGmtModified", "updateTime", "gmtModified"))
+        dynamic = _mapping(raw.get("dynamicInfo")) or _mapping(raw.get("dynInfo"))
+        parcel = Parcel(
+            account_id=self.account_id,
+            account_name=account_name,
+            tracking_number=tracking,
+            source=SOURCE_CAINIAO,
+            carrier=carrier,
+            carrier_code=carrier_code,
+            title=title,
+            image_url=_find_image(items, cainiao=True) or _find_image(raw, cainiao=True),
+            raw_status=status,
+            latest_event=_status_text(latest) or status,
+            latest_location=_first(raw, ("latestLocation", "location")),
+            latest_time=latest_time or signed_time,
+            estimated_delivery=_first(
+                raw,
+                ("estimatedDelivery", "estimateTime", "eta", "promiseTime"),
+            )
+            or _first(dynamic, ("estimatedDelivery", "estimateTime", "eta", "promiseTime")),
+            signed_time=signed_time,
+            pickup_code=code,
+            pickup_station=_first(station, ("pointName", "point_name", "stationName", "name")),
+            first_seen_at=_cainiao_time(raw, ("logisticsGmtCreated", "createTime", "gmtCreate")),
+            last_seen_at=datetime.now(timezone.utc).isoformat(),
+        )
+        parcel.refresh_status()
+        return parcel
+
+    @staticmethod
+    def _parse_detail(root: dict[str, Any]) -> dict[str, Any]:
+        data = _mapping(root.get("data"))
+        payload = _mapping(data.get("data")) or data
+        containers: list[dict[str, Any]] = []
+        result_list = _list(payload.get("result"))
+        if result_list:
+            containers.append(result_list[0])
+        result_mapping = _mapping(payload.get("result"))
+        if result_mapping:
+            containers.append(result_mapping)
+        containers.extend((payload, data))
+        carriers = list(containers)
+        for container in containers:
+            companies = _list(container.get("companyList"))
+            mail_no = _first(container, ("mailNo",))
+            carriers.extend(
+                row for row in companies
+                if len(companies) == 1 or (mail_no and row.get("mailNo") == mail_no)
+            )
+        company = next(
+            (
+                value
+                for container in carriers
+                if (value := _first(container, ("partnerName", "tpName", "cpName", "cp_name", "companyName", "logisticsCompanyName")))
+            ),
+            "",
+        )
+        carrier_code = next(
+            (value for container in carriers if (value := _first(container, ("partnerCode", "tpCode", "cpCode", "companyCode", "brandCodeOrResCode", "brandCode", "resCode")))),
+            "",
+        )
+        timeline: list[TrackingEvent] = []
+        for container in containers:
+            for key in ("detailList", "traceList", "transitList", "traces", "routeList"):
+                events: list[TrackingEvent] = []
+                for item in _list(container.get(key))[:100]:
+                    code = _first(item, ("statusCode", "status", "code", "actionCode", "action"))
+                    text = _first(
+                        item,
+                        ("standerdDesc", "standardDesc", "statusDesc", "desc", "content", "description"),
+                    )
+                    text = _status_text(text or code)
+                    if not text:
+                        continue
+                    company = company or _first(item, ("tpName", "partnerName", "cpName"))
+                    carrier_code = carrier_code or _first(item, ("tpCode", "partnerCode", "cpCode"))
+                    events.append(
+                        TrackingEvent(
+                            time=_cainiao_time(item, ("time", "ocurrTimeStr", "occurTimeStr", "statusTime", "gmtCreate")),
+                            text=text,
+                            location=_first(item, ("location", "address", "city", "nodeName")),
+                            status_code=code,
+                        )
+                    )
+                if events:
+                    timeline = events
+                    break
+            if timeline:
+                break
+        raw_status = next((text for row in containers if (text := _cainiao_status(row))), "")
+        signed_time = next((dt for row in containers if (dt := _cainiao_time(row, _SIGN_DATES))), "")
+        if not signed_time:
+            signed = newest_event(
+                event for event in timeline
+                if event.time and (event.status_code.upper() in _SIGN_CODES or event.text in ("已签收", "本人签收", "收件人已签收"))
+            )
+            if signed:
+                signed_time = signed.time
+        return {
+            "carrier": company,
+            "carrier_code": carrier_code,
+            "timeline": timeline,
+            "raw_status": raw_status,
+            "image_url": _find_image(containers, cainiao=True),
+            "estimated_delivery": next(
+                (value for container in containers if (value := _first(container, ("estimatedDelivery", "estimateTime", "eta", "promiseTime")))),
+                "",
+            ),
+            "signed_time": signed_time,
+        }
+
+    async def _async_detail(self, tracking_number: str) -> dict[str, Any]:
+        first: dict[str, Any] = {}
+        try:
+            primary = await self._async_call(MTOP_DETAIL_API, {"mailNo": tracking_number})
+            first = self._parse_detail(primary)
+            if first.get("timeline"):
+                return first
+        except (CainiaoAuthError, CainiaoVerificationRequired, CainiaoRateLimitError):
+            raise
+        except CainiaoError:
+            pass
+        company_code = ""
+        try:
+            cp_result = await self._async_call(MTOP_CP_API, {"mailNo": tracking_number})
+            data = _mapping(cp_result.get("data"))
+            rows = _list(data.get("result"))
+            if rows:
+                company_code = _first(rows[0], ("tpCode", "cpCode"))
+        except (CainiaoAuthError, CainiaoVerificationRequired, CainiaoRateLimitError):
+            raise
+        except CainiaoError:
+            pass
+        try:
+            alternate = await self._async_call(
+                MTOP_TRACE_API,
+                {
+                    "mailNo": tracking_number,
+                    "cpCode": company_code,
+                    "actor": "RECEIVER",
+                    "isShowAllDetail": True,
+                    "isShowExceptionDetail": True,
+                    "isShowExpressMan": True,
+                    "isShowConsignDetail": True,
+                    "isShowDeliveryProgress": True,
+                    "isShowStationProxyOrder": True,
+                    "isShowServiceProvider": True,
+                    "isStandard": True,
+                    "isUnique": True,
+                    "ignoreInvalidNode": True,
+                },
+            )
+            second = self._parse_detail(alternate)
+            for key, value in first.items():
+                if not second.get(key) and value:
+                    second[key] = value
+            return second
+        except (CainiaoAuthError, CainiaoVerificationRequired, CainiaoRateLimitError):
+            raise
+        except CainiaoError:
+            return first
+
+    @staticmethod
+    def _apply_detail(parcel: Parcel, detail: dict[str, Any], *, cached: bool = False) -> None:
+        parcel.carrier = parcel.carrier or str(detail.get("carrier") or "")
+        parcel.carrier_code = parcel.carrier_code or str(detail.get("carrier_code") or "")
+        parcel.image_url = parcel.image_url or str(detail.get("image_url") or "")
+        parcel.estimated_delivery = parcel.estimated_delivery or str(detail.get("estimated_delivery") or "")
+        timeline = detail.get("timeline")
+        if isinstance(timeline, list) and all(isinstance(item, TrackingEvent) for item in timeline):
+            # A previous in-transit trace must not undo a newly signed list row.
+            newest = newest_event(timeline)
+            listed_at = _parse_datetime(parcel.signed_time or parcel.latest_time)
+            traced_at = _parse_datetime(newest.time) if newest else None
+            if listed_at and traced_at and traced_at < listed_at:
+                return
+            if cached and parcel.raw_status and not traced_at:
+                return
+            parcel.timeline = timeline
+        parcel.signed_time = parcel.signed_time or str(detail.get("signed_time") or "")
+        detail_status = str(detail.get("raw_status") or "")
+        if detail_status and (not cached or not parcel.raw_status):
+            parcel.raw_status = detail_status
+        parcel.refresh_status()
+
+    async def async_fetch_snapshot(
+        self,
+        account_name: str,
+        *,
+        detail_limit: int,
+    ) -> ParcelSnapshot:
+        """Fetch a fresh package list and enrich a bounded rotating subset."""
+
+        parcels: list[Parcel] = []
+        seen: set[str] = set()
+        partial = False
+        warning = ""
+        for page in range(1, 11):
+            try:
+                root = await self._async_call(
+                    MTOP_LIST_API,
+                    {
+                        "pageSize": 50,
+                        "currentPage": page,
+                        "needTemporality": False,
+                        "needDynInfo": "{'needFindTemporality':true,'needAppointment':true}",
+                    },
+                )
+            except CainiaoError:
+                if page == 1:
+                    raise
+                partial = True
+                warning = "后续分页失败，本次仅展示已成功读取的页面"
+                break
+            body = _payload(root)
+            entries_value = body.get("packages")
+            if not isinstance(entries_value, list):
+                if page == 1:
+                    raise CainiaoResponseError("未找到包裹列表字段，接口结构可能已变化")
+                break
+            entries = _list(entries_value)
+            for raw in entries:
+                parcel = self._parse_package(raw, account_name)
+                if parcel is None:
+                    continue
+                key = parcel.tracking_number.upper()
+                if key in seen:
+                    continue
+                seen.add(key)
+                if cached := self._detail_cache.get(key):
+                    self._apply_detail(parcel, cached, cached=True)
+                parcels.append(parcel)
+            try:
+                total_pages = max(1, int(str(body.get("totalPage", 1))))
+            except ValueError:
+                total_pages = 1
+            if page >= total_pages or not entries:
+                break
+            if page == 10:
+                partial = True
+                warning = "账号包裹超过 10 页，本次仅读取前 10 页"
+
+        limit = max(0, min(MAX_DETAIL_LIMIT, int(detail_limit)))
+        candidates = [
+            parcel
+            for parcel in parcels
+            if parcel.canonical_status not in COMPLETED_STATUSES
+        ] or parcels
+        if candidates and limit:
+            cursor = self._detail_cursor % len(candidates)
+            rotated = candidates[cursor:] + candidates[:cursor]
+            attempted = 0
+            for parcel in rotated[:limit]:
+                try:
+                    detail = await self._async_detail(parcel.tracking_number)
+                except CainiaoRateLimitError:
+                    partial = True
+                    warning = warning or "轨迹详情被限流，包裹列表仍可用"
+                    break
+                except (CainiaoAuthError, CainiaoVerificationRequired):
+                    raise
+                except CainiaoError as err:
+                    _LOGGER.debug("Unable to enrich parcel %s: %s", parcel.parcel_id, err)
+                    attempted += 1
+                    continue
+                self._detail_cache[parcel.tracking_number.upper()] = detail
+                self._apply_detail(parcel, detail)
+                attempted += 1
+            self._detail_cursor = (cursor + attempted) % len(candidates)
+
+        updated_at = datetime.now(timezone.utc).isoformat()
+        return ParcelSnapshot(
+            account_id=self.account_id,
+            account_name=account_name,
+            parcels=parcels,
+            updated_at=updated_at,
+            partial=partial,
+            warning=warning,
+        )

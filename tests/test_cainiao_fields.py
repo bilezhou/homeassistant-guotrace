@@ -1,0 +1,96 @@
+"""List and tracking details from the Cainiao format, using synthetic data."""
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import importlib
+
+import pytest
+
+
+@pytest.fixture
+def client(qr_login):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    return api.CainiaoClient(None, "userId=test")
+
+
+def test_list_fields_reach_card_without_detail_lookup(client):
+    parcel = client._parse_package({
+        "mailNo": "TEST1000001",
+        "partnerName": "中通快递", "partnerCode": "ZTO",
+        "logisticsStatus": "SIGN", "logisticsStatusDesc": "已签收",
+        "signedDate": "2026-11-22 19:27:36",
+        "logisticsGmtModified": "2026-11-22 19:28:09",
+        "lastLogisticDetail": "收件人已签收",
+    }, "test")
+    row = parcel.as_dict()
+    assert (row["carrier"], row["carrier_code"]) == ("中通快递", "ZTO")
+    assert row["canonical_status"] == "delivered"
+    assert row["latest_event"] == "收件人已签收"
+    assert row["signed_time"] == "2026-11-22T19:27:36+08:00"
+    assert row["latest_time"] == "2026-11-22T19:28:09+08:00"
+    assert row["latest_time"] != row["last_seen_at"]
+
+
+def test_consign_with_no_trace_is_not_a_signature(client):
+    parcel = client._parse_package({
+        "mailNo": "TEST1000002", "logisticsStatus": "CONSIGN",
+        "logisticsStatusDesc": "点击查看最新状态", "structureLogisticDetail": "暂无物流信息",
+        "signedDate": "0", "deliveryDate": "2026-11-22 19:20:00",
+    }, "test")
+    assert parcel.canonical_status.value == "unknown"
+    assert parcel.latest_event == "暂无物流信息"
+    assert not parcel.signed_time
+
+
+def test_detail_reads_matching_company_and_only_signature_event_time(client):
+    result = client._parse_detail({"data": {"result": [{
+        "mailNo": "TEST1000001",
+        "companyList": [
+            {"mailNo": "TEST1000002", "companyName": "另一承运商"},
+            {"mailNo": "TEST1000001", "companyName": "圆通速递", "brandCode": "YTO"},
+        ],
+        "status": {"statusCode": "SIGN", "statusDesc": "已签收"},
+        "detailList": [
+            {"status": "SIGN", "time": "2026-11-22T11:30:01Z"},
+            {"status": "CONSIGN", "time": "2026-11-21 13:00:00"},
+            {"statusDesc": "交易完成", "time": "2026-11-23 15:00:00"},
+        ],
+    }]}})
+    assert result["carrier"] == "圆通速递" and result["carrier_code"] == "YTO"
+    assert result["signed_time"] == "2026-11-22T19:30:01+08:00"
+    assert result["raw_status"] == result["timeline"][0].text == "已签收"
+    assert result["timeline"][1].text == "已发货"
+
+
+def test_old_cached_transport_does_not_replace_new_signature(client):
+    parcel = client._parse_package({
+        "mailNo": "TEST1000001", "status": "SIGN", "signedDate": "2026-11-22 19:27:36",
+    }, "test")
+    trace = client._parse_detail({"data": {"detailList": [
+        {"time": "2026-11-22 12:00:00", "status": "DELIVERING", "tpName": "申通快递"},
+    ]}})
+    client._apply_detail(parcel, trace, cached=True)
+    assert parcel.latest_event == "已签收"
+    assert parcel.carrier == "申通快递"
+    assert parcel.latest_time == parcel.signed_time
+
+
+def test_snapshot_keeps_old_and_recent_deliveries(client, monkeypatch):
+    now = datetime.now(timezone(timedelta(hours=8)))
+    rows = [
+        {
+            "mailNo": f"TEST100000{idx}", "logisticsStatus": "SIGN",
+            "signedDate": (now - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S"),
+            "logisticsGmtModified": now.isoformat(),
+        }
+        for idx, hours in enumerate([23, 24 * 365])
+    ]
+
+    async def fake_list(api, data):
+        return {"data": {"packages": rows}}
+
+    monkeypatch.setattr(client, "_async_call", fake_list)
+    snapshot = asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))
+    assert [p.tracking_number for p in snapshot.parcels] == ["TEST1000000", "TEST1000001"]
+    assert snapshot.counts["completed"] == 2
+    assert all(p.signed_time.endswith("+08:00") for p in snapshot.parcels)

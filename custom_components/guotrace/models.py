@@ -1,0 +1,459 @@
+"""Provider-neutral parcel models and conservative status classification.
+
+The classification rules are adapted from O96u/ParcelHelper's lifecycle logic.
+They deliberately distinguish a station's signature from collection by the
+recipient and never let a stale pickup code override a terminal status.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import StrEnum
+import hashlib
+import re
+from typing import Any, Iterable
+
+
+class ParcelStatus(StrEnum):
+    """Mutually exclusive normalized parcel lifecycle states."""
+
+    PENDING_SHIPMENT = "pending_shipment"
+    IN_TRANSIT = "in_transit"
+    OUT_FOR_DELIVERY = "out_for_delivery"
+    READY_FOR_PICKUP = "ready_for_pickup"
+    DELIVERED = "delivered"
+    PICKED_UP = "picked_up"
+    RETURNED = "returned"
+    EXCEPTION = "exception"
+    CANCELLED = "cancelled"
+    UNKNOWN = "unknown"
+
+
+ACTIVE_STATUSES = {
+    ParcelStatus.PENDING_SHIPMENT,
+    ParcelStatus.IN_TRANSIT,
+    ParcelStatus.OUT_FOR_DELIVERY,
+    ParcelStatus.READY_FOR_PICKUP,
+}
+COMPLETED_STATUSES = {ParcelStatus.DELIVERED, ParcelStatus.PICKED_UP}
+PROBLEM_STATUSES = {
+    ParcelStatus.RETURNED,
+    ParcelStatus.EXCEPTION,
+    ParcelStatus.CANCELLED,
+}
+
+_PICKUP_EXCLUSIONS = (
+    "快递员已取件",
+    "快递员完成取件",
+    "快递员取件",
+    "揽收取件",
+    "商家已取件",
+    "商家完成取件",
+    "驿站代签收",
+    "代为签收",
+    "待取件",
+    "请取件",
+    "未取件",
+    "预约取件",
+    "上门取件",
+)
+_PICKUP_CONFIRMATIONS = (
+    "本人已取件",
+    "本人取件",
+    "收件人已取",
+    "收件人取件",
+    "用户已取件",
+    "用户取件",
+    "取件成功",
+    "已从代收点取出",
+    "已从驿站取出",
+    "已从快递柜取出",
+    "包裹已取出",
+    "已领取",
+)
+_RETURN_TERMS = (
+    "退回",
+    "退件",
+    "已退货",
+    "退运",
+    "原路返回",
+    "RETURN",
+    "REJECT",
+)
+_CANCEL_TERMS = ("取消", "已关闭", "CANCEL", "CLOSED")
+_EXCEPTION_TERMS = (
+    "异常",
+    "丢失",
+    "遗失",
+    "破损",
+    "拒收",
+    "无法派送",
+    "LOST",
+    "EXCEPTION",
+)
+_STATION_TERMS = ("驿站", "代收点", "快递柜", "自提点", "自提柜", "取件点", "菜鸟驿站")
+_STATION_HANDOFF_TERMS = (
+    "已派送至",
+    "派送成功",
+    "已签收",
+    "代签收",
+    "代为签收",
+    "驿站签收",
+    "快递柜签收",
+    "已送达",
+    "已到达",
+    "已放入",
+    "已存放",
+    "已入库",
+    "已暂存",
+    "已代收",
+    "待取件",
+    "请取件",
+    "送达代收点",
+    "已到站",
+    "待自提",
+    "待领取",
+    "已入柜",
+)
+_NOT_ARRIVED_TERMS = (
+    "正在派送",
+    "派送途中",
+    "即将送达",
+    "将送达",
+    "预计送达",
+    "预计到达",
+    "即将到达",
+    "尚未到达",
+    "尚未入库",
+)
+_PERSONAL_DELIVERY_TERMS = (
+    "本人签收",
+    "收件人签收",
+    "本人已签收",
+    "收件人已签收",
+    "已交付收件人",
+    "已送达收件人",
+    "门口签收",
+    "前台签收",
+    "签收成功",
+    "妥投",
+)
+_GENERIC_DELIVERY_TERMS = ("已签收", "已送达")
+# Match whole provider codes. CONSIGN and ASSIGN are not signatures.
+_DELIVERY_CODE = re.compile(r"(?<![A-Z0-9_])(?:SIGN|SIGNED|DELIVERED)(?![A-Z0-9_])", re.I)
+_OUT_FOR_DELIVERY_TERMS = (
+    "派送中",
+    "正在派送",
+    "派件中",
+    "派送途中",
+    "开始派送",
+    "即将送达",
+    "OUT_FOR_DELIVERY",
+    "DELIVERING",
+)
+_PENDING_SHIPMENT_TERMS = (
+    "待发货",
+    "等待发货",
+    "未发货",
+    "已下单",
+    "等待揽收",
+    "PENDING_SHIPMENT",
+    "WAIT_SEND",
+    "NOT_SEND",
+    "UNSEND",
+)
+_TRANSIT_TERMS = (
+    "快递员已取件",
+    "快递员完成取件",
+    "商家已取件",
+    "商家完成取件",
+    "已揽收",
+    "揽收成功",
+    "已收寄",
+    "运输中",
+    "转运中",
+    "中转",
+    "发往",
+    "到达",
+    "离开",
+    "运输",
+    "在途",
+    "ACCEPT",
+    "TRANSPORT",
+    "IN_TRANSIT",
+    "SHIPPING",
+)
+
+
+def _contains(text: str, terms: Iterable[str]) -> bool:
+    upper = text.upper()
+    return any(term.upper() in upper for term in terms)
+
+
+def confirms_recipient_pickup(text: str) -> bool:
+    """Return True only for an unequivocal recipient collection event."""
+
+    value = text.strip()
+    if not value or _contains(value, _PICKUP_EXCLUSIONS):
+        return False
+    return _contains(value, _PICKUP_CONFIRMATIONS)
+
+
+def is_station_arrival(text: str) -> bool:
+    """Return True when a station/locker has the parcel for collection."""
+
+    value = text.strip()
+    if not value or confirms_recipient_pickup(value):
+        return False
+    if _contains(value, _RETURN_TERMS) or _contains(value, _NOT_ARRIVED_TERMS):
+        return False
+    if _contains(value, ("待取件", "已到站", "待自提", "待领取", "已入柜")):
+        return True
+    return _contains(value, _STATION_TERMS) and _contains(value, _STATION_HANDOFF_TERMS)
+
+
+def normalize_status(
+    raw_status: str,
+    latest_event: str = "",
+    pickup_code: str = "",
+    pickup_station: str = "",
+) -> ParcelStatus:
+    """Map provider data to one mutually exclusive lifecycle state.
+
+    Terminal and explicit timeline wording is evaluated before pickup codes.
+    This fixes the old Android behavior where a stale code kept a signed parcel
+    in the ready-for-pickup count forever.
+    """
+
+    status = raw_status.strip()
+    event = latest_event.strip()
+    text = " ".join(part for part in (status, event) if part)
+    upper_status = status.upper()
+
+    if confirms_recipient_pickup(event) or confirms_recipient_pickup(status):
+        return ParcelStatus.PICKED_UP
+    if upper_status in {"RETURN", "REJECT"} or _contains(text, _RETURN_TERMS):
+        return ParcelStatus.RETURNED
+    if upper_status in {"CANCEL", "CLOSED"} or _contains(text, _CANCEL_TERMS):
+        return ParcelStatus.CANCELLED
+    if upper_status in {"LOST", "EXCEPTION", "FAIL"} or _contains(text, _EXCEPTION_TERMS):
+        return ParcelStatus.EXCEPTION
+
+    if _contains(text, _PERSONAL_DELIVERY_TERMS):
+        return ParcelStatus.DELIVERED
+    if is_station_arrival(event) or is_station_arrival(status):
+        return ParcelStatus.READY_FOR_PICKUP
+    if _DELIVERY_CODE.search(text) or _contains(text, _GENERIC_DELIVERY_TERMS):
+        return ParcelStatus.DELIVERED
+
+    # These phrases describe the courier collecting a shipment from its sender,
+    # never the recipient collecting it from a station. They must also beat a
+    # stale pickup code left over from a previous provider snapshot.
+    if _contains(
+        text,
+        ("快递员已取件", "快递员完成取件", "商家已取件", "商家完成取件"),
+    ):
+        return ParcelStatus.IN_TRANSIT
+    if upper_status in {"DELIVERING", "DISPATCH", "派送中"} or _contains(text, _OUT_FOR_DELIVERY_TERMS):
+        return ParcelStatus.OUT_FOR_DELIVERY
+    if _contains(text, _PENDING_SHIPMENT_TERMS):
+        return ParcelStatus.PENDING_SHIPMENT
+
+    clean_code = pickup_code.strip()
+    if clean_code and clean_code.casefold() not in {"0", "-1", "null", "none", "needsms", "need_sms"}:
+        return ParcelStatus.READY_FOR_PICKUP
+    if pickup_station.strip() and _contains(text, ("已到达", "已入库", "待取", "已放入")):
+        return ParcelStatus.READY_FOR_PICKUP
+    if _contains(text, _TRANSIT_TERMS):
+        return ParcelStatus.IN_TRANSIT
+    return ParcelStatus.UNKNOWN
+
+
+# Compatibility name used by early GuoTrace fixtures and downstream tools.
+classify_status = normalize_status
+
+
+def _parse_event_time(value: str) -> datetime | None:
+    text = value.strip()
+    if not text:
+        return None
+    if text.isdigit():
+        number = int(text)
+        if number > 10_000_000_000:
+            number //= 1000
+        try:
+            return datetime.fromtimestamp(number, timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
+    normalized = text.replace("Z", "+00:00")
+    try:
+        value_dt = datetime.fromisoformat(normalized)
+        return value_dt if value_dt.tzinfo else value_dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%m-%d %H:%M"):
+        try:
+            value_dt = datetime.strptime(text, fmt)
+            if fmt == "%m-%d %H:%M":
+                value_dt = value_dt.replace(year=datetime.now().year)
+            return value_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+@dataclass(slots=True, frozen=True)
+class TrackingEvent:
+    """One provider tracking event."""
+
+    time: str = ""
+    text: str = ""
+    location: str = ""
+    status_code: str = ""
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "time": self.time,
+            "text": self.text,
+            "location": self.location,
+            "status_code": self.status_code,
+        }
+
+
+def newest_event(events: Iterable[TrackingEvent]) -> TrackingEvent | None:
+    """Pick the actual newest event even when the provider reverses arrays."""
+
+    rows = list(events)
+    if not rows:
+        return None
+    dated = [(parsed, item) for item in rows if (parsed := _parse_event_time(item.time))]
+    if dated:
+        return max(dated, key=lambda pair: pair[0])[1]
+    return rows[0]
+
+
+def mask_tracking_number(value: str) -> str:
+    """Mask a tracking number while retaining enough characters to identify it."""
+
+    text = value.strip()
+    if len(text) <= 6:
+        return "*" * len(text)
+    return f"{text[:3]}{'*' * min(8, len(text) - 6)}{text[-3:]}"
+
+
+@dataclass(slots=True)
+class Parcel:
+    """Normalized package record for one configured account."""
+
+    account_id: str
+    account_name: str
+    tracking_number: str
+    source: str = "cainiao"
+    carrier: str = ""
+    carrier_code: str = ""
+    title: str = ""
+    image_url: str = ""
+    raw_status: str = ""
+    canonical_status: ParcelStatus = ParcelStatus.UNKNOWN
+    latest_event: str = ""
+    latest_location: str = ""
+    latest_time: str = ""
+    estimated_delivery: str = ""
+    signed_time: str = ""
+    pickup_code: str = ""
+    pickup_station: str = ""
+    timeline: list[TrackingEvent] = field(default_factory=list)
+    first_seen_at: str = ""
+    last_seen_at: str = ""
+
+    @property
+    def parcel_id(self) -> str:
+        value = f"{self.account_id}:{self.tracking_number.upper()}".encode()
+        return hashlib.sha256(value).hexdigest()[:24]
+
+    def refresh_status(self) -> None:
+        latest = newest_event(self.timeline)
+        if latest is not None:
+            self.latest_event = latest.text or self.latest_event
+            self.latest_location = latest.location or self.latest_location
+            self.latest_time = latest.time or self.latest_time
+        self.canonical_status = normalize_status(
+            self.raw_status,
+            self.latest_event,
+            self.pickup_code,
+            self.pickup_station,
+        )
+
+    def as_dict(self, *, include_sensitive: bool = True) -> dict[str, Any]:
+        return {
+            "parcel_id": self.parcel_id,
+            "account_id": self.account_id,
+            "account_name": self.account_name,
+            "source": self.source,
+            "tracking_number": self.tracking_number if include_sensitive else mask_tracking_number(self.tracking_number),
+            "masked_tracking_number": mask_tracking_number(self.tracking_number),
+            "carrier": self.carrier,
+            "carrier_code": self.carrier_code,
+            "title": self.title or "快递包裹",
+            "image_url": self.image_url,
+            "canonical_status": self.canonical_status.value,
+            "raw_status": self.raw_status,
+            "latest_event": self.latest_event,
+            "latest_location": self.latest_location,
+            "latest_time": self.latest_time,
+            "estimated_delivery": self.estimated_delivery,
+            "signed_time": self.signed_time,
+            "pickup_code": self.pickup_code if include_sensitive else "",
+            "pickup_station": self.pickup_station,
+            "timeline": [item.as_dict() for item in self.timeline],
+            "first_seen_at": self.first_seen_at,
+            "last_seen_at": self.last_seen_at,
+        }
+
+
+def count_statuses(parcels: Iterable[Parcel | dict[str, Any]]) -> dict[str, int]:
+    """Compute all counts from the same normalized detail set."""
+
+    values: list[ParcelStatus] = []
+    for parcel in parcels:
+        raw = parcel.canonical_status if isinstance(parcel, Parcel) else parcel.get("canonical_status", "unknown")
+        try:
+            values.append(raw if isinstance(raw, ParcelStatus) else ParcelStatus(str(raw)))
+        except ValueError:
+            values.append(ParcelStatus.UNKNOWN)
+    return {
+        "total": len(values),
+        "active": sum(value in ACTIVE_STATUSES for value in values),
+        "pending_shipment": values.count(ParcelStatus.PENDING_SHIPMENT),
+        "in_transit": values.count(ParcelStatus.IN_TRANSIT),
+        "out_for_delivery": values.count(ParcelStatus.OUT_FOR_DELIVERY),
+        "ready_for_pickup": values.count(ParcelStatus.READY_FOR_PICKUP),
+        "completed": sum(value in COMPLETED_STATUSES for value in values),
+        "delivered": values.count(ParcelStatus.DELIVERED),
+        "picked_up": values.count(ParcelStatus.PICKED_UP),
+        "exception": sum(value in PROBLEM_STATUSES for value in values),
+        "returned": values.count(ParcelStatus.RETURNED),
+        "cancelled": values.count(ParcelStatus.CANCELLED),
+        "unknown": values.count(ParcelStatus.UNKNOWN),
+    }
+
+
+@dataclass(slots=True)
+class ParcelSnapshot:
+    """One account's fresh provider snapshot."""
+
+    account_id: str
+    account_name: str
+    parcels: list[Parcel]
+    updated_at: str
+    platform: str = "cainiao"
+    revision: int = 0
+    partial: bool = False
+    warning: str = ""
+    order_summary: dict[str, int] = field(default_factory=dict)
+    untracked_orders: list[dict[str, str]] = field(default_factory=list)
+
+    @property
+    def counts(self) -> dict[str, int]:
+        return count_statuses(self.parcels)

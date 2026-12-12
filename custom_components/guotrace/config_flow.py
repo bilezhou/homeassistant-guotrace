@@ -1,0 +1,663 @@
+"""Config and options flows for GuoTrace multi-platform accounts."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant import config_entries
+from homeassistant.core import callback
+from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    BooleanSelector,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    QrCodeSelector,
+    QrCodeSelectorConfig,
+    QrErrorCorrectionLevel,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+
+from .api import (
+    CainiaoAuthError,
+    CainiaoConnectionError,
+    CainiaoRateLimitError,
+    CainiaoResponseError,
+    CainiaoVerificationRequired,
+)
+from .const import (
+    CONF_ACCESS_TOKEN,
+    CONF_ACCOUNT_ID,
+    CONF_ACCOUNT_NAME,
+    CONF_COOKIE,
+    CONF_DETAIL_LIMIT,
+    CONF_LOGIN_METHOD,
+    CONF_PHONE,
+    CONF_PHONE_NUMBERS,
+    CONF_PLATFORM,
+    CONF_SMS_CODE,
+    DEFAULT_ACCOUNT_NAME,
+    DEFAULT_DETAIL_LIMIT,
+    DEFAULT_PLATFORM,
+    DOMAIN,
+    LOGIN_METHOD_COOKIE,
+    LOGIN_METHOD_QR,
+    LOGIN_METHOD_WEB,
+    MAX_DETAIL_LIMIT,
+    MIN_DETAIL_LIMIT,
+    PLATFORM_FENGCHAO,
+    PLATFORM_CAINIAO,
+    PLATFORM_PDD,
+    PLATFORM_TAOBAO,
+    PLATFORM_XIAOMI,
+    PROVIDERS,
+)
+from .providers import FengchaoChallenge, FengchaoClient, async_validate_provider, web_account_id
+from .qr_login import QrState, TaobaoQrLogin
+from .web_login import LOGIN_PAGES, import_session
+from .xiaomi_qr import XiaomiQrLogin
+
+_LOGGER = logging.getLogger(__name__)
+_QR_PLATFORMS = {PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI}
+_LOGIN_PLATFORMS = _QR_PLATFORMS | set(LOGIN_PAGES)
+
+
+def _platform_schema(
+    platform: str = DEFAULT_PLATFORM,
+    account_name: str = DEFAULT_ACCOUNT_NAME,
+) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(CONF_PLATFORM, default=platform): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        {"value": key, "label": value["name"]}
+                        for key, value in PROVIDERS.items()
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(CONF_ACCOUNT_NAME, default=account_name): TextSelector(
+                TextSelectorConfig()
+            ),
+        }
+    )
+
+
+def _cookie_schema(platform: str) -> vol.Schema:
+    fields: dict[Any, Any] = {
+        vol.Required(CONF_COOKIE): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=True)
+        )
+    }
+    if platform == PLATFORM_XIAOMI:
+        fields[vol.Optional(CONF_PHONE_NUMBERS, default="")] = TextSelector(
+            TextSelectorConfig()
+        )
+    return vol.Schema(fields)
+
+
+def _login_method_schema(platform: str) -> vol.Schema:
+    primary = LOGIN_METHOD_WEB if platform in LOGIN_PAGES else LOGIN_METHOD_QR
+    label = "官网登录并快捷导入" if platform in LOGIN_PAGES else (
+        "小米账号扫码（推荐）" if platform == PLATFORM_XIAOMI else "手机淘宝扫码（推荐）"
+    )
+    return vol.Schema(
+        {
+            vol.Required(CONF_LOGIN_METHOD, default=primary): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        {"value": primary, "label": label},
+                        {"value": LOGIN_METHOD_COOKIE, "label": "手动导入 Cookie"},
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            )
+        }
+    )
+
+
+def _flow_error(error: Exception) -> str:
+    if isinstance(error, AbortFlow):
+        raise error
+    if isinstance(error, ValueError) and str(error) == "wrong_account":
+        return "wrong_account"
+    if isinstance(error, CainiaoVerificationRequired):
+        return "verification_required"
+    if isinstance(error, CainiaoAuthError):
+        return "invalid_auth"
+    if isinstance(error, CainiaoRateLimitError):
+        return "rate_limited"
+    if isinstance(error, (CainiaoConnectionError, TimeoutError)):
+        return "cannot_connect"
+    if isinstance(error, CainiaoResponseError):
+        return "invalid_response"
+    return "unknown"
+
+
+def _credential_data(platform: str, user_input: dict[str, Any]) -> dict[str, Any]:
+    """Normalize form fields without persisting transient values."""
+
+    if platform == PLATFORM_PDD:
+        value = str(user_input.get(CONF_COOKIE, "")).strip()
+        if not value.startswith("PDDAccessToken=") and ";" not in value and "=" not in value.rstrip("="):
+            return {CONF_ACCESS_TOKEN: value}
+        return {CONF_COOKIE: value}
+    if platform == PLATFORM_XIAOMI:
+        return {
+            CONF_COOKIE: str(user_input.get(CONF_COOKIE, "")).strip(),
+            CONF_PHONE_NUMBERS: str(user_input.get(CONF_PHONE_NUMBERS, "")).strip(),
+        }
+    return {CONF_COOKIE: str(user_input.get(CONF_COOKIE, "")).strip()}
+
+
+class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    """Configure one provider account per Home Assistant config entry."""
+
+    VERSION = 2
+
+    def __init__(self) -> None:
+        self._platform = DEFAULT_PLATFORM
+        self._account_name = DEFAULT_ACCOUNT_NAME
+        self._fengchao_challenge: FengchaoChallenge | None = None
+        self._reauth_entry: config_entries.ConfigEntry | None = None
+        self._qr_login: TaobaoQrLogin | XiaomiQrLogin | None = None
+        self._qr_state: QrState | None = None
+        self._phones = ""
+
+    @callback
+    def async_remove(self) -> None:
+        if isinstance(self._qr_login, XiaomiQrLogin):
+            self._qr_login.close()
+        super().async_remove()
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        if user_input is not None:
+            self._platform = str(user_input[CONF_PLATFORM])
+            default_name = PROVIDERS[self._platform]["default_account"]
+            name = str(user_input[CONF_ACCOUNT_NAME]).strip()
+            self._account_name = default_name if not name or name == DEFAULT_ACCOUNT_NAME else name
+            if self._platform == PLATFORM_FENGCHAO:
+                return await self.async_step_fengchao()
+            if self._platform in _LOGIN_PLATFORMS:
+                return await self.async_step_login_method()
+            return await self.async_step_credentials()
+        return self.async_show_form(step_id="user", data_schema=_platform_schema())
+
+    async def async_step_login_method(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Offer only methods that are implemented for this account."""
+
+        if user_input is not None:
+            method = str(user_input.get(CONF_LOGIN_METHOD, LOGIN_METHOD_QR))
+            if method == LOGIN_METHOD_WEB and self._platform in LOGIN_PAGES:
+                return await self.async_step_web_login()
+            if method == LOGIN_METHOD_QR and self._platform in _QR_PLATFORMS:
+                self._qr_login = None
+                self._qr_state = None
+                if self._platform == PLATFORM_XIAOMI:
+                    return await self.async_step_xiaomi_qr()
+                return await self.async_step_taobao_qr()
+            if self._reauth_entry is not None:
+                return await self.async_step_reauth_confirm()
+            return await self.async_step_credentials()
+        return self.async_show_form(
+            step_id="login_method",
+            data_schema=_login_method_schema(self._platform),
+            description_placeholders={
+                "platform": PROVIDERS[self._platform]["name"],
+                "account_name": self._account_name,
+            },
+        )
+
+    async def async_step_web_login(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """User signs in on the official site and selects a request to import."""
+        errors = {}
+        if user_input is not None:
+            try:
+                credentials = import_session(self._platform, str(user_input[CONF_COOKIE]))
+            except CainiaoAuthError:
+                errors["base"] = "web_missing_session"
+            else:
+                try:
+                    if self._reauth_entry is not None:
+                        return await self._async_finish_reauth(credentials)
+                    return await self._async_create_provider_entry(
+                        self._platform, self._account_name, credentials
+                    )
+                except Exception as err:
+                    errors["base"] = _flow_error(err)
+        return self.async_show_form(
+            step_id="web_login",
+            data_schema=vol.Schema({
+                vol.Required(CONF_COOKIE): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=True)
+                )
+            }),
+            errors=errors,
+            description_placeholders={
+                "platform": PROVIDERS[self._platform]["name"],
+                "account_name": self._account_name,
+                "login_url": LOGIN_PAGES[self._platform],
+            },
+        )
+
+    def _qr_schema(self) -> vol.Schema:
+        if self._qr_state is None:
+            return vol.Schema({})
+        fields: dict[Any, Any] = {
+            vol.Optional("qr_code"): QrCodeSelector(
+                QrCodeSelectorConfig(
+                    data=self._qr_state.code_content,
+                    scale=5,
+                    error_correction_level=QrErrorCorrectionLevel.QUARTILE,
+                )
+            )
+        }
+        if self._platform == PLATFORM_XIAOMI:
+            fields[vol.Optional(CONF_PHONE_NUMBERS, default=self._phones)] = TextSelector(
+                TextSelectorConfig()
+            )
+            fields[vol.Optional("renew_qr", default=False)] = BooleanSelector()
+        return vol.Schema(fields)
+
+    async def async_step_taobao_qr(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        return await self._async_qr("taobao_qr", TaobaoQrLogin, user_input)
+
+    async def async_step_xiaomi_qr(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        return await self._async_qr("xiaomi_qr", XiaomiQrLogin, user_input)
+
+    async def _async_qr(
+        self, step: str, login_class: type[TaobaoQrLogin] | type[XiaomiQrLogin],
+        user_input: dict[str, Any] | None,
+    ) -> config_entries.ConfigFlowResult:
+        """Keep each challenge bound to one account, even during reauthentication."""
+
+        errors: dict[str, str] = {}
+        if self._qr_login is None:
+            self._qr_login = login_class(async_get_clientsession(self.hass))
+        if user_input is not None and self._platform == PLATFORM_XIAOMI:
+            self._phones = str(user_input.get(CONF_PHONE_NUMBERS, self._phones)).strip()
+            if user_input.get("renew_qr"):
+                self._qr_state = None
+            if self._phones and not re.fullmatch(r"1[0-9]{10}(?:[,，\s]+1[0-9]{10})*", self._phones):
+                errors[CONF_PHONE_NUMBERS] = "invalid_phones"
+        if self._qr_state is None:
+            try:
+                self._qr_state = await self._qr_login.async_start()
+            except Exception as err:
+                errors["base"] = _flow_error(err)
+                _LOGGER.warning(
+                    "GuoTrace QR generation failed (%s, %s)",
+                    type(err).__name__,
+                    errors["base"],
+                )
+        elif user_input is not None and not errors:
+            stage = "check"
+            try:
+                state = await self._qr_login.async_check()
+                self._qr_state = state
+                if state.status == "CONFIRMED":
+                    stage = "parcel validation"
+                    credentials = self._qr_login.credentials
+                    if self._platform == PLATFORM_XIAOMI:
+                        credentials[CONF_PHONE_NUMBERS] = self._phones
+                    if self._reauth_entry is not None:
+                        return await self._async_finish_reauth(credentials)
+                    return await self._async_create_provider_entry(
+                        self._platform, self._account_name, credentials
+                    )
+                if state.status in {"EXPIRED", "CANCELED", "ERROR"}:
+                    stage = "renew"
+                    if isinstance(self._qr_login, XiaomiQrLogin):
+                        self._qr_login.close()
+                    self._qr_login = login_class(async_get_clientsession(self.hass))
+                    self._qr_state = None
+                    self._qr_state = await self._qr_login.async_start()
+                    errors["base"] = "qr_expired"
+                else:
+                    errors["base"] = "qr_not_confirmed"
+            except ValueError as err:
+                errors["base"] = (
+                    "wrong_account" if str(err) == "wrong_account" else "unknown"
+                )
+            except Exception as err:
+                errors["base"] = _flow_error(err)
+                _LOGGER.warning(
+                    "GuoTrace QR %s failed (%s, %s)",
+                    stage,
+                    type(err).__name__,
+                    errors["base"],
+                )
+                if stage == "parcel validation" and errors["base"] in {
+                    "invalid_auth", "invalid_response"
+                }:
+                    errors["base"] = (
+                        "xiaomi_parcel_failed" if self._platform == PLATFORM_XIAOMI
+                        else "qr_parcel_validation_failed"
+                    )
+                elif stage == "check" and self._platform == PLATFORM_XIAOMI and errors["base"] == "invalid_auth":
+                    errors["base"] = "xiaomi_service_failed"
+                elif stage == "check" and errors["base"] == "invalid_response":
+                    errors["base"] = "qr_status_failed"
+        return self.async_show_form(
+            step_id=step,
+            data_schema=self._qr_schema(),
+            errors=errors,
+            description_placeholders={
+                "platform": PROVIDERS[self._platform]["name"],
+                "account_name": self._account_name,
+            },
+        )
+
+    async def _async_create_provider_entry(
+        self,
+        platform: str,
+        account_name: str,
+        credentials: dict[str, Any],
+    ) -> config_entries.ConfigFlowResult:
+        validation = await async_validate_provider(
+            async_get_clientsession(self.hass), platform, credentials
+        )
+        await self.async_set_unique_id(validation.account_id)
+        self._abort_if_unique_id_configured()
+        if platform in LOGIN_PAGES:
+            for existing in self._async_current_entries():
+                if existing.data.get(CONF_PLATFORM) == platform and (
+                    web_account_id(platform, existing.data) == validation.account_id
+                ):
+                    return self.async_abort(reason="already_configured")
+        title = (
+            account_name.strip()
+            or validation.account_hint
+            or PROVIDERS[platform]["default_account"]
+        )
+        return self.async_create_entry(
+            title=title,
+            data={
+                CONF_PLATFORM: platform,
+                CONF_ACCOUNT_NAME: title,
+                CONF_ACCOUNT_ID: validation.account_id,
+                **validation.credentials,
+            },
+        )
+
+    async def async_step_credentials(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                return await self._async_create_provider_entry(
+                    self._platform,
+                    self._account_name,
+                    _credential_data(self._platform, user_input),
+                )
+            except Exception as err:
+                errors["base"] = _flow_error(err)
+                if errors["base"] == "unknown":
+                    _LOGGER.warning("GuoTrace validation failed (%s)", type(err).__name__)
+        return self.async_show_form(
+            step_id="credentials",
+            data_schema=_cookie_schema(self._platform),
+            errors=errors,
+            description_placeholders={
+                "platform": PROVIDERS[self._platform]["name"],
+                "account_name": self._account_name,
+            },
+        )
+
+    async def async_step_fengchao(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                self._fengchao_challenge = await FengchaoClient.async_send_code(
+                    async_get_clientsession(self.hass),
+                    str(user_input[CONF_PHONE]).strip(),
+                )
+            except Exception as err:
+                errors["base"] = _flow_error(err)
+                if errors["base"] == "unknown":
+                    _LOGGER.exception("Unexpected Fengchao SMS error")
+            else:
+                return await self.async_step_fengchao_sms()
+        return self.async_show_form(
+            step_id="fengchao",
+            data_schema=vol.Schema(
+                {vol.Required(CONF_PHONE): TextSelector(TextSelectorConfig())}
+            ),
+            errors=errors,
+        )
+
+    async def async_step_fengchao_sms(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if self._fengchao_challenge is None:
+            return await self.async_step_fengchao()
+        if user_input is not None:
+            try:
+                credentials = await FengchaoClient.async_complete_login(
+                    async_get_clientsession(self.hass),
+                    self._fengchao_challenge,
+                    str(user_input[CONF_SMS_CODE]).strip(),
+                )
+                return await self._async_create_provider_entry(
+                    PLATFORM_FENGCHAO, self._account_name, credentials
+                )
+            except Exception as err:
+                errors["base"] = _flow_error(err)
+                if errors["base"] == "unknown":
+                    _LOGGER.exception("Unexpected Fengchao login error")
+        return self.async_show_form(
+            step_id="fengchao_sms",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SMS_CODE): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    )
+                }
+            ),
+            errors=errors,
+            description_placeholders={"phone": self._fengchao_challenge.phone},
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> config_entries.ConfigFlowResult:
+        """Let a user refresh a configured account without losing entities."""
+        return await self.async_step_reauth({})
+
+    async def async_step_reauth(
+        self, entry_data: dict[str, Any]
+    ) -> config_entries.ConfigFlowResult:
+        self._reauth_entry = self.hass.config_entries.async_get_entry(
+            self.context["entry_id"]
+        )
+        if self._reauth_entry is None:
+            return self.async_abort(reason="reauth_failed")
+        self._platform = str(
+            self._reauth_entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM)
+        )
+        self._account_name = self._reauth_entry.title
+        if self._platform == PLATFORM_FENGCHAO:
+            return await self.async_step_reauth_fengchao()
+        if self._platform == PLATFORM_XIAOMI:
+            values = self._reauth_entry.data.get(CONF_PHONE_NUMBERS, [])
+            self._phones = values if isinstance(values, str) else ", ".join(values)
+        if self._platform in _LOGIN_PLATFORMS:
+            return await self.async_step_login_method()
+        return await self.async_step_reauth_confirm()
+
+    async def _async_finish_reauth(
+        self, credentials: dict[str, Any]
+    ) -> config_entries.ConfigFlowResult:
+        entry = self._reauth_entry
+        if entry is None:
+            return self.async_abort(reason="reauth_failed")
+        validation = await async_validate_provider(
+            async_get_clientsession(self.hass), self._platform, credentials
+        )
+        original_id = entry.data.get(CONF_ACCOUNT_ID)
+        if self._platform in LOGIN_PAGES:
+            original_id = web_account_id(self._platform, entry.data) or original_id
+        if validation.account_id != original_id:
+            raise ValueError("wrong_account")
+        return self.async_update_reload_and_abort(
+            entry,
+            data_updates={
+                CONF_PLATFORM: self._platform,
+                **validation.credentials,
+            },
+            reason="reauth_successful",
+        )
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if self._reauth_entry is None:
+            return self.async_abort(reason="reauth_failed")
+        if user_input is not None:
+            try:
+                return await self._async_finish_reauth(
+                    _credential_data(self._platform, user_input)
+                )
+            except ValueError as err:
+                errors["base"] = (
+                    "wrong_account" if str(err) == "wrong_account" else "unknown"
+                )
+            except Exception as err:
+                errors["base"] = _flow_error(err)
+                if errors["base"] == "unknown":
+                    _LOGGER.warning("GuoTrace reauthentication failed (%s)", type(err).__name__)
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=_cookie_schema(self._platform),
+            errors=errors,
+            description_placeholders={
+                "account_name": self._reauth_entry.title,
+                "platform": PROVIDERS[self._platform]["name"],
+            },
+        )
+
+    async def async_step_reauth_fengchao(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                self._fengchao_challenge = await FengchaoClient.async_send_code(
+                    async_get_clientsession(self.hass),
+                    str(user_input[CONF_PHONE]).strip(),
+                )
+            except Exception as err:
+                errors["base"] = _flow_error(err)
+            else:
+                return await self.async_step_reauth_fengchao_sms()
+        return self.async_show_form(
+            step_id="reauth_fengchao",
+            data_schema=vol.Schema(
+                {vol.Required(CONF_PHONE): TextSelector(TextSelectorConfig())}
+            ),
+            errors=errors,
+        )
+
+    async def async_step_reauth_fengchao_sms(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if self._fengchao_challenge is None:
+            return await self.async_step_reauth_fengchao()
+        if user_input is not None:
+            try:
+                credentials = await FengchaoClient.async_complete_login(
+                    async_get_clientsession(self.hass),
+                    self._fengchao_challenge,
+                    str(user_input[CONF_SMS_CODE]).strip(),
+                )
+                return await self._async_finish_reauth(credentials)
+            except ValueError as err:
+                errors["base"] = (
+                    "wrong_account" if str(err) == "wrong_account" else "unknown"
+                )
+            except Exception as err:
+                errors["base"] = _flow_error(err)
+        return self.async_show_form(
+            step_id="reauth_fengchao_sms",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SMS_CODE): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    )
+                }
+            ),
+            errors=errors,
+            description_placeholders={"phone": self._fengchao_challenge.phone},
+        )
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> config_entries.OptionsFlow:
+        return GuoTraceOptionsFlow()
+
+
+class GuoTraceOptionsFlow(config_entries.OptionsFlow):
+    """Options shared by all configured provider accounts."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+        options = self.config_entry.options
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_ACCOUNT_NAME,
+                        default=options.get(
+                            CONF_ACCOUNT_NAME,
+                            self.config_entry.data.get(
+                                CONF_ACCOUNT_NAME, self.config_entry.title
+                            ),
+                        ),
+                    ): TextSelector(TextSelectorConfig()),
+                    vol.Required(
+                        CONF_DETAIL_LIMIT,
+                        default=options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=MIN_DETAIL_LIMIT,
+                            max=MAX_DETAIL_LIMIT,
+                            step=1,
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                }
+            ),
+        )

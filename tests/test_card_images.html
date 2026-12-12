@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="img-src 'self' data: file:">
+<title>GuoTrace thumbnail regression test</title>
+<style>
+  body { background:#151515; color:#eee; font:15px system-ui; --primary-text-color:#eee; --secondary-text-color:#bbb; --card-background-color:#222; --primary-color:#208bfa; }
+  guotrace-card { display:block; }
+</style>
+<body>
+<output id="result">PENDING</output>
+<guotrace-card></guotrace-card>
+<script src="../custom_components/guotrace/frontend/guotrace-card.js"></script>
+<script>
+  const host = document.querySelector("guotrace-card");
+  const output = document.querySelector("#result");
+  const successURL = "https://example.invalid/sample.png";
+  const failureURL = "https://example.invalid/broken.png";
+  // Use only local fixtures, without any network calls or Home Assistant credentials.
+  const renderParcel = host._renderParcel.bind(host);
+  host._renderParcel = parcel => renderParcel(parcel)
+    .replace(successURL, "../custom_components/guotrace/frontend/guotrace-logo.png")
+    .replace(failureURL, "data:image/png;base64,AA==");
+  host.setConfig({show_logo:false, show_images:true, image_size:140, completed_days:0});
+  host._loaded = true;
+  host._payload = {accounts:[], packages:[
+    {title:"运输中 · 图片正常", canonical_status:"in_transit", image_url:successURL},
+    {title:"已完成 · 图片正常", canonical_status:"delivered", image_url:successURL,
+      carrier:"中通快递", latest_event:"SIGN", signed_time:"2026-11-22T19:27:36+08:00",
+      latest_time:"2026-11-23T11:00:00+08:00", last_seen_at:new Date().toISOString()},
+    {title:"已完成 · 未提供图片", canonical_status:"delivered", image_url:""},
+    {title:"已完成 · 图片加载失败", canonical_status:"delivered", image_url:failureURL}
+  ]};
+  async function verify() {
+    host._render();
+    const root = host.shadowRoot;
+    const images = Array.from(root.querySelectorAll(".parcel-image img"));
+    images.forEach(image => { image.loading = "eager"; });
+    await Promise.allSettled(images.map(image => image.decode()));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const slots = Array.from(root.querySelectorAll(".parcel-image"));
+    const pictures = slots.filter(slot => slot.childNodes.length === 1 &&
+      slot.firstChild instanceof HTMLImageElement && slot.firstChild.naturalWidth > 0 &&
+      slot.firstChild.getBoundingClientRect().width > 0 && !slot.textContent.includes("📦"));
+    const boxes = slots.filter(slot => !slot.querySelector("img") && slot.textContent === "📦");
+    const time = root.querySelector(".latest-time");
+    if (!time || time.dateTime !== "2026-11-22T11:27:36.000Z" || !time.title.startsWith("签收时间") ||
+        root.querySelector(".carrier")?.textContent !== "中通快递" ||
+        root.textContent.includes("SIGN") || !root.textContent.includes("已签收")) {
+      throw Error("Carrier or signature did not match the list row");
+    }
+    if (slots.length !== 4 || pictures.length !== 2 || boxes.length !== 2 ||
+        !pictures.some(slot => slot.closest(".status-in_transit")) ||
+        !pictures.some(slot => slot.closest(".status-delivered"))) {
+      throw Error("slots=" + slots.length + ", photos=" + pictures.length + ", boxes=" + boxes.length);
+    }
+  }
+  (async () => {
+    try {
+      await verify();
+      await verify(); // Re-render with the successful image already cached.
+      output.textContent = "PASS · " + host.shadowRoot.querySelector(".brand").title;
+    } catch (err) {
+      output.textContent = "FAIL · " + err.message;
+    }
+  })();
+</script>
+</body>
+</html>

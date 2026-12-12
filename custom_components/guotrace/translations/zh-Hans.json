@@ -1,0 +1,166 @@
+{
+  "title": "裹迹 · GuoTrace",
+  "config": {
+    "step": {
+      "user": {
+        "title": "添加包裹平台账号",
+        "description": "先选择平台和账号昵称。每次添加会创建一个独立账号；同一平台可以重复添加多个账号。",
+        "data": {
+          "platform": "平台",
+          "account_name": "账号昵称"
+        },
+        "data_description": {
+          "platform": "支持菜鸟、淘宝订单、京东订单、拼多多、丰巢和小米快递",
+          "account_name": "例如：我的淘宝、家人京东、公司丰巢"
+        }
+      },
+      "credentials": {
+        "title": "登录 {platform} · {account_name}",
+        "description": "请使用本人有权访问的账号会话。淘宝／京东／菜鸟粘贴完整 Cookie；拼多多可粘贴 PDDAccessToken 或完整 Cookie；小米粘贴含 serviceToken 与 cUserId 的 Cookie。凭据只保存在 Home Assistant。",
+        "data": {
+          "cookie": "登录 Cookie 或访问令牌",
+          "phone_numbers": "小米已绑定手机号（可选）"
+        },
+        "data_description": {
+          "cookie": "粘贴值本身，不要包含 Cookie: 前缀",
+          "phone_numbers": "多个手机号用逗号分隔；仅填写本人账号已绑定号码"
+        }
+      },
+      "login_method": {
+        "title": "登录 {platform} · {account_name}",
+        "description": "请选择本人账号的登录方式。完成后将通过平台接口验证，会话保存在本机 Home Assistant。",
+        "data": {
+          "login_method": "登录方式"
+        }
+      },
+      "taobao_qr": {
+        "title": "扫码登录 {platform}",
+        "description": "请用手机淘宝扫描二维码，在手机上确认登录，然后点击“提交”。",
+        "data": {
+          "qr_code": "官方登录二维码"
+        }
+      },
+      "fengchao": {
+        "title": "丰巢短信登录",
+        "description": "输入本人丰巢账号手机号，下一步填写短信验证码。",
+        "data": {
+          "phone": "手机号"
+        }
+      },
+      "fengchao_sms": {
+        "title": "填写丰巢验证码",
+        "description": "验证码已发送到 {phone}，5 分钟内有效。",
+        "data": {
+          "sms_code": "短信验证码"
+        }
+      },
+      "reauth_confirm": {
+        "title": "重新登录 {account_name}",
+        "description": "{platform} 会话已失效，请导入同一账号的新凭据。",
+        "data": {
+          "cookie": "新的 Cookie 或访问令牌",
+          "phone_numbers": "小米已绑定手机号（可选）"
+        }
+      },
+      "reauth_fengchao": {
+        "title": "重新登录丰巢",
+        "data": {
+          "phone": "手机号"
+        }
+      },
+      "reauth_fengchao_sms": {
+        "title": "填写丰巢验证码",
+        "description": "验证码已发送到 {phone}。",
+        "data": {
+          "sms_code": "短信验证码"
+        }
+      },
+      "xiaomi_qr": {
+        "title": "小米快递 · {account_name}",
+        "description": "请用小米账号或米家 App 的扫一扫，确认手机上显示的小米助手授权后回到这里提交。建议填写已绑定的收件号码。若手机提示已过期，打开下方换码开关并提交，再扫新码。",
+        "data": {
+          "qr_code": "小米账号登录码",
+          "phone_numbers": "已绑定的收件手机号（可选）",
+          "renew_qr": "换一张二维码"
+        },
+        "data_description": {
+          "phone_numbers": "多个号码用逗号分隔。这里只查询，不会绑定新号码。"
+        }
+      },
+      "web_login": {
+        "title": "快捷登录 · {account_name}",
+        "description": "1. [打开{platform}订单页]({login_url})，在官网完成登录。京东可用 App 扫码，拼多多以官网提供的方式为准。\n2. 在订单页按 F12，选择「网络」，刷新后右键订单页的文档请求，选择「复制 → 复制为 cURL」。\n3. 回到这里粘贴并提交，也可只粘贴该请求的 Cookie。\n\n请使用可信连接。京东电脑版将保存该订单页的完整 Cookie。请勿将登录信息发送给他人或在终端执行。",
+        "data": {
+          "cookie": "订单请求或 Cookie（仅粘贴）"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "无法连接平台服务，请稍后重试",
+      "invalid_auth": "登录凭据无效、已过期或缺少必要字段",
+      "verification_required": "官方平台要求安全验证，请先在官方 App 或网页完成验证",
+      "rate_limited": "请求过于频繁，平台暂时限流",
+      "invalid_response": "平台返回结构发生变化，暂时无法识别",
+      "wrong_account": "新凭据不是原来的账号",
+      "qr_not_confirmed": "尚未在手机上确认登录，请确认后再次提交",
+      "qr_expired": "二维码已过期或取消，已自动生成新二维码",
+      "qr_status_failed": "暂时无法读取扫码结果，请重新打开扫码窗口再试",
+      "qr_parcel_validation_failed": "扫码已确认，但菜鸟包裹服务未接受会话或返回无法识别的数据",
+      "unknown": "出现未预期的错误，请查看 Home Assistant 日志",
+      "invalid_phones": "请填写已绑定的 11 位手机号，多个号码用逗号分隔",
+      "xiaomi_service_failed": "手机已确认，小米尚未签发快递服务会话。请完成小米账号安全验证后重新扫码。",
+      "xiaomi_parcel_failed": "扫码已确认，小米快递未接受会话或没有返回可识别的包裹列表。请检查已绑定的收件号码。",
+      "web_missing_session": "未识别到该平台的登录信息。请确认官网已登录，再复制订单页请求。拼多多也可在手动导入中填写访问令牌。"
+    },
+    "abort": {
+      "already_configured": "该平台账号已经添加",
+      "reauth_successful": "重新登录成功",
+      "reauth_failed": "找不到需要重新登录的配置"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "裹迹账号选项",
+        "data": {
+          "account_name": "账号昵称",
+          "detail_limit": "每次补充轨迹的包裹数"
+        },
+        "data_description": {
+          "detail_limit": "数值越大请求越多；不提供详情的平台会忽略此项"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "total": {
+        "name": "全部包裹"
+      },
+      "active": {
+        "name": "进行中"
+      },
+      "in_transit": {
+        "name": "运输中"
+      },
+      "out_for_delivery": {
+        "name": "派送中"
+      },
+      "ready_for_pickup": {
+        "name": "待取件"
+      },
+      "completed": {
+        "name": "已完成"
+      },
+      "exception": {
+        "name": "异常"
+      },
+      "unknown": {
+        "name": "未知状态"
+      },
+      "last_update": {
+        "name": "最近更新"
+      }
+    }
+  }
+}

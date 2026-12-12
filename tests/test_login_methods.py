@@ -1,0 +1,317 @@
+"""Isolated service, identity, and response-shape tests. No real accounts."""
+
+import asyncio
+from http.cookies import SimpleCookie
+from importlib import import_module
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from aiohttp import SocketTimeoutError
+import pytest
+
+
+@pytest.fixture
+def modules(qr_login):
+    return SimpleNamespace(**{
+        key: import_module(f"{qr_login.__package__}.{key}")
+        for key in ("xiaomi_qr", "web_login", "providers", "api")
+    })
+
+
+class MockResponse:
+    def __init__(self, payload, status=200, cookie=""):
+        self.status = status
+        self.cookies = SimpleCookie(cookie)
+        self.headers = {}
+        self.charset = "utf-8"
+        self.payload = payload
+        self.content = SimpleNamespace(iter_chunked=self.chunks)
+
+    async def read(self):
+        return self.payload if isinstance(self.payload, bytes) else json.dumps(self.payload).encode()
+
+    async def chunks(self, size):
+        yield b"&&&START&&&"
+        yield await self.read()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        pass
+
+
+class MockSession:
+    def __init__(self, *responses):
+        self.responses = iter(responses)
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((str(url), kwargs))
+        response = next(self.responses)
+        if isinstance(response, Exception):
+            raise response
+        response.url = url
+        return response
+
+
+def mi_responses():
+    return (
+        MockResponse(
+            {"code": 70016, "location": "https://account.xiaomi.com/fe/service/login?sid=assistant&callback=https%3A%2F%2Fapi.assistant.miui.com%2Fsts"},
+            cookie="deviceId=sample; Domain=account.xiaomi.com; Secure; Path=/",
+        ),
+        MockResponse({
+            "code": 0,
+            "loginUrl": "https://c3.account.xiaomi.com/longPolling/login?sid=assistant&ticket=sample",
+            "lp": "https://c3.lp.account.xiaomi.com/lp/s?k=example",
+            "timeout": 300,
+        }),
+    )
+
+
+def test_xiaomi_pending_confirm_and_only_persist_service_credentials(modules):
+    async def run():
+        session = MockSession(
+            *mi_responses(),
+            SocketTimeoutError(),
+            MockResponse({
+                "code": 0, "cUserId": "sample-id", "passToken": "never-store",
+                "location": "https://api.assistant.miui.com/sts?ticket=sample",
+                "nonce": 1, "ssecurity": "sample-secret",
+            }),
+            MockResponse({}, status=302, cookie="assistant_serviceToken=example; Secure"),
+        )
+        login = modules.xiaomi_qr.XiaomiQrLogin(session)
+        assert (await login.async_start()).status == "NEW"
+        assert len(session.calls) == 3  # Poll already open before Submit.
+        assert (await login.async_check()).status == "CONFIRMED"
+        assert (await login.async_check()).status == "CONFIRMED"
+        assert login.credentials == {"service_token":"example", "user_id":"sample-id"}
+        assert len(session.calls) == 5
+        assert "clientSign=" in session.calls[-1][0]
+        assert not session.calls[-1][1]["cookies"]
+        assert all(not call[1]["allow_redirects"] for call in session.calls)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("field, bad", [
+    ("loginUrl", "https://account.xiaomi.com.other.invalid/longPolling/login?sid=assistant"),
+    ("lp", "http://account.xiaomi.com/lp/s?k=x"),
+    ("lp", "https://account.xiaomi.com@elsewhere.invalid/lp/s?k=x"),
+    ("lp", "https://account.xiaomi.com:81/lp/s?k=x"),
+])
+def test_reject_untrusted_qr_or_poll(modules, field, bad):
+    async def run():
+        responses = mi_responses()
+        responses[1].payload[field] = bad
+        login = modules.xiaomi_qr.XiaomiQrLogin(MockSession(*responses))
+        with pytest.raises(modules.api.CainiaoResponseError):
+            await login.async_start()
+    asyncio.run(run())
+
+
+def test_xiaomi_expiry_and_untrusted_callback(modules):
+    async def run():
+        session = MockSession(*mi_responses(), MockResponse({"code": 0, "location": "https://other.invalid/"}))
+        login = modules.xiaomi_qr.XiaomiQrLogin(session)
+        await login.async_start()
+        with pytest.raises(modules.api.CainiaoResponseError):
+            await login.async_check()
+        login._expires = 0
+        assert (await login.async_check()).status == "EXPIRED"
+        assert len(session.calls) == 3
+    asyncio.run(run())
+
+
+def test_xiaomi_actual_numeric_zero_and_encrypted_listing(modules):
+    client = modules.providers.XiaomiClient(None, {"service_token":"example","user_id":"sample-id"})
+    row = {"name":"示例快递", "mailNo":"TEST1234567", "state":"运输中", "details":[{"desc":"已发往下一站"}]}
+    payload = {"code":0, "data":client._encrypt(json.dumps({"expressList":[row]}))}
+    client._request_json = AsyncMock(return_value=(payload, {}))
+    snapshot = asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))
+    assert snapshot.counts["in_transit"] == 1
+    assert snapshot.parcels[0].carrier == "示例快递"
+    assert snapshot.parcels[0].latest_event == "已发往下一站"
+    client._request_json = AsyncMock(return_value=({"status":{"code":0}, "data":{"info":{"list":[]}}}, {}))
+    assert asyncio.run(client._list()) == []
+    client._request_json = AsyncMock(return_value=({"code":4001,"status":{"code":0}}, {}))
+    with pytest.raises(modules.api.CainiaoAuthError):
+        asyncio.run(client._list())
+    client._request_json = AsyncMock(return_value=({"code":"0","data":{}}, {}))
+    with pytest.raises(modules.api.CainiaoResponseError):
+        asyncio.run(client._list())
+
+
+@pytest.mark.parametrize("source", [
+    "Cookie: pin=abc; thor=abc==; ignore=no",
+    "pin=abc; thor=abc==; ignore=no",
+    "curl 'https://order.jd.com/center/list.action' -b 'ignore=no; thor=abc==; pin=abc'",
+    'curl ^"https://order.jd.com/center/list.action^" ^\r\n  -H ^"cookie: thor=abc==; pin=abc^"',
+])
+def test_jd_desktop_quick_import(modules, source):
+    parsed = modules.web_login.import_session("jd", source)
+    assert set(parsed) == {"cookie"}
+    assert "curl" not in parsed["cookie"]
+    assert modules.api.parse_cookie_header(parsed["cookie"])["thor"] == "abc=="
+    assert ("ignore=no" in parsed["cookie"]) == ("ignore=no" in source)
+
+
+def test_session_identity_and_scope(modules):
+    parse = modules.web_login.import_session
+    identity = modules.providers.web_account_id
+    desktop = parse("jd", "pin=abc; thor=token1")
+    mobile = parse("jd", "pt_pin=abc; pt_key=token2")
+    assert identity("jd", desktop) == identity("jd", mobile)
+    assert identity("jd", desktop) != identity("jd", parse("jd", "pin=xyz; thor=token1"))
+    pdd = parse("pdd", "AccessToken: example==\nCookie: pdd_user_id=12345; ignore=no")
+    assert pdd == {"cookie":"PDDAccessToken=example==; pdd_user_id=12345","access_token":"example=="}
+    assert identity("pdd", pdd) == identity("pdd", parse("pdd","PDDAccessToken=new; pdduid=12345"))
+    for text in ["curl 'https://jd.com.bad.invalid/' -b 'pin=abc; thor=xyz'",
+                 "curl 'http://jd.com/' -b 'pin=abc; thor=xyz'",
+                 "Cookie: PDDAccessToken=test", "Cookie: pt_key=partial"]:
+        with pytest.raises(modules.api.CainiaoAuthError):
+            parse("jd", text)
+
+
+def test_pdd_rejects_shell_and_accepts_real_empty_result(modules):
+    client = modules.providers.PinduoduoClient(None, {"access_token":"sample"})
+    client._call = AsyncMock(return_value={"result":{}})
+    with pytest.raises(modules.api.CainiaoResponseError):
+        asyncio.run(client.async_validate())
+    client._call = AsyncMock(return_value={"result":{"combine_list":[{"list":[{"unrecognized":1}]}]}})
+    with pytest.raises(modules.api.CainiaoResponseError):
+        asyncio.run(client.async_validate())
+    client._call = AsyncMock(return_value={"result":{"combine_list":[]}})
+    assert asyncio.run(client.async_validate()).account_id
+
+
+def test_jd_separates_sign_in_from_readable_orders(modules):
+    session = MockSession(MockResponse(b"<html>generic</html>"), MockResponse(b"<script src='orderList.js'></script>"))
+    client = modules.providers.WebOrderClient(session, "jd", {"cookie":"pin=test; thor=sample"})
+    with pytest.raises(modules.api.CainiaoResponseError):
+        asyncio.run(client.async_validate())
+    snapshot = asyncio.run(client.async_fetch_snapshot("me",detail_limit=0))
+    assert snapshot.partial and not snapshot.parcels and "未知" in snapshot.warning
+    assert not session.calls[0][1]["allow_redirects"]
+
+
+def test_mobile_jd_needs_login_not_just_http_200(modules):
+    session = MockSession(MockResponse(b"<html>no login required</html>"))
+    client = modules.providers.WebOrderClient(session, "jd", {"cookie":"pt_pin=test; pt_key=sample"})
+    client._request_json = AsyncMock(return_value=({"islogin":"0"}, {}))
+    with pytest.raises(modules.api.CainiaoAuthError):
+        asyncio.run(client.async_validate())
+    assert session.calls == []
+
+
+def test_windows_curl_escaping(modules):
+    copied = 'curl ^"https://order.jd.com/center/list.action^" ^\r\n -b ^"pin=^%E4; thor=sample==^"'
+    assert modules.web_login.import_session("jd", copied) == {"cookie":"pin=%E4; thor=sample=="}
+
+
+def test_translations_for_all_login_flows():
+    from pathlib import Path
+    base = Path(__file__).resolve().parents[1] / "custom_components" / "guotrace"
+    for path in [base / "strings.json", *(base / "translations").glob("*.json")]:
+        config = json.loads(path.read_text(encoding="utf-8"))["config"]
+        assert {"taobao_qr", "xiaomi_qr", "web_login", "login_method"} <= config["step"].keys()
+        assert {"invalid_phones", "web_missing_session", "xiaomi_service_failed", "xiaomi_parcel_failed"} <= config["error"].keys()
+
+
+def test_xiaomi_early_listener_lives_until_flow_removed(modules):
+    async def run():
+        boot = mi_responses()
+        boot[1].payload["qr"] = "https://account.xiaomi.com/pass/qr/login?ticket=sample"
+        image = MockResponse(b"\x89PNG\r\n\x1a\n")
+        async def chunks(_):
+            yield image.payload
+        image.content = SimpleNamespace(iter_chunked=chunks)
+        wait = asyncio.Event()
+        started = asyncio.Event()
+        poll = MockResponse({})
+        async def delayed(_):
+            started.set()
+            await wait.wait()
+            yield b'{"code":12345,"description":"verify"}'
+        poll.content = SimpleNamespace(iter_chunked=delayed)
+        session = MockSession(*boot, image, poll)
+        login = modules.xiaomi_qr.XiaomiQrLogin(session)
+        await login.async_start()
+        assert started.is_set()
+        task = login._waiter
+        login.close()
+        await asyncio.sleep(0)
+        assert task.cancelled()
+        assert len(session.calls) == 4
+    asyncio.run(run())
+
+
+def test_xiaomi_unknown_result_is_not_expiry(modules):
+    async def run():
+        login = modules.xiaomi_qr.XiaomiQrLogin(MockSession(*mi_responses(), MockResponse({"code":4321})))
+        await login.async_start()
+        with pytest.raises(modules.api.CainiaoResponseError):
+            await login.async_check()
+        login.close()
+    asyncio.run(run())
+
+
+def test_xiaomi_retry_generation_once(modules):
+    async def run():
+        session = MockSession(SocketTimeoutError(), *mi_responses(), MockResponse({"code":1,"desc":"expired"}))
+        login = modules.xiaomi_qr.XiaomiQrLogin(session)
+        assert (await login.async_start()).status == "NEW"
+        assert (await login.async_check()).status == "EXPIRED"
+        assert len(session.calls) == 4
+        login.close()
+    asyncio.run(run())
+
+
+def test_pdd_zero_without_list_gets_orders_and_deduplicates(modules):
+    client = modules.providers.PinduoduoClient(None, {"cookie":"PDDAccessToken=example; pdd_user_id=123"})
+    client._call = AsyncMock(return_value={"success":True, "result":{"count":0}})
+    order = {"trackingNumber":"TEST0000034", "orderStatusPrompt":"交易成功",
+             "receiveTime":1783333333, "orderGoods":[{"goodsName":"商品","thumbUrl":"//images.example/item.jpg"}]}
+    html = "<script>window.rawData = " + json.dumps(
+        {"ordersStore":{"currentType":0,"uid":123,"orders":[order]}}
+    ) + ";</script>"
+    rows = client._order_rows(html, "123", 0)
+    client._orders = AsyncMock(side_effect=[rows,rows])
+    snap = asyncio.run(client.async_fetch_snapshot("test",detail_limit=0))
+    assert snap.counts["completed"] == snap.counts["total"] == 1
+    assert snap.parcels[0].title == "商品"
+    assert snap.parcels[0].image_url == "https://images.example/item.jpg"
+    assert not snap.partial
+    with pytest.raises(modules.api.CainiaoAuthError):
+        client._order_rows(html, "456", 0)
+    with pytest.raises(modules.api.CainiaoResponseError):
+        client._order_rows(html, "123", 3)
+    client._call = AsyncMock(return_value={"success":True,"result":{"count":1}})
+    with pytest.raises(modules.api.CainiaoResponseError):
+        asyncio.run(client.async_validate())
+
+
+def test_pdd_station_pickup_beats_completed_order(modules):
+    client = modules.providers.PinduoduoClient(None, {"cookie":"PDDAccessToken=example; pdd_user_id=123"})
+    station = {"combine_track_list":[{"tracking_number":"TEST123456789","pick_code":"1-2-3"}]}
+    client._call = AsyncMock(return_value={"success":True, "result":{"combine_list":[station]}})
+    client._orders = AsyncMock(return_value=[{"trackingNumber":"TEST123456789","receiveTime":1799999999,"orderStatusPrompt":"交易成功"}])
+    snap = asyncio.run(client.async_fetch_snapshot("test",detail_limit=0))
+    assert snap.counts["ready_for_pickup"] == 1
+    assert snap.counts["completed"] == 0
+
+
+def test_jd_order_is_not_a_waybill(modules):
+    client = modules.providers.WebOrderClient(None, "jd", {"cookie":"pin=test; thor=sample"})
+    rows = [{"title":"no waybill","status":"已完成","codes":[]},
+            {"title":"parcel","status":"待收货","codes":["TEST1234567","TEST1234567"]}]
+    result = client._rendered_snapshot({"state":"orders","rows":rows}, "jd")
+    assert result.order_summary == {"visible":2,"completed":1,"without_tracking":1,"unresolved":0}
+    assert result.counts["total"] == result.counts["in_transit"] == 1
+    assert len(result.untracked_orders) == 1
+    assert client._rendered_snapshot({"state":"loading"}, "jd") is None
+    assert client._rendered_snapshot({"state":"empty"}, "jd").counts["total"] == 0
+    rows[1]["codes"] = []
+    assert client._rendered_snapshot({"state":"orders","rows":rows}, "jd").partial

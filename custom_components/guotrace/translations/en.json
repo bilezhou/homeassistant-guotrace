@@ -1,0 +1,154 @@
+{
+  "title": "GuoTrace",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a parcel platform account",
+        "description": "Choose a platform and label. Add the integration again for every additional account, including multiple accounts on the same platform.",
+        "data": {
+          "platform": "Platform",
+          "account_name": "Account label"
+        }
+      },
+      "credentials": {
+        "title": "Sign in to {platform} · {account_name}",
+        "description": "Use a session for an account you are authorized to access. Credentials remain in Home Assistant.",
+        "data": {
+          "cookie": "Login Cookie or access token",
+          "phone_numbers": "Xiaomi bound phone numbers (optional)"
+        }
+      },
+      "login_method": {
+        "title": "Sign in to {platform} · {account_name}",
+        "description": "Choose how to sign in. Home Assistant checks the session with the provider and stores it locally.",
+        "data": {
+          "login_method": "Sign-in method"
+        }
+      },
+      "taobao_qr": {
+        "title": "Scan to sign in to {platform}",
+        "description": "Scan with Mobile Taobao, confirm on the phone, then submit.",
+        "data": {
+          "qr_code": "Official sign-in QR code"
+        }
+      },
+      "fengchao": {
+        "title": "Fengchao SMS sign-in",
+        "data": {
+          "phone": "Phone number"
+        }
+      },
+      "fengchao_sms": {
+        "title": "Enter Fengchao code",
+        "description": "The code was sent to {phone}.",
+        "data": {
+          "sms_code": "SMS code"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to {account_name} again",
+        "description": "The {platform} session expired.",
+        "data": {
+          "cookie": "New Cookie or token",
+          "phone_numbers": "Xiaomi bound phone numbers (optional)"
+        }
+      },
+      "reauth_fengchao": {
+        "title": "Sign in to Fengchao again",
+        "data": {
+          "phone": "Phone number"
+        }
+      },
+      "reauth_fengchao_sms": {
+        "title": "Enter Fengchao code",
+        "description": "The code was sent to {phone}.",
+        "data": {
+          "sms_code": "SMS code"
+        }
+      },
+      "xiaomi_qr": {
+        "title": "Xiaomi parcels · {account_name}",
+        "description": "Scan with Xiaomi Account or Xiaomi Home, confirm the assistant sign-in on your phone, then submit. Include linked phone numbers. If the phone reports expiry, enable the refresh switch and submit for a new code.",
+        "data": {
+          "qr_code": "Xiaomi sign-in code",
+          "phone_numbers": "Linked phone numbers (optional)",
+          "renew_qr": "Generate a new QR code"
+        },
+        "data_description": {
+          "phone_numbers": "Separate with commas. This does not link new numbers."
+        }
+      },
+      "web_login": {
+        "title": "Quick sign-in · {account_name}",
+        "description": "1. [Open {platform} orders]({login_url}) and sign in on the official site.\n2. Open F12 → Network and reload. Right-click the orders document and choose Copy as cURL.\n3. Paste it here, or paste only its Cookie header.\n\nUse a trusted connection. Never share or run this text. Only session fields are saved.",
+        "data": {
+          "cookie": "Orders request or Cookie (paste only)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the platform",
+      "invalid_auth": "The credentials are invalid, expired, or incomplete",
+      "verification_required": "Complete the security check in the official app or site",
+      "rate_limited": "The platform temporarily rate-limited requests",
+      "invalid_response": "The provider response format is not recognized",
+      "wrong_account": "The new credentials belong to a different account",
+      "qr_not_confirmed": "The sign-in has not been confirmed on the phone yet",
+      "qr_expired": "The QR code expired or was cancelled; a new one was generated",
+      "qr_status_failed": "Could not read the scan result. Reopen the QR sign-in dialog and try again.",
+      "qr_parcel_validation_failed": "The scan was confirmed, but the parcel service rejected the session or returned an unrecognized response",
+      "unknown": "Unexpected error; check the Home Assistant log",
+      "invalid_phones": "Enter linked 11-digit numbers separated by commas",
+      "xiaomi_service_failed": "Xiaomi did not issue an assistant session. Verify your account and scan again.",
+      "xiaomi_parcel_failed": "The scan succeeded, but Xiaomi Express rejected the session or returned an unrecognized list. Check the linked numbers.",
+      "web_missing_session": "No matching session was found. Sign in and copy the orders request again. Pinduoduo also supports manual token entry."
+    },
+    "abort": {
+      "already_configured": "This platform account is already configured",
+      "reauth_successful": "Sign-in refreshed",
+      "reauth_failed": "The entry was not found"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "GuoTrace account options",
+        "data": {
+          "account_name": "Account label",
+          "detail_limit": "Tracking details per update"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "total": {
+        "name": "All parcels"
+      },
+      "active": {
+        "name": "Active"
+      },
+      "in_transit": {
+        "name": "In transit"
+      },
+      "out_for_delivery": {
+        "name": "Out for delivery"
+      },
+      "ready_for_pickup": {
+        "name": "Ready for pickup"
+      },
+      "completed": {
+        "name": "Completed"
+      },
+      "exception": {
+        "name": "Exceptions"
+      },
+      "unknown": {
+        "name": "Unknown status"
+      },
+      "last_update": {
+        "name": "Last update"
+      }
+    }
+  }
+}

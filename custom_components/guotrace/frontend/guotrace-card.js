@@ -1,0 +1,1256 @@
+/*
+ * GuoTrace dashboard card
+ *
+ * Copyright (C) 2026 GuoTrace contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * This project is a derivative work inspired by O96u/ParcelHelper.
+ * It is not affiliated with Cainiao, Taobao, or Home Assistant.
+ */
+
+const CARD_TAG = "guotrace-card";
+const CARD_VERSION = "0.6.0";
+const WS_TYPE = "guotrace/packages";
+const PARCEL_PLACEHOLDER = "📦";
+const DEFAULT_ACCENT = "#1689f5";
+
+const PLATFORM_NAMES = Object.freeze({
+  cainiao: "菜鸟",
+  taobao: "淘宝",
+  jd: "京东",
+  pdd: "拼多多",
+  fengchao: "丰巢",
+  xiaomi: "小米",
+});
+
+const STATUS_META = Object.freeze({
+  all: { label: "全部", icon: "◎", order: 0 },
+  ready_for_pickup: { label: "待取", icon: "▣", order: 1 },
+  out_for_delivery: { label: "派送中", icon: "➜", order: 2 },
+  in_transit: { label: "运输中", icon: "↝", order: 3 },
+  delivered: { label: "已完成", icon: "✓", order: 4 },
+  exception: { label: "异常", icon: "!", order: 5 },
+  unknown: { label: "其他", icon: "?", order: 6 },
+});
+
+const DEFAULT_CONFIG = Object.freeze({
+  title: "裹迹",
+  entry_ids: [],
+  statuses: [],
+  group_by: "status",
+  sort_by: "updated",
+  max_items: 0,
+  completed_days: 0,
+  density: "comfortable",
+  layout: "auto",
+  columns: 0,
+  min_item_width: 320,
+  max_item_width: 680,
+  content_max_width: 1600,
+  image_position: "auto",
+  image_fit: "cover",
+  title_lines: 2,
+  event_lines: 3,
+  status_filter_style: "scroll",
+  initial_status: "all",
+  show_header: true,
+  show_logo: true,
+  show_status_filter: true,
+  show_refresh: true,
+  show_images: true,
+  show_timeline: true,
+  show_account: true,
+  show_platform: true,
+  show_carrier: true,
+  show_tracking: true,
+  show_tracking_number: false,
+  show_latest_time: true,
+  show_eta: true,
+  show_event: true,
+  show_location: true,
+  show_pickup: true,
+  show_group_heading: true,
+  show_completed: true,
+  show_untracked_orders: true,
+  accent_color: DEFAULT_ACCENT,
+  card_background: "",
+  item_background: "",
+  image_size: 76,
+  font_scale: 1,
+  border_radius: 16,
+  card_padding: 14,
+  item_gap: 10,
+  card_height: 0,
+  empty_text: "暂时没有符合条件的包裹",
+});
+
+function asArray(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    return value.split(",").map((item) => item.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function boolValue(value, fallback) {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function clampNumber(value, fallback, min, max) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function cssColor(value, fallback = "") {
+  let color = value;
+  if (Array.isArray(value)) {
+    const rgb = value.map((item) => clampNumber(item, 0, 0, 255));
+    color = `rgb(${rgb.slice(0, 3).join(",")})`;
+  }
+  color = normalizedText(color);
+  if (!color) return fallback;
+  try {
+    return window.CSS?.supports?.("color", color) ? color : fallback;
+  } catch (_error) {
+    return fallback;
+  }
+}
+
+function escapeHTML(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function safeImageURL(value) {
+  if (!value || typeof value !== "string") return "";
+  try {
+    const parsed = new URL(value, window.location.origin);
+    return parsed.protocol === "https:" ? parsed.href : "";
+  } catch (_error) {
+    return "";
+  }
+}
+
+function normalizedText(value) {
+  return String(value ?? "").trim();
+}
+
+function timestamp(value) {
+  if (value === null || value === undefined || value === "") return 0;
+  const parsedNumber = Number(value);
+  if (typeof value === "number" || /^\d+(?:\.\d+)?$/.test(String(value))) {
+    const ms = parsedNumber < 100000000000 ? parsedNumber * 1000 : parsedNumber;
+    return ms > 0 && ms <= 8640000000000000 ? ms : 0;
+  }
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function formatDateTime(value, includeDate = true) {
+  const time = timestamp(value);
+  if (!time) return normalizedText(value);
+  try {
+    const options = includeDate
+      ? { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }
+      : { hour: "2-digit", minute: "2-digit" };
+    return new Intl.DateTimeFormat(navigator.language || "zh-CN", options).format(new Date(time));
+  } catch (_error) {
+    return new Date(time).toLocaleString();
+  }
+}
+
+function relativeTime(value) {
+  const time = timestamp(value);
+  if (!time) return normalizedText(value);
+  const delta = time - Date.now();
+  const abs = Math.abs(delta);
+  let unit = "minute";
+  let divisor = 60 * 1000;
+  if (abs >= 48 * 60 * 60 * 1000) {
+    unit = "day";
+    divisor = 24 * 60 * 60 * 1000;
+  } else if (abs >= 90 * 60 * 1000) {
+    unit = "hour";
+    divisor = 60 * 60 * 1000;
+  }
+  try {
+    return new Intl.RelativeTimeFormat(navigator.language || "zh-CN", { numeric: "auto" })
+      .format(Math.round(delta / divisor), unit);
+  } catch (_error) {
+    return formatDateTime(time);
+  }
+}
+
+function maskTracking(value) {
+  const text = normalizedText(value);
+  if (text.length <= 7) return text ? `${text.slice(0, 2)}•••` : "";
+  return `${text.slice(0, 3)}••••${text.slice(-4)}`;
+}
+
+function canonicalStatus(parcel) {
+  const raw = normalizedText(parcel?.canonical_status || parcel?.status || parcel?.state)
+    .toLowerCase()
+    .replaceAll("-", "_")
+    .replaceAll(" ", "_");
+  if (["ready_for_pickup", "pending_pickup", "pickup", "pending"].includes(raw)) {
+    return "ready_for_pickup";
+  }
+  if (["out_for_delivery", "delivering", "courier_delivery", "dispatching"].includes(raw)) {
+    return "out_for_delivery";
+  }
+  if (["in_transit", "transit", "shipping", "transport", "pending_shipment", "accepted"].includes(raw)) {
+    return "in_transit";
+  }
+  if (["delivered", "picked_up", "picked", "completed", "complete", "sign", "signed"].includes(raw)) {
+    return "delivered";
+  }
+  if (["exception", "returned", "returning", "cancelled", "canceled", "closed", "lost", "rejected"].includes(raw)) {
+    return "exception";
+  }
+  return "unknown";
+}
+
+function parcelTime(parcel) {
+  if (canonicalStatus(parcel) === "delivered") {
+    const completed = timestamp(parcel.signed_time) || timestamp(parcel.completed_at);
+    if (completed) return completed;
+  }
+  const latest = timestamp(parcel?.latest_time);
+  if (latest) return latest;
+  const timeline = Array.isArray(parcel?.timeline) ? parcel.timeline : [];
+  return timeline.reduce((max, event) => Math.max(max, timestamp(event.time)), 0);
+}
+
+function eventText(value) {
+  const text = normalizedText(value);
+  if (/^(SIGN|SIGNED|TMS_SIGN|DELIVERED)$/i.test(text)) return "已签收";
+  if (/^CONSIGN$/i.test(text)) return "已发货";
+  return text;
+}
+
+function accountId(account) {
+  return normalizedText(account?.entry_id || account?.id || account?.account_id);
+}
+
+function accountName(account) {
+  const name = normalizedText(account?.name || account?.account_name || account?.title || account?.alias) || "未命名账号";
+  const platform = normalizedText(account?.platform_name || PLATFORM_NAMES[account?.platform]);
+  return platform && !name.includes(platform) ? `${platform} · ${name}` : name;
+}
+
+class GuoTraceCard extends HTMLElement {
+  static getStubConfig() {
+    return { type: `custom:${CARD_TAG}`, title: "裹迹", group_by: "status", completed_days: 0, max_items: 0 };
+  }
+
+  static getGridOptions() {
+    return { columns: 12, min_columns: 4, rows: "auto" };
+  }
+
+  static getConfigForm() {
+    return {
+      schema: [
+        { name: "title", selector: { text: {} } },
+        { name: "entry_ids", selector: { config_entry: { integration: "guotrace", multiple: true } } },
+        {
+          name: "statuses",
+          selector: {
+            select: {
+              multiple: true,
+              mode: "dropdown",
+              options: [
+                { value: "ready_for_pickup", label: "待取" },
+                { value: "out_for_delivery", label: "派送中" },
+                { value: "in_transit", label: "运输中" },
+                { value: "delivered", label: "已完成" },
+                { value: "exception", label: "异常" },
+                { value: "unknown", label: "其他" },
+              ],
+            },
+          },
+        },
+        {
+          name: "group_by",
+          selector: {
+            select: {
+              mode: "dropdown",
+              options: [
+                { value: "status", label: "按状态" },
+                { value: "account", label: "按账号" },
+                { value: "none", label: "不分组" },
+              ],
+            },
+          },
+        },
+        {
+          name: "sort_by",
+          selector: {
+            select: {
+              mode: "dropdown",
+              options: [
+                { value: "updated", label: "最近更新" },
+                { value: "status", label: "状态" },
+                { value: "eta", label: "预计送达" },
+                { value: "account", label: "账号" },
+                { value: "carrier", label: "快递公司" },
+              ],
+            },
+          },
+        },
+        { name: "completed_days", selector: { number: { min: 0, max: 3650, step: 1, mode: "box", unit_of_measurement: "天" } } },
+        { name: "max_items", selector: { number: { min: 0, max: 5000, step: 1, mode: "box", unit_of_measurement: "件" } } },
+        {
+          name: "density",
+          selector: {
+            select: {
+              options: [
+                { value: "comfortable", label: "舒适" },
+                { value: "compact", label: "紧凑" },
+              ],
+            },
+          },
+        },
+        {
+          name: "layout",
+          selector: {
+            select: {
+              options: [
+                { value: "auto", label: "自动响应" },
+                { value: "list", label: "始终单列" },
+                { value: "grid", label: "网格" },
+              ],
+            },
+          },
+        },
+        { name: "columns", selector: { number: { min: 0, max: 4, mode: "box" } } },
+        { name: "min_item_width", selector: { number: { min: 220, max: 600, step: 10, mode: "slider", unit_of_measurement: "px" } } },
+        { name: "max_item_width", selector: { number: { min: 280, max: 1200, step: 20, mode: "box", unit_of_measurement: "px" } } },
+        { name: "content_max_width", selector: { number: { min: 480, max: 2400, step: 40, mode: "box", unit_of_measurement: "px" } } },
+        {
+          name: "image_position",
+          selector: {
+            select: {
+              options: [
+                { value: "auto", label: "自动" },
+                { value: "left", label: "左侧" },
+                { value: "top", label: "顶部" },
+              ],
+            },
+          },
+        },
+        {
+          name: "image_fit",
+          selector: {
+            select: {
+              options: [
+                { value: "cover", label: "裁切填满" },
+                { value: "contain", label: "完整显示" },
+              ],
+            },
+          },
+        },
+        { name: "title_lines", selector: { number: { min: 1, max: 4, mode: "slider", unit_of_measurement: "行" } } },
+        { name: "event_lines", selector: { number: { min: 0, max: 8, mode: "slider", unit_of_measurement: "行" } } },
+        {
+          name: "status_filter_style",
+          selector: {
+            select: {
+              options: [
+                { value: "scroll", label: "横向滚动" },
+                { value: "wrap", label: "自动换行" },
+              ],
+            },
+          },
+        },
+        {
+          name: "initial_status",
+          selector: {
+            select: {
+              options: [
+                { value: "all", label: "全部" },
+                { value: "ready_for_pickup", label: "待取" },
+                { value: "out_for_delivery", label: "派送中" },
+                { value: "in_transit", label: "运输中" },
+                { value: "delivered", label: "已完成" },
+                { value: "exception", label: "异常" },
+              ],
+            },
+          },
+        },
+        { name: "show_header", selector: { boolean: {} } },
+        { name: "show_logo", selector: { boolean: {} } },
+        { name: "show_status_filter", selector: { boolean: {} } },
+        { name: "show_refresh", selector: { boolean: {} } },
+        { name: "show_images", selector: { boolean: {} } },
+        { name: "show_timeline", selector: { boolean: {} } },
+        { name: "show_account", selector: { boolean: {} } },
+        { name: "show_platform", selector: { boolean: {} } },
+        { name: "show_carrier", selector: { boolean: {} } },
+        { name: "show_tracking", selector: { boolean: {} } },
+        { name: "show_tracking_number", selector: { boolean: {} } },
+        { name: "show_latest_time", selector: { boolean: {} } },
+        { name: "show_eta", selector: { boolean: {} } },
+        { name: "show_event", selector: { boolean: {} } },
+        { name: "show_location", selector: { boolean: {} } },
+        { name: "show_pickup", selector: { boolean: {} } },
+        { name: "show_group_heading", selector: { boolean: {} } },
+        { name: "show_completed", selector: { boolean: {} } },
+        { name: "show_untracked_orders", selector: { boolean: {} } },
+        { name: "accent_color", selector: { color_rgb: {} } },
+        { name: "card_background", selector: { color_rgb: {} } },
+        { name: "item_background", selector: { color_rgb: {} } },
+        { name: "image_size", selector: { number: { min: 40, max: 140, mode: "slider", unit_of_measurement: "px" } } },
+        { name: "font_scale", selector: { number: { min: 0.8, max: 1.4, step: 0.05, mode: "slider" } } },
+        { name: "border_radius", selector: { number: { min: 0, max: 32, mode: "slider", unit_of_measurement: "px" } } },
+        { name: "card_padding", selector: { number: { min: 0, max: 32, mode: "slider", unit_of_measurement: "px" } } },
+        { name: "item_gap", selector: { number: { min: 0, max: 32, mode: "slider", unit_of_measurement: "px" } } },
+        { name: "card_height", selector: { number: { min: 0, max: 1600, mode: "box", unit_of_measurement: "px" } } },
+        { name: "empty_text", selector: { text: {} } },
+      ],
+      computeLabel: (schema) => ({
+        title: "标题",
+        entry_ids: "账号",
+        statuses: "显示状态",
+        group_by: "分组方式",
+        sort_by: "排序方式",
+        max_items: "最多显示件数（0 为不限）",
+        completed_days: "已完成包裹保留天数（0 为不限）",
+        density: "信息密度",
+        layout: "布局模式",
+        columns: "网格列数（0 为自动）",
+        min_item_width: "包裹卡片最小宽度",
+        max_item_width: "包裹卡片最大宽度",
+        content_max_width: "内容区最大宽度",
+        image_position: "图片位置",
+        image_fit: "图片适配",
+        title_lines: "标题最多行数",
+        event_lines: "物流摘要最多行数（0 不限）",
+        status_filter_style: "状态筛选排列",
+        initial_status: "默认状态页",
+        show_header: "显示顶部标题栏",
+        show_logo: "显示 Logo",
+        show_status_filter: "显示状态筛选",
+        show_refresh: "显示刷新按钮",
+        show_images: "显示商品图片",
+        show_timeline: "允许展开物流轨迹",
+        show_account: "显示所属账号",
+        show_platform: "显示平台",
+        show_carrier: "显示快递公司",
+        show_tracking: "显示运单号标签",
+        show_tracking_number: "显示完整运单号",
+        show_latest_time: "显示物流或签收时间",
+        show_eta: "显示预计送达",
+        show_event: "显示物流摘要",
+        show_location: "显示最新位置",
+        show_pickup: "显示驿站与取件码",
+        show_group_heading: "显示分组标题与时间线",
+        show_completed: "显示已完成包裹",
+        show_untracked_orders: "单独显示未提供运单号的京东订单",
+        accent_color: "强调色",
+        card_background: "卡片背景色",
+        item_background: "包裹项背景色",
+        image_size: "图片尺寸",
+        font_scale: "字体缩放",
+        border_radius: "圆角大小",
+        card_padding: "内容边距",
+        item_gap: "包裹间距",
+        card_height: "卡片最大高度（0 为自动）",
+        empty_text: "空状态提示",
+      })[schema.name] || schema.name,
+    };
+  }
+
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = { ...DEFAULT_CONFIG };
+    this._hass = null;
+    this._payload = { revision: 0, accounts: [], counts: {}, packages: [] };
+    this._loading = false;
+    this._loaded = false;
+    this._error = "";
+    this._activeStatus = "all";
+    this._activeAccount = "all";
+    this._stateSignature = "";
+    this._requestSerial = 0;
+    this._loadTimer = null;
+    this._resizeObserver = null;
+  }
+
+  setConfig(config) {
+    if (!config || typeof config !== "object") throw new Error("GuoTrace 卡片配置无效");
+    const density = ["comfortable", "compact"].includes(config.density)
+      ? config.density
+      : DEFAULT_CONFIG.density;
+    const groupBy = ["status", "account", "none"].includes(config.group_by)
+      ? config.group_by
+      : DEFAULT_CONFIG.group_by;
+    const sortBy = ["updated", "status", "eta", "account", "carrier"].includes(config.sort_by)
+      ? config.sort_by
+      : DEFAULT_CONFIG.sort_by;
+    const layout = ["auto", "list", "grid"].includes(config.layout)
+      ? config.layout
+      : DEFAULT_CONFIG.layout;
+    const imagePosition = ["auto", "left", "top"].includes(config.image_position)
+      ? config.image_position
+      : DEFAULT_CONFIG.image_position;
+    const imageFit = ["cover", "contain"].includes(config.image_fit)
+      ? config.image_fit
+      : DEFAULT_CONFIG.image_fit;
+    const filterStyle = ["scroll", "wrap"].includes(config.status_filter_style)
+      ? config.status_filter_style
+      : DEFAULT_CONFIG.status_filter_style;
+    const initialStatus = Object.hasOwn(STATUS_META, config.initial_status)
+      ? config.initial_status
+      : DEFAULT_CONFIG.initial_status;
+    const minItemWidth = clampNumber(config.min_item_width, DEFAULT_CONFIG.min_item_width, 220, 600);
+    const maxItemWidth = Math.max(
+      minItemWidth,
+      clampNumber(config.max_item_width, DEFAULT_CONFIG.max_item_width, 280, 1200),
+    );
+    this._config = {
+      ...DEFAULT_CONFIG,
+      ...config,
+      title: normalizedText(config.title ?? DEFAULT_CONFIG.title),
+      entry_ids: asArray(config.entry_ids),
+      statuses: asArray(config.statuses).map((item) => normalizedText(item).toLowerCase()),
+      group_by: groupBy,
+      sort_by: sortBy,
+      max_items: Math.floor(clampNumber(config.max_items, DEFAULT_CONFIG.max_items, 0, 5000)),
+      completed_days: Math.floor(clampNumber(config.completed_days, DEFAULT_CONFIG.completed_days, 0, 3650)),
+      density,
+      layout,
+      columns: clampNumber(config.columns, DEFAULT_CONFIG.columns, 0, 4),
+      min_item_width: minItemWidth,
+      max_item_width: maxItemWidth,
+      content_max_width: clampNumber(config.content_max_width, DEFAULT_CONFIG.content_max_width, 480, 2400),
+      image_position: imagePosition,
+      image_fit: imageFit,
+      title_lines: clampNumber(config.title_lines, DEFAULT_CONFIG.title_lines, 1, 4),
+      event_lines: clampNumber(config.event_lines, DEFAULT_CONFIG.event_lines, 0, 8),
+      status_filter_style: filterStyle,
+      initial_status: initialStatus,
+      show_header: boolValue(config.show_header, DEFAULT_CONFIG.show_header),
+      show_logo: boolValue(config.show_logo, DEFAULT_CONFIG.show_logo),
+      show_status_filter: boolValue(config.show_status_filter, DEFAULT_CONFIG.show_status_filter),
+      show_refresh: boolValue(config.show_refresh, DEFAULT_CONFIG.show_refresh),
+      show_images: boolValue(config.show_images, DEFAULT_CONFIG.show_images),
+      show_timeline: boolValue(config.show_timeline, DEFAULT_CONFIG.show_timeline),
+      show_account: boolValue(config.show_account, DEFAULT_CONFIG.show_account),
+      show_platform: boolValue(config.show_platform, DEFAULT_CONFIG.show_platform),
+      show_carrier: boolValue(config.show_carrier, DEFAULT_CONFIG.show_carrier),
+      show_tracking: boolValue(config.show_tracking, DEFAULT_CONFIG.show_tracking),
+      show_tracking_number: boolValue(config.show_tracking_number, DEFAULT_CONFIG.show_tracking_number),
+      show_latest_time: boolValue(config.show_latest_time, DEFAULT_CONFIG.show_latest_time),
+      show_eta: boolValue(config.show_eta, DEFAULT_CONFIG.show_eta),
+      show_event: boolValue(config.show_event, DEFAULT_CONFIG.show_event),
+      show_location: boolValue(config.show_location, DEFAULT_CONFIG.show_location),
+      show_pickup: boolValue(config.show_pickup, DEFAULT_CONFIG.show_pickup),
+      show_group_heading: boolValue(config.show_group_heading, DEFAULT_CONFIG.show_group_heading),
+      show_completed: boolValue(config.show_completed, DEFAULT_CONFIG.show_completed),
+      show_untracked_orders: boolValue(config.show_untracked_orders, DEFAULT_CONFIG.show_untracked_orders),
+      card_background: config.card_background ?? DEFAULT_CONFIG.card_background,
+      item_background: config.item_background ?? DEFAULT_CONFIG.item_background,
+      image_size: clampNumber(config.image_size, DEFAULT_CONFIG.image_size, 40, 140),
+      font_scale: clampNumber(config.font_scale, DEFAULT_CONFIG.font_scale, 0.8, 1.4),
+      border_radius: clampNumber(config.border_radius, DEFAULT_CONFIG.border_radius, 0, 32),
+      card_padding: clampNumber(config.card_padding, DEFAULT_CONFIG.card_padding, 0, 32),
+      item_gap: clampNumber(config.item_gap, DEFAULT_CONFIG.item_gap, 0, 32),
+      card_height: clampNumber(config.card_height, DEFAULT_CONFIG.card_height, 0, 1600),
+      empty_text: normalizedText(config.empty_text ?? DEFAULT_CONFIG.empty_text),
+    };
+    this._activeStatus = initialStatus;
+    this._activeAccount = "all";
+    this._applyVisualConfig();
+    this._render();
+    this._scheduleLoad(true);
+  }
+
+  set hass(value) {
+    const first = !this._hass;
+    this._hass = value;
+    const signature = this._revisionSignature(value);
+    if (first || signature !== this._stateSignature) {
+      this._stateSignature = signature;
+      this._scheduleLoad(first);
+    } else if (!this._loaded && !this._loading) {
+      this._scheduleLoad(false);
+    }
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  connectedCallback() {
+    if (!this._resizeObserver && "ResizeObserver" in window) {
+      this._resizeObserver = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect?.width || this.getBoundingClientRect().width;
+        this._applyResponsiveSize(width);
+      });
+      this._resizeObserver.observe(this);
+    }
+    this._applyVisualConfig();
+    this._render();
+    this._scheduleLoad(false);
+  }
+
+  disconnectedCallback() {
+    if (this._loadTimer) window.clearTimeout(this._loadTimer);
+    this._loadTimer = null;
+    this._requestSerial += 1;
+    this._resizeObserver?.disconnect();
+    this._resizeObserver = null;
+  }
+
+  _applyResponsiveSize(width) {
+    const card = this.shadowRoot?.querySelector("ha-card.guotrace");
+    if (!card) return;
+    const size = width <= 300 ? "tiny" : width <= 420 ? "narrow" : width < 700 ? "compact" : width < 1000 ? "medium" : "wide";
+    card.classList.remove("size-tiny", "size-narrow", "size-compact", "size-medium", "size-wide");
+    card.classList.add(`size-${size}`);
+  }
+
+  getCardSize() {
+    const count = Math.min(this._visiblePackages().length || 3, 12);
+    return Math.max(3, Math.ceil(count * (this._config.density === "compact" ? 0.8 : 1.05)) + 2);
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6, rows: "auto", min_rows: 3 };
+  }
+
+  _revisionSignature(hass) {
+    if (!hass?.states) return "";
+    const values = [];
+    for (const [entityId, state] of Object.entries(hass.states)) {
+      const attributes = state?.attributes || {};
+      if (!attributes.guotrace_entry_id && !attributes.entry_id && attributes.integration !== "guotrace") continue;
+      if (attributes.integration && attributes.integration !== "guotrace") continue;
+      const id = attributes.guotrace_entry_id || attributes.entry_id || entityId;
+      values.push(`${id}:${attributes.revision ?? state.last_updated ?? state.state}`);
+    }
+    values.sort();
+    return values.join("|");
+  }
+
+  _scheduleLoad(immediate) {
+    if (!this.isConnected || !this._hass?.callWS) return;
+    if (this._loadTimer) window.clearTimeout(this._loadTimer);
+    this._loadTimer = window.setTimeout(() => {
+      this._loadTimer = null;
+      this._load();
+    }, immediate ? 0 : 250);
+  }
+
+  async _load(force = false) {
+    if (!this._hass?.callWS || (this._loading && !force)) return;
+    const request = ++this._requestSerial;
+    this._loading = true;
+    this._error = "";
+    this._render();
+    const message = { type: WS_TYPE };
+    if (this._config.entry_ids.length) message.entry_ids = [...this._config.entry_ids];
+    // The card groups multiple provider states together, e.g. picked_up and delivered.
+    // Apply status and age filters locally after normalizing the full response.
+    try {
+      const response = await this._hass.callWS(message);
+      if (request !== this._requestSerial) return;
+      this._payload = {
+        revision: response?.revision ?? Date.now(),
+        accounts: Array.isArray(response?.accounts) ? response.accounts : [],
+        counts: response?.counts && typeof response.counts === "object" ? response.counts : {},
+        packages: Array.isArray(response?.packages) ? response.packages : [],
+        updated_at: response?.updated_at || response?.last_update || "",
+      };
+      this._loaded = true;
+      this._error = "";
+      if (this._activeAccount !== "all" && !this._payload.accounts.some((item) => accountId(item) === this._activeAccount)) {
+        this._activeAccount = "all";
+      }
+    } catch (error) {
+      if (request !== this._requestSerial) return;
+      this._error = normalizedText(error?.message || error) || "无法读取包裹数据";
+    } finally {
+      if (request === this._requestSerial) {
+        this._loading = false;
+        this._render();
+      }
+    }
+  }
+
+  _applyVisualConfig() {
+    if (!this.style) return;
+    const accent = cssColor(this._config?.accent_color, DEFAULT_ACCENT);
+    const cardBackground = cssColor(this._config?.card_background);
+    const itemBackground = cssColor(this._config?.item_background);
+    this.style.setProperty("--gt-accent", accent);
+    this.style.setProperty("--gt-image-size", `${this._config?.image_size || DEFAULT_CONFIG.image_size}px`);
+    this.style.setProperty("--gt-card-height", this._config?.card_height ? `${this._config.card_height}px` : "none");
+    this.style.setProperty("--gt-min-item-width", `${this._config?.min_item_width || DEFAULT_CONFIG.min_item_width}px`);
+    this.style.setProperty("--gt-max-item-width", `${this._config?.max_item_width || DEFAULT_CONFIG.max_item_width}px`);
+    this.style.setProperty("--gt-content-max-width", `${this._config?.content_max_width || DEFAULT_CONFIG.content_max_width}px`);
+    this.style.setProperty("--gt-title-lines", String(this._config?.title_lines || DEFAULT_CONFIG.title_lines));
+    this.style.setProperty("--gt-event-lines", String(this._config?.event_lines || DEFAULT_CONFIG.event_lines));
+    this.style.setProperty("--gt-font-scale", String(this._config?.font_scale || DEFAULT_CONFIG.font_scale));
+    this.style.setProperty("--gt-border-radius", `${this._config?.border_radius ?? DEFAULT_CONFIG.border_radius}px`);
+    this.style.setProperty("--gt-card-padding", `${this._config?.card_padding ?? DEFAULT_CONFIG.card_padding}px`);
+    this.style.setProperty("--gt-item-gap", `${this._config?.item_gap ?? DEFAULT_CONFIG.item_gap}px`);
+    if (cardBackground) this.style.setProperty("--gt-custom-card-background", cardBackground);
+    else this.style.removeProperty("--gt-custom-card-background");
+    if (itemBackground) this.style.setProperty("--gt-custom-item-background", itemBackground);
+    else this.style.removeProperty("--gt-custom-item-background");
+  }
+
+  _accounts() {
+    const response = Array.isArray(this._payload?.accounts) ? this._payload.accounts : [];
+    const derived = new Map();
+    for (const parcel of this._payload?.packages || []) {
+      const id = normalizedText(parcel.entry_id || parcel.account_id);
+      if (!id) continue;
+      derived.set(id, {
+        entry_id: id,
+        name: normalizedText(parcel.account_name || parcel.account || parcel.account_alias) || id,
+        platform: normalizedText(parcel.source),
+        platform_name: PLATFORM_NAMES[normalizedText(parcel.source)] || normalizedText(parcel.source),
+        last_update: parcel.updated_at || parcel.latest_time,
+      });
+    }
+    for (const item of response) {
+      const id = accountId(item);
+      if (id) derived.set(id, item);
+    }
+    return [...derived.values()];
+  }
+
+  _basePackages() {
+    const configuredStatuses = new Set(this._config.statuses);
+    const selectedEntryIds = new Set(this._config.entry_ids);
+    const cutoff = this._config.completed_days > 0
+      ? Date.now() - this._config.completed_days * 24 * 60 * 60 * 1000
+      : 0;
+    return (this._payload?.packages || []).filter((parcel) => {
+      const entryId = normalizedText(parcel.entry_id || parcel.account_id);
+      if (selectedEntryIds.size && !selectedEntryIds.has(entryId) &&
+          !parcel.linked_accounts?.some(link => selectedEntryIds.has(link.entry_id))) return false;
+      const status = canonicalStatus(parcel);
+      const rawStatus = normalizedText(parcel.canonical_status || parcel.status).toLowerCase();
+      if (configuredStatuses.size && !configuredStatuses.has(status) && !configuredStatuses.has(rawStatus)) return false;
+      if (!this._config.show_completed && status === "delivered") return false;
+      if (status === "delivered" && cutoff) {
+        const completedAt = parcelTime(parcel);
+        if (completedAt && completedAt < cutoff) return false;
+      }
+      return true;
+    });
+  }
+
+  _accountFilteredPackages() {
+    const parcels = this._basePackages();
+    if (this._activeAccount === "all") return parcels;
+    return parcels.filter((parcel) => normalizedText(parcel.entry_id || parcel.account_id) === this._activeAccount ||
+      parcel.linked_accounts?.some(link => link.entry_id === this._activeAccount));
+  }
+
+  _visiblePackages() {
+    let parcels = this._accountFilteredPackages();
+    if (this._activeStatus !== "all") {
+      parcels = parcels.filter((parcel) => canonicalStatus(parcel) === this._activeStatus);
+    }
+    const sorted = [...parcels].sort((left, right) => this._compareParcels(left, right));
+    return this._config.max_items ? sorted.slice(0, this._config.max_items) : sorted;
+  }
+
+  _compareParcels(left, right) {
+    const sortBy = this._config.sort_by;
+    if (sortBy === "status") {
+      const leftOrder = STATUS_META[canonicalStatus(left)]?.order ?? 99;
+      const rightOrder = STATUS_META[canonicalStatus(right)]?.order ?? 99;
+      if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+    } else if (sortBy === "eta") {
+      const leftEta = timestamp(left.estimated_delivery || left.eta) || Number.MAX_SAFE_INTEGER;
+      const rightEta = timestamp(right.estimated_delivery || right.eta) || Number.MAX_SAFE_INTEGER;
+      if (leftEta !== rightEta) return leftEta - rightEta;
+    } else if (sortBy === "account") {
+      const comparison = normalizedText(left.account_name || left.account).localeCompare(
+        normalizedText(right.account_name || right.account),
+        navigator.language || "zh-CN",
+      );
+      if (comparison) return comparison;
+    } else if (sortBy === "carrier") {
+      const comparison = normalizedText(left.carrier || left.company).localeCompare(
+        normalizedText(right.carrier || right.company),
+        navigator.language || "zh-CN",
+      );
+      if (comparison) return comparison;
+    }
+    return parcelTime(right) - parcelTime(left);
+  }
+
+  _statusCounts() {
+    const counts = { all: 0, ready_for_pickup: 0, out_for_delivery: 0, in_transit: 0, delivered: 0, exception: 0, unknown: 0 };
+    for (const parcel of this._accountFilteredPackages()) {
+      const status = canonicalStatus(parcel);
+      counts.all += 1;
+      counts[status] = (counts[status] || 0) + 1;
+    }
+    return counts;
+  }
+
+  _groups(parcels) {
+    if (this._config.group_by === "none") return [{ key: "all", label: "全部包裹", parcels }];
+    const groups = new Map();
+    for (const parcel of parcels) {
+      let key;
+      let label;
+      if (this._config.group_by === "account") {
+        key = normalizedText(parcel.entry_id || parcel.account_id) || "unknown-account";
+        label = normalizedText(parcel.account_name || parcel.account || parcel.account_alias) || "未命名账号";
+      } else {
+        key = canonicalStatus(parcel);
+        label = STATUS_META[key]?.label || "其他";
+      }
+      if (!groups.has(key)) groups.set(key, { key, label, parcels: [] });
+      groups.get(key).parcels.push(parcel);
+    }
+    return [...groups.values()].sort((left, right) => {
+      if (this._config.group_by === "status") {
+        return (STATUS_META[left.key]?.order ?? 99) - (STATUS_META[right.key]?.order ?? 99);
+      }
+      return left.label.localeCompare(right.label, navigator.language || "zh-CN");
+    });
+  }
+
+  _latestUpdate() {
+    const explicit = this._payload?.updated_at;
+    if (explicit) return explicit;
+    let latest = 0;
+    for (const account of this._accounts()) latest = Math.max(latest, timestamp(account.last_update || account.updated_at));
+    for (const parcel of this._payload?.packages || []) latest = Math.max(latest, parcelTime(parcel));
+    return latest || "";
+  }
+
+  _render() {
+    if (!this.shadowRoot) return;
+    this._applyVisualConfig();
+    const accounts = this._accounts();
+    const notices = accounts.filter(account =>
+      account.warning && (this._activeAccount === "all" || this._activeAccount === accountId(account))
+    );
+    const unreadable = notices.some(account =>
+      account.platform === "jd" && account.partial && !account.counts?.total
+    ) && (this._activeAccount !== "all" || accounts.length === 1);
+    const counts = this._statusCounts();
+    const parcels = this._visiblePackages();
+    const limited = this._config.max_items > 0 && counts[this._activeStatus] > parcels.length;
+    const groups = this._groups(parcels);
+    const title = escapeHTML(this._config.title || "裹迹");
+    const latestUpdate = this._latestUpdate();
+    const statusChips = Object.keys(STATUS_META)
+      .filter((key) => key !== "unknown" || counts.unknown > 0)
+      .map((key) => {
+        const meta = STATUS_META[key];
+        const selected = this._activeStatus === key;
+        return `<button class="status-chip ${selected ? "selected" : ""}" data-status="${key}" aria-pressed="${selected}" type="button"><span class="chip-icon" aria-hidden="true">${meta.icon}</span><span>${meta.label}</span><b>${unreadable ? "—" : counts[key] || 0}</b></button>`;
+      }).join("");
+    const accountSelector = accounts.length > 1
+      ? `<label class="account-select"><span class="sr-only">筛选账号</span><select aria-label="筛选账号"><option value="all" ${this._activeAccount === "all" ? "selected" : ""}>全部账号</option>${accounts.map((item) => {
+          const id = accountId(item);
+          return `<option value="${escapeHTML(id)}" ${this._activeAccount === id ? "selected" : ""}>${escapeHTML(accountName(item))}</option>`;
+        }).join("")}</select></label>`
+      : accounts.length === 1 && this._config.show_account
+        ? `<span class="single-account">${escapeHTML(accountName(accounts[0]))}</span>`
+        : "";
+    const orders = this._renderUntrackedOrders(accounts);
+    const body = this._error && !this._loaded
+      ? this._renderError()
+      : parcels.length
+        ? groups.map((group) => this._renderGroup(group)).join("")
+        : unreadable || orders ? "" : this._renderEmpty();
+    const updatedLabel = latestUpdate ? `更新于 ${escapeHTML(relativeTime(latestUpdate))}` : "等待首次同步";
+    const cardClasses = [
+      "guotrace",
+      this._config.density,
+      `layout-${this._config.layout}`,
+      `columns-${this._config.columns}`,
+      `image-${this._config.image_position}`,
+      `fit-${this._config.image_fit}`,
+      `filter-${this._config.status_filter_style}`,
+      this._config.event_lines === 0 ? "events-unlimited" : "",
+      this._config.show_group_heading ? "with-group-heading" : "without-group-heading",
+    ].filter(Boolean).join(" ");
+    const header = this._config.show_header
+      ? `<header class="card-header">
+          <div class="brand" title="裹迹 · GuoTrace v${CARD_VERSION}">
+            ${this._config.show_logo ? `<span class="brand-logo-wrap"><img class="brand-logo" src="/guotrace/guotrace-logo.png" alt="" aria-hidden="true"><span class="brand-fallback" aria-hidden="true">📦</span></span>` : ""}
+            <span class="brand-copy"><strong>${title}</strong><small>${updatedLabel}</small></span>
+          </div>
+          <div class="header-actions">${accountSelector}${this._config.show_refresh ? `<button class="refresh ${this._loading ? "loading" : ""}" type="button" aria-label="刷新包裹数据" title="刷新" ${this._loading ? "disabled" : ""}>↻</button>` : ""}</div>
+        </header>`
+      : "";
+    const statusNavigation = this._config.show_status_filter
+      ? `<nav class="status-strip" aria-label="包裹状态筛选">${statusChips}</nav>`
+      : "";
+    this.shadowRoot.innerHTML = `
+      <style>${this._styles()}</style>
+      <ha-card class="${escapeHTML(cardClasses)}" aria-label="${title}包裹卡片">
+        <div class="card-shell">
+          ${header}
+          ${statusNavigation}
+          ${notices.map(account => `<div class="inline-warning" role="status">${escapeHTML(accountName(account))} · ${escapeHTML(account.warning)}</div>`).join("")}
+          ${orders}
+          ${this._error && this._loaded ? `<div class="inline-warning" role="status">同步暂时失败：${escapeHTML(this._error)}，以下为上次数据。</div>` : ""}
+          <main class="parcel-scroll" aria-busy="${this._loading}">
+            ${this._loading && !this._loaded ? this._renderSkeletons() : body}
+          </main>
+          ${this._loaded && limited ? `<footer class="limit-note">已显示前 ${this._config.max_items} 件，可在卡片设置中调整</footer>` : ""}
+        </div>
+      </ha-card>`;
+    this._applyResponsiveSize(this.getBoundingClientRect().width);
+    this._bindEvents();
+  }
+
+  _renderUntrackedOrders(accounts) {
+    if (!this._config.show_untracked_orders || this._activeStatus !== "all") return "";
+    return accounts.map(account => {
+      const id = accountId(account);
+      if (this._activeAccount !== "all" && this._activeAccount !== id) return "";
+      if (this._config.entry_ids.length && !this._config.entry_ids.includes(id)) return "";
+      const list = Array.isArray(account.untracked_orders) ? account.untracked_orders : [];
+      const rows = list.filter(row => {
+        const complete = ["已完成", "已签收", "已收货", "交易成功", "已评价", "待评价"].includes(row.status);
+        if (complete && !this._config.show_completed) return false;
+        if (!this._config.statuses.length) return true;
+        return this._config.statuses.includes(complete ? "delivered" : "unknown");
+      });
+      if (!rows.length) return "";
+      return `<details class="order-note" ${this._activeAccount === id || accounts.length === 1 ? "open" : ""}>
+        <summary>${escapeHTML(this._config.show_account ? accountName(account) : "京东")} · ${rows.length} 笔订单未提供运单号</summary>
+        <div class="order-items">${rows.map(row => {
+          const image = this._config.show_images && safeImageURL(row.image_url);
+          return `<div class="order-item">
+            ${image ? `<img loading="lazy" referrerpolicy="no-referrer" src="${escapeHTML(image)}" alt="">` : ""}
+            <div><strong>${escapeHTML(row.title || "京东订单")}</strong>
+            <small>${escapeHTML(row.status)} · ${escapeHTML(row.date || "下单时间未提供")}</small></div>
+          </div>`;
+        }).join("")}</div><small>这些订单未计入包裹数量。</small>
+      </details>`;
+    }).join("");
+  }
+
+  _renderGroup(group) {
+    const status = this._config.group_by === "status" ? group.key : "all";
+    const meta = STATUS_META[status] || STATUS_META.all;
+    const heading = this._config.show_group_heading
+      ? `<div class="group-heading" id="group-${escapeHTML(group.key)}"><span class="group-dot" aria-hidden="true">${meta.icon}</span><h3>${escapeHTML(group.label)}</h3><b>${group.parcels.length}</b></div>`
+      : "";
+    return `<section class="parcel-group status-${escapeHTML(status)}" ${heading ? `aria-labelledby="group-${escapeHTML(group.key)}"` : ""}>
+      ${heading}
+      <div class="parcel-grid">${group.parcels.map((parcel) => this._renderParcel(parcel)).join("")}</div>
+    </section>`;
+  }
+
+  _renderParcel(parcel) {
+    const status = canonicalStatus(parcel);
+    const meta = STATUS_META[status] || STATUS_META.unknown;
+    const title = normalizedText(parcel.title || parcel.item_title || parcel.goods_name) || "快递包裹";
+    const carrier = normalizedText(parcel.carrier || parcel.company || parcel.company_name);
+    const latest = eventText(parcel.latest_event || parcel.latest || parcel.raw_status) || "等待物流更新";
+    const location = normalizedText(parcel.latest_location || parcel.location);
+    const signed = status === "delivered" && timestamp(parcel.signed_time) > 0;
+    const statusLabel = parcel.canonical_status === "picked_up" ? "已取件" : signed ? "已签收" : meta.label;
+    const latestTime = parcelTime(parcel);
+    const timeLabel = signed ? "签收时间" : "物流更新时间";
+    const eta = normalizedText(parcel.estimated_delivery || parcel.eta);
+    const station = normalizedText(parcel.pickup_station || parcel.station);
+    const pickupCode = normalizedText(parcel.pickup_code || parcel.code);
+    const account = normalizedText(parcel.account_name || parcel.account || parcel.account_alias);
+    const platform = PLATFORM_NAMES[normalizedText(parcel.source)] || normalizedText(parcel.source);
+    const tracking = normalizedText(parcel.tracking_number || parcel.mail_no || parcel.mail);
+    const masked = normalizedText(parcel.masked_tracking_number) || maskTracking(tracking);
+    const image = safeImageURL(parcel.image_url || parcel.product_image || parcel.product_image_url);
+    const displayTracking = this._config.show_tracking
+      ? (this._config.show_tracking_number ? tracking : masked)
+      : "";
+    const events = Array.isArray(parcel.timeline) ? parcel.timeline : [];
+    const timeline = events.length && events.every(event => timestamp(event.time))
+      ? [...events].sort((a, b) => timestamp(b.time) - timestamp(a.time))
+      : events;
+    const thumbnail = image
+      ? `<img src="${escapeHTML(image)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="">`
+      : PARCEL_PLACEHOLDER;
+    const imageBlock = this._config.show_images
+      ? `<div class="parcel-image" aria-hidden="true">${thumbnail}</div>`
+      : "";
+    const accountBadge = this._config.show_account && account ? `<span class="meta-pill account-pill">${escapeHTML(account)}</span>` : "";
+    const platformBadge = this._config.show_platform && platform ? `<span class="meta-pill platform-pill">${escapeHTML(platform)}</span>` : "";
+    const carrierBadge = this._config.show_carrier && carrier ? `<span class="carrier">${escapeHTML(carrier)}</span>` : "";
+    const trackingBadge = displayTracking ? `<span class="meta-pill tracking-pill">${escapeHTML(displayTracking)}</span>` : "";
+    const metaRow = carrierBadge || platformBadge || accountBadge || trackingBadge
+      ? `<div class="meta-row">${carrierBadge}${platformBadge}${accountBadge}${trackingBadge}</div>`
+      : "";
+    const etaLine = this._config.show_eta && eta ? `<div class="eta"><span>预计送达</span><strong>${escapeHTML(formatDateTime(eta) || eta)}</strong></div>` : "";
+    const latestTimeBlock = this._config.show_latest_time && latestTime
+      ? `<time class="latest-time" datetime="${new Date(latestTime).toISOString()}" title="${timeLabel} ${escapeHTML(new Date(latestTime).toLocaleString("zh-CN", {hour12:false}))}">${escapeHTML(formatDateTime(latestTime))}</time>`
+      : "";
+    const pickup = this._config.show_pickup && (station || pickupCode)
+      ? `<div class="pickup"><span class="pickup-icon" aria-hidden="true">⌂</span><span>${station ? escapeHTML(station) : "待取包裹"}</span>${pickupCode ? `<strong aria-label="取件码 ${escapeHTML(pickupCode)}">${escapeHTML(pickupCode)}</strong>` : ""}</div>`
+      : "";
+    const latestEvent = this._config.show_event
+      ? `<p class="latest-event">${escapeHTML(latest)}${this._config.show_location && location ? `<small>${escapeHTML(location)}</small>` : ""}</p>`
+      : "";
+    const timelineBlock = this._config.show_timeline && timeline.length
+      ? `<details class="timeline"><summary>查看完整物流轨迹 <span>${timeline.length}</span></summary><ol>${timeline.slice(0, 60).map((event, index) => {
+          const text = eventText(event.text || event.description || event.status) || "物流更新";
+          const eventLocation = normalizedText(event.location);
+          return `<li class="${index === 0 ? "latest" : ""}"><time>${escapeHTML(formatDateTime(event.time) || "时间未知")}</time><p>${escapeHTML(text)}</p>${eventLocation ? `<small>${escapeHTML(eventLocation)}</small>` : ""}</li>`;
+        }).join("")}</ol></details>`
+      : "";
+    return `<article class="parcel status-${status}">
+      ${imageBlock}
+      <div class="parcel-content">
+        <div class="parcel-title-row"><span class="status-label"><i aria-hidden="true">${meta.icon}</i>${statusLabel}</span>${etaLine}${latestTimeBlock}</div>
+        <h4>${escapeHTML(title)}</h4>
+        ${metaRow}
+        ${latestEvent}
+        ${pickup}
+        ${timelineBlock}
+      </div>
+    </article>`;
+  }
+
+  _renderError() {
+    return `<section class="message-state error-state" role="alert"><div aria-hidden="true">!</div><h3>暂时无法读取包裹</h3><p>${escapeHTML(this._error)}</p><button class="retry" type="button">重新加载</button></section>`;
+  }
+
+  _renderEmpty() {
+    return `<section class="message-state empty-state"><div aria-hidden="true">📦</div><h3>${escapeHTML(this._config.empty_text)}</h3><p>可以切换状态或账号筛选，也可以手动刷新。</p></section>`;
+  }
+
+  _renderSkeletons() {
+    return `<div class="skeleton-list" aria-label="正在加载包裹">${Array.from({ length: 3 }, () => `<div class="skeleton"><i></i><span><b></b><b></b><b></b></span></div>`).join("")}</div>`;
+  }
+
+  _bindEvents() {
+    this.shadowRoot.querySelectorAll(".status-chip").forEach((button) => {
+      button.addEventListener("click", () => {
+        this._activeStatus = button.dataset.status || "all";
+        this._render();
+      });
+    });
+    const select = this.shadowRoot.querySelector(".account-select select");
+    select?.addEventListener("change", (event) => {
+      this._activeAccount = event.currentTarget.value || "all";
+      this._activeStatus = "all";
+      this._render();
+    });
+    this.shadowRoot.querySelector(".refresh")?.addEventListener("click", () => this._load(true));
+    this.shadowRoot.querySelector(".retry")?.addEventListener("click", () => this._load(true));
+    const brand = this.shadowRoot.querySelector(".brand-logo");
+    brand?.addEventListener("error", () => brand.closest(".brand-logo-wrap")?.classList.add("failed"), { once: true });
+    this.shadowRoot.querySelectorAll(".parcel-image img").forEach((image) => {
+      const failed = () => image.replaceWith(PARCEL_PLACEHOLDER);
+      image.addEventListener("error", failed, { once: true });
+      if (image.complete && !image.naturalWidth) failed();
+    });
+  }
+
+  _styles() {
+    return `
+      :host {
+        display: block;
+        --gt-accent-soft: color-mix(in srgb, var(--gt-accent) 13%, transparent);
+        --gt-border: color-mix(in srgb, var(--primary-text-color) 10%, transparent);
+        --gt-muted: var(--secondary-text-color, #6f7782);
+        --gt-surface: var(--ha-card-background, var(--card-background-color, #fff));
+      }
+      * { box-sizing: border-box; }
+      button, select { font: inherit; }
+      .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+      ha-card.guotrace { container-type: inline-size; overflow: hidden; border-radius: var(--gt-border-radius); color: var(--primary-text-color); background: var(--gt-custom-card-background, var(--gt-surface)); }
+      .card-shell { width: 100%; max-width: var(--gt-content-max-width); margin-inline: auto; }
+      .card-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: calc(var(--gt-card-padding) + 2px) var(--gt-card-padding) 11px; }
+      .brand { min-width: 0; display: flex; align-items: center; gap: 11px; }
+      .brand-logo-wrap { width: 42px; height: 42px; flex: none; position: relative; display: grid; place-items: center; border-radius: 13px; background: linear-gradient(145deg, color-mix(in srgb, var(--gt-accent) 12%, transparent), color-mix(in srgb, #27d7df 14%, transparent)); }
+      .brand-logo { width: 38px; height: 38px; object-fit: contain; }
+      .brand-fallback { display: none; font-size: 24px; }
+      .brand-logo-wrap.failed .brand-logo { display: none; }
+      .brand-logo-wrap.failed .brand-fallback { display: inline; }
+      .brand-copy { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+      .brand-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(19px * var(--gt-font-scale)); letter-spacing: .01em; }
+      .brand-copy small { margin-top: 3px; color: var(--gt-muted); font-size: calc(11px * var(--gt-font-scale)); }
+      .header-actions { display: flex; align-items: center; gap: 7px; }
+      .single-account { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gt-muted); font-size: 12px; }
+      .account-select select { max-width: 132px; height: 36px; border: 1px solid var(--gt-border); border-radius: 11px; padding: 0 28px 0 10px; color: var(--primary-text-color); background: var(--secondary-background-color, transparent); }
+      .refresh { width: 40px; height: 40px; border: 0; border-radius: 12px; display: grid; place-items: center; color: var(--gt-accent); background: var(--gt-accent-soft); font-size: 22px; cursor: pointer; }
+      .refresh.loading { animation: gt-spin 1s linear infinite; }
+      .refresh:disabled { opacity: .6; cursor: wait; }
+      .status-strip { display: flex; gap: 8px; overflow-x: auto; padding: 5px var(--gt-card-padding) 13px; scrollbar-width: none; scroll-snap-type: x proximity; }
+      .filter-wrap .status-strip { flex-wrap: wrap; overflow-x: visible; scroll-snap-type: none; }
+      .status-strip::-webkit-scrollbar { display: none; }
+      .status-chip { min-height: 40px; flex: none; scroll-snap-align: start; display: inline-flex; align-items: center; gap: 5px; padding: 0 11px; border: 1px solid transparent; border-radius: 12px; color: var(--primary-text-color); background: var(--secondary-background-color, rgba(120,120,120,.08)); cursor: pointer; font-size: calc(14px * var(--gt-font-scale)); }
+      .status-chip b { color: var(--gt-muted); font-size: calc(12px * var(--gt-font-scale)); font-variant-numeric: tabular-nums; }
+      .status-chip.selected { color: var(--gt-accent); border-color: color-mix(in srgb, var(--gt-accent) 30%, transparent); background: var(--gt-accent-soft); }
+      .status-chip.selected b { color: inherit; }
+      .chip-icon { font-weight: 800; }
+      .parcel-scroll { max-height: var(--gt-card-height); overflow: auto; overscroll-behavior: contain; padding: 0 var(--gt-card-padding) calc(var(--gt-card-padding) + 2px); }
+      .order-note { margin: 0 var(--gt-card-padding) 12px; padding: 10px 12px; border-radius: 12px; background: var(--gt-accent-soft); font-size: calc(13px * var(--gt-font-scale)); overflow-wrap: anywhere; }
+      .order-note summary { cursor: pointer; font-weight: 600; }
+      .order-note small { display: block; color: var(--gt-muted); margin-top: 4px; }
+      .order-items { max-height: 260px; overflow: auto; }
+      .order-item { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
+      .order-item div { min-width: 0; }
+      .order-item strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+      .order-item img { width: 50px; height: 50px; border-radius: 9px; object-fit: cover; flex: none; }
+      .inline-warning { margin: 0 var(--gt-card-padding) 9px; padding: 8px 10px; border-radius: 9px; color: var(--warning-color, #ba7500); background: color-mix(in srgb, var(--warning-color, #f5a623) 12%, transparent); font-size: calc(12px * var(--gt-font-scale)); }
+      .parcel-group { position: relative; padding-left: 17px; }
+      .parcel-group + .parcel-group { margin-top: 15px; }
+      .parcel-group::before { content: ""; position: absolute; left: 5px; top: 31px; bottom: -18px; width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--gt-accent) 22%, transparent); }
+      .parcel-group:last-child::before { bottom: 8px; }
+      .without-group-heading .parcel-group { padding-left: 0; }
+      .without-group-heading .parcel-group::before { display: none; }
+      .group-heading { position: relative; min-height: 34px; display: flex; align-items: center; gap: 7px; padding-bottom: 8px; }
+      .group-dot { position: absolute; left: -17px; width: 12px; height: 12px; display: grid; place-items: center; border: 3px solid var(--gt-surface); border-radius: 50%; color: #fff; background: var(--gt-accent); font-size: 0; box-shadow: 0 0 0 2px color-mix(in srgb, var(--gt-accent) 32%, transparent); }
+      .group-heading h3 { margin: 0; font-size: calc(15px * var(--gt-font-scale)); }
+      .group-heading b { color: var(--gt-accent); font-size: calc(13px * var(--gt-font-scale)); font-variant-numeric: tabular-nums; }
+      .parcel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--gt-min-item-width)), 1fr)); justify-content: start; gap: var(--gt-item-gap); }
+      .columns-0 .parcel { width: 100%; max-width: var(--gt-max-item-width); }
+      .columns-1 .parcel-grid { grid-template-columns: minmax(0, 1fr); }
+      .layout-list .parcel-grid { grid-template-columns: minmax(0, 1fr) !important; }
+      .layout-list .parcel { max-width: none; }
+      .layout-auto.columns-2 .parcel-grid, .layout-grid.columns-2 .parcel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .layout-auto.columns-3 .parcel-grid, .layout-grid.columns-3 .parcel-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .layout-auto.columns-4 .parcel-grid, .layout-grid.columns-4 .parcel-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .parcel { min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 12px; border: 1px solid var(--gt-border); border-radius: var(--gt-border-radius); background: var(--gt-custom-item-background, color-mix(in srgb, var(--gt-surface) 96%, var(--primary-text-color) 4%)); box-shadow: 0 2px 8px rgba(0,0,0,.035); }
+      .parcel-image { width: min(var(--gt-image-size), 25cqi); height: min(var(--gt-image-size), 25cqi); flex: none; position: relative; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--gt-border); border-radius: min(13px, var(--gt-border-radius)); background: linear-gradient(145deg, var(--secondary-background-color, #f1f4f7), var(--gt-accent-soft)); }
+      .parcel-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: var(--gt-surface); }
+      .fit-contain .parcel-image img { object-fit: contain; }
+      .image-top .parcel { display: grid; grid-template-columns: minmax(0, 1fr); }
+      .image-top .parcel-image { width: 100%; height: clamp(120px, 28cqi, 220px); }
+      .parcel-image { font-size: calc(var(--gt-image-size) * .36); }
+      .parcel-content { min-width: 0; flex: 1; }
+      .parcel-title-row { min-height: 22px; display: flex; align-items: center; gap: 7px; }
+      .status-label { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--gt-accent); font-size: calc(13px * var(--gt-font-scale)); font-weight: 700; }
+      .status-label i { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 6px; color: #fff; background: var(--gt-accent); font-style: normal; font-size: 11px; }
+      .latest-time { margin-left: auto; color: var(--gt-muted); font-size: calc(10px * var(--gt-font-scale)); white-space: nowrap; }
+      .parcel h4 { display: -webkit-box; margin: 7px 0 5px; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: var(--gt-title-lines); font-size: calc(15px * var(--gt-font-scale)); line-height: 1.35; font-weight: 650; }
+      .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; overflow: hidden; }
+      .carrier { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gt-muted); font-size: calc(12px * var(--gt-font-scale)); }
+      .meta-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 6px; color: var(--gt-muted); background: var(--secondary-background-color, rgba(120,120,120,.08)); font-size: calc(10px * var(--gt-font-scale)); }
+      .latest-event { display: -webkit-box; margin: 7px 0 0; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: var(--gt-event-lines); color: var(--primary-text-color); font-size: calc(12px * var(--gt-font-scale)); line-height: 1.42; }
+      .events-unlimited .latest-event { display: block; }
+      .latest-event small { display: block; margin-top: 2px; color: var(--gt-muted); }
+      .eta { min-width: 0; display: flex; align-items: center; gap: 3px; color: var(--gt-muted); font-size: calc(10px * var(--gt-font-scale)); }
+      .eta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gt-accent); font-size: calc(11px * var(--gt-font-scale)); }
+      .pickup { margin-top: 9px; min-height: 34px; display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 10px; color: var(--primary-text-color); background: var(--gt-accent-soft); font-size: 12px; }
+      .pickup-icon { color: var(--gt-accent); font-weight: 800; }
+      .pickup span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pickup strong { margin-left: auto; color: var(--gt-accent); font-size: 16px; letter-spacing: .08em; white-space: nowrap; }
+      .timeline { margin-top: 8px; border-top: 1px dashed var(--gt-border); }
+      .timeline summary { min-height: 40px; display: flex; align-items: center; gap: 5px; color: var(--gt-accent); cursor: pointer; font-size: 12px; list-style: none; }
+      .timeline summary::-webkit-details-marker { display: none; }
+      .timeline summary::after { content: "⌄"; margin-left: auto; transition: transform .2s ease; }
+      .timeline[open] summary::after { transform: rotate(180deg); }
+      .timeline summary span { color: var(--gt-muted); }
+      .timeline ol { margin: 0 0 4px 5px; padding: 0 0 0 18px; border-left: 1px solid color-mix(in srgb, var(--gt-accent) 25%, transparent); list-style: none; }
+      .timeline li { position: relative; padding: 0 0 12px 2px; }
+      .timeline li::before { content: ""; position: absolute; left: -23px; top: 3px; width: 8px; height: 8px; border: 2px solid var(--gt-surface); border-radius: 50%; background: var(--gt-muted); box-shadow: 0 0 0 1px var(--gt-border); }
+      .timeline li.latest::before { background: var(--gt-accent); }
+      .timeline time, .timeline small { color: var(--gt-muted); font-size: 10px; }
+      .timeline p { margin: 2px 0; font-size: 12px; line-height: 1.42; }
+      .message-state { min-height: 210px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 26px; text-align: center; }
+      .message-state > div { width: 60px; height: 60px; display: grid; place-items: center; border-radius: 20px; background: var(--gt-accent-soft); font-size: 30px; }
+      .message-state h3 { margin: 13px 0 4px; font-size: 15px; }
+      .message-state p { max-width: 350px; margin: 0; color: var(--gt-muted); font-size: 12px; line-height: 1.5; }
+      .retry { min-height: 40px; margin-top: 14px; padding: 0 16px; border: 0; border-radius: 12px; color: #fff; background: var(--gt-accent); cursor: pointer; }
+      .limit-note { padding: 0 16px 13px; color: var(--gt-muted); text-align: center; font-size: 10px; }
+      .skeleton-list { display: grid; gap: 10px; }
+      .skeleton { height: 104px; display: flex; gap: 12px; padding: 12px; border-radius: 15px; background: var(--secondary-background-color, rgba(120,120,120,.08)); }
+      .skeleton i, .skeleton b { display: block; border-radius: 9px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--primary-text-color) 8%, transparent), transparent), color-mix(in srgb, var(--primary-text-color) 7%, transparent); background-size: 240% 100%; animation: gt-shimmer 1.5s infinite; }
+      .skeleton i { width: 76px; height: 76px; flex: none; }
+      .skeleton span { flex: 1; }
+      .skeleton b { height: 11px; margin-bottom: 12px; }
+      .skeleton b:nth-child(1) { width: 42%; }
+      .skeleton b:nth-child(2) { width: 78%; }
+      .skeleton b:nth-child(3) { width: 62%; }
+      .compact .parcel { padding: 9px; gap: 9px; }
+      .compact .parcel h4 { margin-top: 4px; }
+      .compact .latest-event { margin-top: 4px; }
+      .compact .pickup { margin-top: 5px; }
+      button:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--gt-accent); outline-offset: 2px; }
+      .size-compact.layout-auto.columns-2 .parcel-grid, .size-compact.layout-grid.columns-2 .parcel-grid,
+      .size-compact.layout-auto.columns-3 .parcel-grid, .size-compact.layout-grid.columns-3 .parcel-grid,
+      .size-compact.layout-auto.columns-4 .parcel-grid, .size-compact.layout-grid.columns-4 .parcel-grid,
+      .size-narrow.layout-auto .parcel-grid, .size-narrow.layout-grid .parcel-grid,
+      .size-tiny.layout-auto .parcel-grid, .size-tiny.layout-grid .parcel-grid { grid-template-columns: minmax(0, 1fr); }
+      .size-medium.layout-auto.columns-3 .parcel-grid, .size-medium.layout-grid.columns-3 .parcel-grid,
+      .size-medium.layout-auto.columns-4 .parcel-grid, .size-medium.layout-grid.columns-4 .parcel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .size-narrow .card-header, .size-tiny .card-header { padding-inline: min(var(--gt-card-padding), 12px); }
+      .size-narrow .status-strip, .size-narrow .parcel-scroll,
+      .size-tiny .status-strip, .size-tiny .parcel-scroll { padding-inline: min(var(--gt-card-padding), 10px); }
+      .size-narrow .brand-logo-wrap, .size-tiny .brand-logo-wrap { width: 38px; height: 38px; }
+      .size-narrow .brand-logo, .size-tiny .brand-logo { width: 35px; height: 35px; }
+      .size-narrow .account-select select, .size-tiny .account-select select { max-width: 104px; }
+      .size-narrow .parcel, .size-tiny .parcel { gap: 9px; padding: 10px; }
+      .size-narrow .parcel-image { width: min(var(--gt-image-size), 68px); height: min(var(--gt-image-size), 68px); }
+      .size-narrow .eta, .size-tiny .eta { display: none; }
+      .size-narrow .latest-time, .size-tiny .latest-time { max-width: 74px; overflow: hidden; text-overflow: ellipsis; }
+      .size-tiny.image-auto .parcel { display: grid; grid-template-columns: minmax(0, 1fr); }
+      .size-tiny.image-auto .parcel-image { width: 100%; height: clamp(110px, 42cqi, 150px); }
+      .size-tiny .card-header { align-items: flex-start; }
+      .size-tiny .header-actions { width: 100%; justify-content: space-between; }
+      @container (max-width: 699px) {
+        .layout-auto.columns-2 .parcel-grid, .layout-grid.columns-2 .parcel-grid,
+        .layout-auto.columns-3 .parcel-grid, .layout-grid.columns-3 .parcel-grid,
+        .layout-auto.columns-4 .parcel-grid, .layout-grid.columns-4 .parcel-grid { grid-template-columns: minmax(0, 1fr); }
+      }
+      @container (min-width: 700px) and (max-width: 999px) {
+        .layout-auto.columns-3 .parcel-grid, .layout-grid.columns-3 .parcel-grid,
+        .layout-auto.columns-4 .parcel-grid, .layout-grid.columns-4 .parcel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+      @container (min-width: 1000px) and (max-width: 1279px) {
+        .layout-auto.columns-4 .parcel-grid, .layout-grid.columns-4 .parcel-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      }
+      @container (max-width: 420px) {
+        .card-header { padding-inline: min(var(--gt-card-padding), 12px); }
+        .status-strip, .parcel-scroll { padding-inline: min(var(--gt-card-padding), 10px); }
+        .brand-logo-wrap { width: 38px; height: 38px; }
+        .brand-logo { width: 35px; height: 35px; }
+        .account-select select { max-width: 104px; }
+        .parcel { gap: 9px; padding: 10px; }
+        .eta { display: none; }
+        .latest-time { max-width: 74px; overflow: hidden; text-overflow: ellipsis; }
+      }
+      @container (max-width: 300px) {
+        .image-auto .parcel { display: grid; grid-template-columns: minmax(0, 1fr); }
+        .image-auto .parcel-image { width: 100%; height: clamp(110px, 42cqi, 150px); }
+        .card-header { align-items: flex-start; }
+        .header-actions { width: 100%; justify-content: space-between; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+      }
+      @keyframes gt-spin { to { transform: rotate(360deg); } }
+      @keyframes gt-shimmer { from { background-position: 200% 0; } to { background-position: -40% 0; } }
+    `;
+  }
+}
+
+if (!customElements.get(CARD_TAG)) customElements.define(CARD_TAG, GuoTraceCard);
+
+window.customCards = window.customCards || [];
+if (!window.customCards.some((card) => card.type === CARD_TAG)) {
+  window.customCards.push({
+    type: CARD_TAG,
+    name: "裹迹 · GuoTrace",
+    description: "多账号包裹状态、商品图片和物流时间线卡片",
+    preview: true,
+  });
+}
+
+console.info(`%c G U O T R A C E %c v${CARD_VERSION} `, "color:white;background:#1689f5;font-weight:700", "color:#1689f5;background:transparent");

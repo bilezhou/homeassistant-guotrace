@@ -1,0 +1,137 @@
+// Run from the project root with node tests/test_card_accounts.cjs.
+const assert = require("node:assert/strict");
+global.window={};
+global.HTMLElement=class {attachShadow(){this.shadowRoot={innerHTML:""};} getBoundingClientRect(){return {width:360}}}
+global.customElements={get(){},define(tag,cls){global.Card=cls}};
+require("../custom_components/guotrace/frontend/guotrace-card.js");
+const card=new Card();
+for(const method of ["_applyVisualConfig","_applyResponsiveSize","_bindEvents","_scheduleLoad"])card[method]=()=>{};
+card.setConfig({});
+card._loaded=true;
+card._payload={accounts:[{entry_id:"c",account_name:"Cainiao",platform:"cainiao"},{entry_id:"d",account_name:"Second",platform:"taobao"},{entry_id:"j",account_name:"JD",platform:"jd",partial:true,warning:"no readable data",counts:{total:0}}],packages:[{entry_id:"c",source:"cainiao",account_name:"Cainiao",linked_accounts:[{entry_id:"c"},{entry_id:"d"}],canonical_status:"in_transit",title:"sample"}]};
+card._activeAccount="d";
+assert.equal(card._accountFilteredPackages().length,1);
+card._render();
+assert.ok(!card.shadowRoot.innerHTML.includes("no readable data"));
+card._activeAccount="j";
+card._render();
+assert.ok(card.shadowRoot.innerHTML.includes("no readable data"));
+assert.ok(card.shadowRoot.innerHTML.includes("<b>—</b>"));
+console.log("CARD_FILTER_AND_WARNING_OK");
+const jd = card._payload.accounts[2];
+jd.partial = false;
+jd.warning = "";
+jd.untracked_orders = [{title:"test <script>", status:"已完成",date:"2026-12-10"}];
+card._render();
+assert.ok(card.shadowRoot.innerHTML.includes("1 笔订单未提供运单号"));
+assert.ok(card.shadowRoot.innerHTML.includes("test &lt;script&gt;"));
+assert.equal(card._statusCounts().all,0);
+card._activeAccount="c";
+card._render();
+assert.ok(!card.shadowRoot.innerHTML.includes("1 笔订单未提供运单号"));
+console.log("CARD_ORDER_SEPARATION_OK");
+
+window.location = {origin:"http://home.example"};
+const parcel = {canonical_status:"delivered", title:"item"};
+const url = "https://img.alicdn.com/bao/uploaded/i3/123/example.jpg";
+const withImage = card._renderParcel({...parcel, image_url:url});
+assert.ok(withImage.includes('class="parcel-image"'));
+assert.ok(withImage.includes('<img src="' + url + '"'));
+assert.ok(!withImage.includes("📦"));
+assert.ok(!card._renderParcel({...parcel, canonical_status:"in_transit", image_url:url}).includes("📦"));
+const noImage = card._renderParcel(parcel);
+assert.ok(noImage.includes("📦") && !noImage.includes("<img "));
+assert.ok(card._renderParcel({...parcel, image_url:"javascript:void(0)"}).includes("📦"));
+card.setConfig({show_images:false});
+assert.ok(!card._renderParcel({...parcel, image_url:url}).includes("parcel-image"));
+assert.ok(!card._renderParcel(parcel).includes("📦"));
+card.setConfig({show_images:true});
+
+function mockImage(complete, naturalWidth) {
+  return {
+    complete, naturalWidth, replacedBy:null,
+    replaceWith(text) { this.replacedBy = text; },
+    addEventListener(name, handler) { this[name] = handler; },
+  };
+}
+const loaded = mockImage(true, 200);
+const broken = mockImage(true, 0);
+const pending = mockImage(false, 0);
+card.shadowRoot.querySelector = () => null;
+card.shadowRoot.querySelectorAll = sel => sel === ".parcel-image img" ? [loaded, broken, pending] : [];
+Card.prototype._bindEvents.call(card);
+assert.equal(loaded.replacedBy, null);
+assert.equal(broken.replacedBy, "📦");
+assert.equal(pending.replacedBy, null);
+pending.error();
+assert.equal(pending.replacedBy, "📦");
+console.log("CARD_IMAGE_FALLBACK_OK");
+
+const signed = {
+  canonical_status:"delivered", latest_event:"SIGN", carrier:"顺丰速运",
+  signed_time:"2026-11-22T19:27:36+08:00", latest_time:"2026-11-23T10:10:00+08:00",
+  last_seen_at:"2026-12-12T12:00:00+08:00", timeline:[{text:"SIGN"}]
+};
+const signedHTML = card._renderParcel(signed);
+assert.ok(signedHTML.includes("顺丰速运"));
+assert.ok(signedHTML.includes("已签收") && !signedHTML.includes("SIGN"));
+assert.ok(signedHTML.includes('datetime="2026-11-22T11:27:36.000Z"'));
+assert.ok(signedHTML.includes('title="签收时间 '));
+const undated = card._renderParcel({canonical_status:"delivered", last_seen_at:signed.last_seen_at});
+assert.ok(!undated.includes("<time") && !undated.includes("未知承运商"));
+assert.ok(!card._renderParcel({canonical_status:"delivered", signed_time:"99999999999999999"}).includes("<time"));
+const newer = {...signed, signed_time:"2026-11-23T10:00:00+08:00", latest_time:""};
+assert.ok(card._compareParcels(newer,signed) < 0);
+console.log("CARD_SIGNATURE_AND_CARRIER_OK");
+
+const freshCard = () => {
+  const view = new Card();
+  for (const method of ["_applyVisualConfig", "_applyResponsiveSize", "_bindEvents", "_scheduleLoad"])
+    view[method] = () => {};
+  view._loaded = true;
+  return view;
+};
+const all = freshCard(), recent = freshCard();
+const ago = days => new Date(Date.now() - days * 86400000).toISOString();
+const records = Array.from({length: 125}, (_, i) => ({
+  canonical_status:"delivered", entry_id:"a", signed_time:ago(i + 0.5),
+}));
+records.push({canonical_status:"picked_up", entry_id:"a", signed_time:ago(1)});
+records.push({canonical_status:"in_transit", entry_id:"b", latest_time:ago(60)});
+records.push({canonical_status:"delivered", entry_id:"b", last_seen_at:ago(30)});
+all._payload = recent._payload = {accounts:[], packages:records};
+all.setConfig({});
+recent.setConfig({completed_days:7});
+assert.equal(all._visiblePackages().length, 128);
+assert.equal(recent._visiblePackages().length, 10); // 7 signed, 1 picked up, 1 in transit, 1 undated
+assert.equal(all._statusCounts().delivered, 127);
+assert.equal(recent._statusCounts().delivered, 9);
+assert.ok(!all.shadowRoot.innerHTML.includes("已显示前"));
+recent.setConfig({completed_days:0, max_items:0});
+assert.equal(recent._visiblePackages().length, 128);
+recent.setConfig({completed_days:7, max_items:3});
+assert.equal(recent._visiblePackages().length, 3);
+assert.ok(recent.shadowRoot.innerHTML.includes("已显示前 3 件"));
+recent._activeAccount = "b";
+recent._render();
+assert.equal(recent._visiblePackages().length, 2);
+assert.ok(!recent.shadowRoot.innerHTML.includes("已显示前"));
+assert.equal(all._visiblePackages().length, 128);
+const eventList = [{time:ago(3),text:"OLDER"}, {time:ago(1),text:"NEWER"}];
+const timelineHTML = all._renderParcel({...signed,timeline:eventList});
+assert.ok(timelineHTML.indexOf("NEWER") < timelineHTML.indexOf("OLDER"));
+assert.equal(eventList[0].text,"OLDER");
+console.log("CARD_FULL_HISTORY_AND_PER_CARD_DAYS_OK");
+
+(async () => {
+  recent.setConfig({statuses:["delivered"]});
+  recent._hass = {callWS: async msg => {
+    assert.ok(!msg.statuses);
+    return {accounts:[],packages:records};
+  }};
+  await recent._load();
+  assert.equal(recent._error, "");
+  assert.equal(recent._visiblePackages().length, 127);
+  assert.ok(recent._visiblePackages().some(p => p.canonical_status === "picked_up"));
+  console.log("CARD_STATUS_GROUPS_OK");
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,0 +1,78 @@
+"""裹迹 · GuoTrace Home Assistant integration.
+
+This project is a GPL-3.0-only derivative of O96u/ParcelHelper. It is not an
+official Cainiao, Taobao, or Home Assistant integration.
+"""
+
+from __future__ import annotations
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+
+from .const import (
+    CONF_PLATFORM,
+    DATA_COORDINATORS,
+    DATA_FRONTEND_REGISTERED,
+    DATA_WEBSOCKET_REGISTERED,
+    DOMAIN,
+    DEFAULT_PLATFORM,
+    PLATFORMS,
+)
+from .coordinator import GuoTraceCoordinator
+from .frontend import async_register_frontend
+from .websocket import async_register_websocket
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Register process-wide frontend and WebSocket facilities."""
+
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    domain_data.setdefault(DATA_COORDINATORS, {})
+    if not domain_data.get(DATA_WEBSOCKET_REGISTERED):
+        async_register_websocket(hass)
+        domain_data[DATA_WEBSOCKET_REGISTERED] = True
+    if not domain_data.get(DATA_FRONTEND_REGISTERED):
+        await async_register_frontend(hass)
+        domain_data[DATA_FRONTEND_REGISTERED] = True
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set up one isolated parcel account."""
+
+    coordinator = GuoTraceCoordinator(hass, entry)
+    await coordinator.async_config_entry_first_refresh()
+    entry.runtime_data = coordinator
+    hass.data.setdefault(DOMAIN, {}).setdefault(DATA_COORDINATORS, {})[
+        entry.entry_id
+    ] = coordinator
+    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Add the provider key to accounts created by the Cainiao-only release."""
+
+    if entry.version < 2:
+        hass.config_entries.async_update_entry(
+            entry,
+            data={CONF_PLATFORM: DEFAULT_PLATFORM, **entry.data},
+            version=2,
+        )
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Unload an account and remove it from rich-data queries."""
+
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        hass.data.get(DOMAIN, {}).get(DATA_COORDINATORS, {}).pop(entry.entry_id, None)
+    return unloaded
+
+
+async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload after options or credentials change."""
+
+    await hass.config_entries.async_reload(entry.entry_id)

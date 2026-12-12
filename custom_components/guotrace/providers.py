@@ -1,0 +1,1294 @@
+"""Multi-platform parcel providers for GuoTrace.
+
+The protocol shapes are derived from the GPL-3.0-only ParcelHelper sources.
+Every client is account-scoped and only uses credentials supplied by the user.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from hashlib import md5, sha1, sha256
+from html import unescape
+from html.parser import HTMLParser
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Any, Protocol
+from urllib.parse import unquote, urlparse
+import uuid
+
+from aiohttp import ClientError, ClientSession, ClientTimeout
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.asymmetric import padding as asymmetric_padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.serialization import load_der_public_key
+
+from .api import (
+    CainiaoAuthError,
+    CainiaoClient,
+    CainiaoConnectionError,
+    CainiaoError,
+    CainiaoResponseError,
+    CainiaoVerificationRequired,
+    _find_image,
+    _first,
+    _list,
+    _mapping,
+    _pickup_code,
+    cookie_identity,
+    parse_cookie_header,
+)
+from .const import (
+    CONF_ACCESS_TOKEN,
+    CONF_COOKIE,
+    CONF_PHONE,
+    CONF_PHONE_NUMBERS,
+    CONF_SERVICE_TOKEN,
+    CONF_USER_ID,
+    DEFAULT_USER_AGENT,
+    PLATFORM_CAINIAO,
+    PLATFORM_FENGCHAO,
+    PLATFORM_JD,
+    PLATFORM_PDD,
+    PLATFORM_TAOBAO,
+    PLATFORM_XIAOMI,
+    PROVIDERS,
+)
+from .models import COMPLETED_STATUSES, Parcel, ParcelSnapshot, TrackingEvent
+from .web_login import LOGIN_PAGES
+
+_LOGGER = logging.getLogger(__name__)
+
+_MAIL_RE = re.compile(r"^[A-Za-z0-9-]{8,48}$")
+_PHONE_RE = re.compile(r"^1\d{10}$")
+_SMS_RE = re.compile(r"^\d{4,8}$")
+_TRACKING_KEYS = (
+    "mailNo",
+    "mail_no",
+    "trackingNumber",
+    "tracking_number",
+    "waybillNo",
+    "waybillCode",
+    "carriageId",
+    "expressNo",
+    "logisticsNo",
+    "shippingNo",
+)
+
+
+@dataclass(slots=True, frozen=True)
+class ProviderValidation:
+    """A validated provider account and normalized credentials."""
+
+    account_id: str
+    account_hint: str
+    credentials: dict[str, Any]
+
+
+@dataclass(slots=True)
+class FengchaoChallenge:
+    """Short-lived Fengchao SMS challenge kept only in the config flow."""
+
+    phone: str
+    public_key: str
+    timestamp: str
+    client_ip: str
+    request_code: str
+    created_at: datetime
+
+
+class ParcelProvider(Protocol):
+    """Shape shared by all provider clients."""
+
+    account_id: str
+    account_hint: str
+    platform: str
+
+    @property
+    def credential_updates(self) -> dict[str, Any]: ...
+
+    async def async_validate(self) -> ProviderValidation: ...
+
+    async def async_fetch_snapshot(
+        self,
+        account_name: str,
+        *,
+        detail_limit: int,
+    ) -> ParcelSnapshot: ...
+
+
+def provider_name(platform: str) -> str:
+    """Return a localized display name for a provider key."""
+
+    return PROVIDERS.get(platform, {}).get("name", platform)
+
+
+def _opaque_account_id(platform: str, material: str) -> str:
+    return f"{platform}-{sha256(material.encode()).hexdigest()[:24]}"
+
+
+def web_account_id(platform: str, credentials: Any) -> str:
+    """Prefer the same stable identity for new sessions on the same site."""
+    cookies = parse_cookie_header(str(credentials.get(CONF_COOKIE, "")))
+    if platform == PLATFORM_JD:
+        pin = cookies.get("pt_pin") if cookies.get("pt_key") else cookies.get("pin")
+        if pin:
+            return _opaque_account_id(platform, "pin=" + unquote(pin))
+    elif platform == PLATFORM_PDD:
+        uid = cookies.get("pdd_user_id") or cookies.get("pdduid")
+        if uid:
+            return _opaque_account_id(platform, "uid=" + uid)
+        token = credentials.get(CONF_ACCESS_TOKEN) or cookies.get("PDDAccessToken")
+        if token:
+            return _opaque_account_id(platform, str(token))
+    return ""
+
+
+def _cookie_account(platform: str, cookie: str) -> tuple[str, str]:
+    original_id, hint = cookie_identity(cookie)
+    return _opaque_account_id(platform, original_id), hint.replace("菜鸟账号", provider_name(platform) + "账号")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _valid_tracking(value: str) -> bool:
+    return bool(_MAIL_RE.fullmatch(value) and any(character.isdigit() for character in value))
+
+
+def _snapshot(
+    platform: str,
+    account_id: str,
+    account_name: str,
+    parcels: list[Parcel],
+    *,
+    partial: bool = False,
+    warning: str = "",
+) -> ParcelSnapshot:
+    return ParcelSnapshot(
+        account_id=account_id,
+        account_name=account_name,
+        parcels=parcels,
+        updated_at=_now(),
+        platform=platform,
+        partial=partial,
+        warning=warning,
+    )
+
+
+class BaseProvider:
+    """Small shared base for account-scoped provider clients."""
+
+    platform = ""
+
+    def __init__(self, session: ClientSession) -> None:
+        self._session = session
+
+    @property
+    def credential_updates(self) -> dict[str, Any]:
+        return {}
+
+    async def _request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        data: Any = None,
+        allow_redirects: bool = False,
+    ) -> tuple[dict[str, Any], Any]:
+        try:
+            async with self._session.request(
+                method,
+                url,
+                headers=headers,
+                params=params,
+                json=json_body,
+                data=data,
+                allow_redirects=allow_redirects,
+            ) as response:
+                raw = await response.read()
+                if len(raw) > 8 * 1024 * 1024:
+                    raise CainiaoResponseError("响应超过大小限制")
+                if response.status in (401, 403):
+                    raise CainiaoAuthError(f"{provider_name(self.platform)}会话失效或需要官方验证")
+                if response.status < 200 or response.status >= 300:
+                    raise CainiaoConnectionError(f"{provider_name(self.platform)}接口 HTTP {response.status}")
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as err:
+                    raise CainiaoResponseError(f"{provider_name(self.platform)}接口未返回 JSON") from err
+                if not isinstance(payload, dict):
+                    raise CainiaoResponseError(f"{provider_name(self.platform)}接口响应结构无效")
+                return payload, response.headers
+        except CainiaoError:
+            raise
+        except (ClientError, TimeoutError) as err:
+            raise CainiaoConnectionError(f"连接{provider_name(self.platform)}失败") from err
+
+
+class PinduoduoClient(BaseProvider):
+    """Merge the PDD pickup feed with the buyer's own rendered orders."""
+
+    platform = PLATFORM_PDD
+    _base = "https://api.pinduoduo.com"
+    _referer = "https://m.pinduoduo.net/mdkd/package?tab=ID_CODE"
+
+    def __init__(self, session: ClientSession, data: dict[str, Any]) -> None:
+        super().__init__(session)
+        self._cookie = str(data.get(CONF_COOKIE, "")).strip()
+        cookies = parse_cookie_header(self._cookie)
+        self._token = str(data.get(CONF_ACCESS_TOKEN, "")).strip() or cookies.get("PDDAccessToken", "")
+        if not self._token:
+            raise CainiaoAuthError("未找到拼多多 PDDAccessToken")
+        self.account_id = web_account_id(self.platform, data)
+        self.account_hint = "拼多多账号"
+
+    @property
+    def credential_updates(self) -> dict[str, Any]:
+        return {CONF_ACCESS_TOKEN: self._token, CONF_COOKIE: self._cookie}
+
+    async def _call(self, path: str, body: dict[str, Any] | None) -> dict[str, Any]:
+        headers = {
+            "AccessToken": self._token,
+            "Referer": self._referer,
+            "User-Agent": DEFAULT_USER_AGENT,
+            "Accept": "application/json",
+            "Content-Type": "application/json;charset=UTF-8",
+        }
+        if self._cookie:
+            headers["Cookie"] = self._cookie
+        payload, _headers = await self._request_json(
+            "POST" if body is not None else "GET",
+            self._base + path,
+            headers=headers,
+            json_body=body,
+        )
+        code = str(payload.get("error_code", ""))
+        if code == "54001":
+            raise CainiaoVerificationRequired("请在拼多多完成官方验证")
+        if code == "40001":
+            raise CainiaoAuthError("拼多多会话失效")
+        if code not in {"", "0", "1000000"}:
+            raise CainiaoResponseError(f"拼多多接口业务错误：{code[:30]}")
+        return payload
+
+    async def async_validate(self) -> ProviderValidation:
+        await self.async_fetch_snapshot("拼多多账号", detail_limit=0)
+        return ProviderValidation(
+            self.account_id,
+            self.account_hint,
+            {CONF_ACCESS_TOKEN: self._token, CONF_COOKIE: self._cookie},
+        )
+
+    async def _detail(self, tracking: str) -> list[TrackingEvent]:
+        payload = await self._call(
+            f"/api/express/shipping/track?tracking_number={tracking}&entry_source=9",
+            None,
+        )
+        shipping = _mapping(payload.get("shipping"))
+        return [
+            TrackingEvent(
+                time=_first(item, ("time", "ftime")),
+                text=_first(item, ("info", "desc", "content")),
+                location=_first(item, ("location", "address")),
+            )
+            for item in _list(shipping.get("traces"))[:100]
+            if _first(item, ("info", "desc", "content"))
+        ]
+
+    async def _orders(self, tab: int) -> list[dict[str, Any]]:
+        """Read embedded JSON, without evaluating scripts or using pasted URLs."""
+        cookies = parse_cookie_header(self._cookie)
+        uid = cookies.get("pdd_user_id") or cookies.get("pdduid")
+        if not uid:
+            return []
+        header = f"PDDAccessToken={self._token}; pdd_user_id={uid}"
+        url = LOGIN_PAGES[PLATFORM_PDD] + ("?type=3" if tab == 3 else "")
+        try:
+            async with self._session.get(
+                url, headers={"Cookie": header, "User-Agent": DEFAULT_USER_AGENT},
+                allow_redirects=False, timeout=ClientTimeout(total=12),
+            ) as response:
+                if response.status != 200:
+                    raise CainiaoResponseError("拼多多订单页暂时无法读取")
+                raw = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    raw.extend(chunk)
+                    if len(raw) > 8 * 1024 * 1024:
+                        raise CainiaoResponseError("拼多多订单页超出大小限制")
+        except (ClientError, TimeoutError) as err:
+            raise CainiaoConnectionError("拼多多订单页连接失败") from err
+        return self._order_rows(raw.decode("utf-8", errors="replace"), uid, tab)
+
+    @staticmethod
+    def _order_rows(html: str, uid: str, tab: int) -> list[dict[str, Any]]:
+        marker = re.search(r"\b(?:window\.)?rawData\s*=\s*(?=\{)", html)
+        if marker:
+            try:
+                model, _ = json.JSONDecoder().raw_decode(html, marker.end())
+            except (ValueError, RecursionError) as err:
+                raise CainiaoResponseError("拼多多订单数据无法解析") from err
+            store = _mapping(_mapping(model).get("ordersStore"))
+            if store.get("uid") and str(store["uid"]) != uid:
+                raise CainiaoAuthError("拼多多订单页与导入的账号不匹配")
+            rows = store.get("orders")
+            if (str(store.get("uid")) == uid and str(store.get("currentType")) == str(tab)
+                    and isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+                return rows[:100]
+        raise CainiaoResponseError("拼多多订单页没有有效列表")
+
+    def _merge_orders(self, parcels: list[Parcel], rows: list[dict[str, Any]], account_name: str) -> None:
+        index = {parcel.tracking_number.upper(): parcel for parcel in parcels}
+        for row in rows:
+            tracking = _first(row, ("trackingNumber", "tracking_number", "mailNo"))
+            if not _valid_tracking(tracking) or tracking == _first(row, ("orderSn", "order_sn")):
+                continue
+            key = tracking.upper()
+            item = index.get(key)
+            if not item:
+                item = Parcel(account_id=self.account_id, account_name=account_name,
+                              tracking_number=tracking, source=self.platform, last_seen_at=_now())
+                index[key] = item
+                parcels.append(item)
+            goods = _list(row.get("orderGoods")) or _list(row.get("order_goods"))
+            product = goods[0] if goods else {}
+            item.title = item.title or _first(product, ("goodsName", "goods_name"))
+            item.image_url = item.image_url or _find_image(product)
+            item.carrier = item.carrier or _first(row, ("shippingName", "shipping_name"))
+            prompt = _first(row, ("orderStatusPrompt", "order_status_prompt", "statusDesc"))
+            received = _first(row, ("receiveTime", "receive_time"))
+            sent = _first(row, ("shippingTime", "shipping_time"))
+            # Pickup codes and explicit station events take priority over a
+            # marketplace transaction state (which can be auto-confirmed).
+            if not item.raw_status and not item.pickup_code:
+                item.latest_event = item.latest_event or prompt
+                if received not in {"", "0", "-1"} and any(
+                    term in prompt for term in ("交易成功", "已评价", "待评价", "已收货", "已签收")
+                ):
+                    item.raw_status = "已签收"
+                    item.signed_time = item.latest_time = received
+                elif sent not in {"", "0", "-1"} and any(
+                    term in prompt for term in ("待收货", "已发货", "运输中")
+                ):
+                    item.raw_status = "运输中"
+                    item.latest_time = sent
+                else:
+                    item.raw_status = prompt
+            item.refresh_status()
+
+    async def async_fetch_snapshot(
+        self,
+        account_name: str,
+        *,
+        detail_limit: int,
+    ) -> ParcelSnapshot:
+        payload = await self._call(
+            "/api/express_trackbox/station/package",
+            {
+                "entry_source": "9",
+                "dynamic_qrcode": False,
+                "install_token": "",
+                "dp_source": "",
+                "redirect_app": False,
+            },
+        )
+        result = _mapping(payload.get("result"))
+        combined = result.get("combine_list")
+        # An authenticated, empty station response omits combine_list entirely.
+        if (combined is None and payload.get("success") is True
+                and str(result.get("count")) == "0"):
+            combined = []
+        if not isinstance(combined, list) or payload.get("success") is False:
+            raise CainiaoResponseError("未识别拼多多包裹结构")
+        groups = _list(combined)
+        if len(groups) != len(combined):
+            raise CainiaoResponseError("拼多多包裹分组无效")
+        parcels: list[Parcel] = []
+        for group in groups:
+            if not any(isinstance(group.get(key), list) for key in ("combine_track_list", "list")):
+                raise CainiaoResponseError("拼多多包裹列表无效")
+            rows = _list(group.get("combine_track_list")) or _list(group.get("list"))
+            if (group.get("combine_track_list") or group.get("list")) and not any(
+                _valid_tracking(_first(item, ("tracking_number", "mail_no"))) for item in rows
+            ):
+                raise CainiaoResponseError("无法识别拼多多运单字段")
+            for raw in rows:
+                tracking = _first(raw, ("tracking_number", "mail_no"))
+                if not _valid_tracking(tracking):
+                    continue
+                code = _pickup_code(_first(raw, ("pick_code", "pickupCode")), tracking)
+                parcel = Parcel(
+                    account_id=self.account_id,
+                    account_name=account_name,
+                    tracking_number=tracking,
+                    source=self.platform,
+                    carrier=_first(raw, ("shipping_name", "shipping_company", "shipping_company_name", "express_company_name"))
+                    or _first(_mapping(raw.get("shipping")), ("shipping_name", "name")),
+                    title=_first(raw, ("goods_name", "goodsName", "product_name")),
+                    image_url=_find_image(raw),
+                    raw_status=_first(raw, ("status_desc", "status", "shipping_status")) or ("待取件" if code else ""),
+                    latest_event=_first(raw, ("latest", "track_info", "status_desc")),
+                    latest_time=_first(raw, ("update_time", "time")),
+                    pickup_code=code,
+                    pickup_station=_first(group, ("company_name", "station_name", "address")),
+                    last_seen_at=_now(),
+                )
+                parcel.refresh_status()
+                parcels.append(parcel)
+        missing = []
+        if any(parse_cookie_header(self._cookie).get(key) for key in ("pdd_user_id", "pdduid")):
+            for tab, label in ((3, "待收货"), (0, "最近订单")):
+                try:
+                    self._merge_orders(parcels, await self._orders(tab), account_name)
+                except CainiaoAuthError:
+                    raise
+                except CainiaoError:
+                    missing.append(label)
+        else:
+            missing.append("购物订单")
+        for parcel in [item for item in parcels if item.canonical_status not in COMPLETED_STATUSES][
+            : max(0, detail_limit)
+        ]:
+            try:
+                parcel.timeline = await self._detail(parcel.tracking_number)
+                parcel.refresh_status()
+            except CainiaoAuthError:
+                raise
+            except CainiaoError as err:
+                _LOGGER.debug("Unable to enrich Pinduoduo parcel %s: %s", parcel.parcel_id, err)
+        snapshot = _snapshot(
+            self.platform,
+            self.account_id,
+            account_name,
+            parcels,
+            partial=bool(missing),
+            warning=("拼多多未读取到" + "、".join(missing) + "，仅显示已同步的运单。") if missing else "",
+        )
+        return snapshot
+
+
+class FengchaoClient(BaseProvider):
+    """Fengchao SMS-authenticated cabinet client."""
+
+    platform = PLATFORM_FENGCHAO
+    _base = "https://consumer.fcbox.com"
+    _op_code = "30b2718363204beeae98b7d03a75c3a4"
+
+    def __init__(self, session: ClientSession, data: dict[str, Any]) -> None:
+        super().__init__(session)
+        self._token = str(data.get(CONF_ACCESS_TOKEN, "")).strip()
+        self._phone = str(data.get(CONF_PHONE, "")).strip()
+        if not self._token:
+            raise CainiaoAuthError("丰巢尚未完成短信授权")
+        material = self._phone or self._token
+        self.account_id = _opaque_account_id(self.platform, material)
+        self.account_hint = f"{self._phone[:3]}****{self._phone[-4:]}" if _PHONE_RE.fullmatch(self._phone) else "丰巢账号"
+
+    @staticmethod
+    def _user_agent() -> str:
+        return (
+            "channel=xiaomi,ip=,os=15,deviceType=2211133C,platform=Android,"
+            "resolution=1080*2296,versionCode=6007000,versionName=6.7.0,"
+            f"timestamp={int(datetime.now(timezone.utc).timestamp() * 1000)}"
+        )
+
+    @staticmethod
+    def _ok(payload: dict[str, Any]) -> bool:
+        try:
+            code = int(payload.get("code", -1))
+        except (TypeError, ValueError):
+            code = -1
+        return code in {0, 150100000} or payload.get("success") is True
+
+    @staticmethod
+    def _rsa(message: str, public_key: str) -> str:
+        try:
+            key = load_der_public_key(base64.b64decode(public_key))
+            encrypted = key.encrypt(message.encode(), asymmetric_padding.PKCS1v15())
+        except Exception as err:
+            raise CainiaoResponseError("丰巢短信签名参数无效") from err
+        return base64.b64encode(encrypted).decode()
+
+    @classmethod
+    async def async_send_code(
+        cls, session: ClientSession, phone: str
+    ) -> FengchaoChallenge:
+        if not _PHONE_RE.fullmatch(phone):
+            raise CainiaoAuthError("请输入本人 11 位手机号")
+        temp = object.__new__(cls)
+        BaseProvider.__init__(temp, session)
+        args = {"mobile": phone, "type": "11", "opCode": cls._op_code, "nationCode": "86"}
+        payload, _headers = await temp._request_json(
+            "GET",
+            cls._base + "/v1/account/secureCheckMobile",
+            headers={"User-Agent": cls._user_agent(), "Authorization": ""},
+            params=args,
+        )
+        data = _mapping(payload.get("data"))
+        if data.get("needSliderCode") is True:
+            raise CainiaoVerificationRequired("请先在丰巢官方应用完成滑块验证")
+        order = str(data.get("keyOrder", "")).split(",")
+        public_key = "".join(str(data.get(f"key{item}", "")) for item in order[:5])
+        challenge = FengchaoChallenge(
+            phone=phone,
+            public_key=public_key,
+            timestamp=_first(data, ("timestamp",)),
+            client_ip=_first(data, ("clientIp",)),
+            request_code=_first(data, ("requestCode",)),
+            created_at=datetime.now(timezone.utc),
+        )
+        if len(public_key) < 100 or not challenge.timestamp or not challenge.request_code:
+            raise CainiaoResponseError("丰巢短信签名参数不完整")
+        digest = md5(
+            f"86{phone}11{challenge.timestamp}{challenge.client_ip}{challenge.request_code}{cls._op_code}".encode(),
+            usedforsecurity=False,
+        ).hexdigest()
+        args.update(
+            {
+                "sliderTicket": "",
+                "sliderRandstr": "",
+                "sign": cls._rsa("86" + phone + digest, public_key),
+            }
+        )
+        payload, _headers = await temp._request_json(
+            "POST",
+            cls._base + "/v1/account/secureSendCode",
+            headers={"User-Agent": cls._user_agent(), "Authorization": ""},
+            params=args,
+        )
+        if not cls._ok(payload):
+            raise CainiaoResponseError("丰巢发送验证码失败")
+        return challenge
+
+    @classmethod
+    async def async_complete_login(
+        cls,
+        session: ClientSession,
+        challenge: FengchaoChallenge,
+        sms_code: str,
+    ) -> dict[str, str]:
+        if datetime.now(timezone.utc) - challenge.created_at > timedelta(minutes=5) or not _SMS_RE.fullmatch(sms_code):
+            raise CainiaoAuthError("验证码已过期，请重新获取")
+        digest = md5(
+            (
+                f"86{challenge.phone}{sms_code}01{challenge.timestamp}"
+                f"{challenge.client_ip}{challenge.request_code}{cls._op_code}"
+            ).encode(),
+            usedforsecurity=False,
+        ).hexdigest()
+        args = {
+            "mobile": challenge.phone,
+            "verifyCode": sms_code,
+            "channel": "0",
+            "type": "1",
+            "weiXinUser": "",
+            "nationCode": "86",
+            "opCode": cls._op_code,
+            "sign": cls._rsa("86" + challenge.phone + digest, challenge.public_key),
+        }
+        temp = object.__new__(cls)
+        BaseProvider.__init__(temp, session)
+        payload, headers = await temp._request_json(
+            "POST",
+            cls._base + "/v1/account/secureLoginByPhone",
+            headers={"User-Agent": cls._user_agent(), "Authorization": ""},
+            params=args,
+        )
+        token = str(headers.get("Authorization", "")).strip()
+        if not token or not cls._ok(payload):
+            raise CainiaoAuthError("丰巢短信授权失败")
+        return {CONF_ACCESS_TOKEN: token, CONF_PHONE: challenge.phone}
+
+    @property
+    def credential_updates(self) -> dict[str, Any]:
+        return {CONF_ACCESS_TOKEN: self._token, CONF_PHONE: self._phone}
+
+    async def _query(self) -> dict[str, Any]:
+        payload, _headers = await self._request_json(
+            "GET",
+            self._base + "/post/mobilePick/queryWaitPick",
+            headers={"User-Agent": self._user_agent(), "Authorization": self._token},
+            params={"channelCode": "ANDROID_FC_APP"},
+        )
+        if not self._ok(payload):
+            raise CainiaoAuthError("丰巢查询失败，请重新授权")
+        return payload
+
+    async def async_validate(self) -> ProviderValidation:
+        await self._query()
+        return ProviderValidation(self.account_id, self.account_hint, self.credential_updates)
+
+    async def async_fetch_snapshot(
+        self,
+        account_name: str,
+        *,
+        detail_limit: int,
+    ) -> ParcelSnapshot:
+        payload = await self._query()
+        cabinets = _list(_mapping(payload.get("data")).get("cabinets"))
+        parcels: list[Parcel] = []
+        for cabinet in cabinets:
+            station = _first(cabinet, ("address", "cabinetName")) or "丰巢快递柜"
+            for box in _list(cabinet.get("boxes")):
+                for raw in _list(box.get("packages")):
+                    tracking = _first(raw, ("expressId", "mailNo", "trackingNumber"))
+                    if not _valid_tracking(tracking):
+                        continue
+                    parcel = Parcel(
+                        account_id=self.account_id,
+                        account_name=account_name,
+                        tracking_number=tracking,
+                        source=self.platform,
+                        carrier=_first(raw, ("companyName", "expressCompany")),
+                        raw_status="已到柜，待取件",
+                        latest_event="已到丰巢快递柜，待取件",
+                        latest_time=_first(raw, ("createTime", "deliveryTime", "updateTime")),
+                        pickup_code=_pickup_code(_first(raw, ("code", "pickupCode")), tracking),
+                        pickup_station=station,
+                        last_seen_at=_now(),
+                    )
+                    parcel.refresh_status()
+                    parcels.append(parcel)
+        return _snapshot(
+            self.platform,
+            self.account_id,
+            account_name,
+            parcels,
+        )
+
+
+class XiaomiClient(BaseProvider):
+    """Xiaomi assistant parcel client."""
+
+    platform = PLATFORM_XIAOMI
+    _host = "https://verca.xpa.assistant.miui.com"
+    _aes_key = b"d101b17c77ff93cs"
+    _salt = "77eb2e8a5755abd016c0d69ba74b219c"
+
+    def __init__(self, session: ClientSession, data: dict[str, Any]) -> None:
+        super().__init__(session)
+        cookies = parse_cookie_header(str(data.get(CONF_COOKIE, "")))
+        self._token = str(data.get(CONF_SERVICE_TOKEN, "")).strip() or cookies.get(
+            "assistant_serviceToken", cookies.get("serviceToken", "")
+        )
+        self._user_id = str(data.get(CONF_USER_ID, "")).strip() or cookies.get("cUserId", "")
+        raw_phones = data.get(CONF_PHONE_NUMBERS, [])
+        if isinstance(raw_phones, str):
+            raw_phones = re.split(r"[,，\s]+", raw_phones)
+        self._phones = [str(phone).strip() for phone in raw_phones if _PHONE_RE.fullmatch(str(phone).strip())]
+        if not self._token or not self._user_id:
+            raise CainiaoAuthError("小米 Cookie 中缺少 serviceToken 或 cUserId")
+        self.account_id = _opaque_account_id(self.platform, self._user_id)
+        self.account_hint = f"小米 {self._user_id[:3]}***{self._user_id[-2:]}"
+
+    @classmethod
+    def _encrypt(cls, value: str) -> str:
+        padder = padding.PKCS7(128).padder()
+        padded = padder.update(value.encode()) + padder.finalize()
+        encryptor = Cipher(algorithms.AES(cls._aes_key), modes.ECB()).encryptor()
+        return base64.b64encode(encryptor.update(padded) + encryptor.finalize()).decode()
+
+    @classmethod
+    def _decrypt(cls, value: str) -> str:
+        decryptor = Cipher(algorithms.AES(cls._aes_key), modes.ECB()).decryptor()
+        padded = decryptor.update(base64.b64decode(value)) + decryptor.finalize()
+        unpadder = padding.PKCS7(128).unpadder()
+        return (unpadder.update(padded) + unpadder.finalize()).decode()
+
+    @property
+    def credential_updates(self) -> dict[str, Any]:
+        return {
+            CONF_SERVICE_TOKEN: self._token,
+            CONF_USER_ID: self._user_id,
+            CONF_PHONE_NUMBERS: self._phones,
+        }
+
+    async def _post(self, path: str, event: dict[str, Any]) -> dict[str, Any]:
+        encrypted_path = self._encrypt(path)
+        signature = sha1(
+            f"yellowpage_encparam{encrypted_path}{self._salt}".encode(),
+            usedforsecurity=False,
+        ).hexdigest().upper()
+        environment = {
+            "terminal": "phone",
+            "assistantVersion": 25000031,
+            "launchVersion": 0,
+            "androidVersion": "15",
+            "androidSdkVersion": 35,
+            "phoneModel": "Home Assistant",
+            "phoneDevice": "guotrace",
+            "miuiType": "stable",
+            "connectionType": "WIFI",
+            "miuiVersionName": "",
+            "miuiVersion": "",
+            "osVersionName": "",
+            "osVersion": "",
+            "miSettingsVersionName": "",
+            "miSettingsVersionCode": 0,
+            "timeZone": "Asia/Shanghai",
+            "language": "zh",
+            "country": "CN",
+            "screen": 1,
+            "coordinate": "",
+            "reqId": uuid.uuid4().hex,
+            "ip": "",
+            "cpuArchitecture": "x86_64",
+            "marketVersion": 0,
+            "os": "",
+            "clientFlag": 0,
+            "hwVersion": "",
+        }
+        wrapper = {
+            "userSignal": {"oaid": "", "vaid": "", "userId": self._user_id},
+            "environmentSignal": environment,
+            "timeSignal": {
+                "clientTs": str(int(datetime.now(timezone.utc).timestamp() * 1000)),
+                "timeZone": "中国标准时间",
+            },
+            "eventSignal": event,
+        }
+        payload, _headers = await self._request_json(
+            "POST",
+            self._host + path,
+            params={
+                "version": "25000031",
+                "appkey": "yellowpage",
+                "yellowpage_encparam": encrypted_path,
+                "sign": signature,
+                "_encparam": encrypted_path,
+            },
+            headers={
+                "Content-Type": "application/json",
+                "Cookie": f"serviceToken={self._token}; cUserId={self._user_id}",
+                "User-Agent": DEFAULT_USER_AGENT,
+            },
+            data=self._encrypt(json.dumps(wrapper, ensure_ascii=False, separators=(",", ":"))),
+        )
+        # 0 is the numeric success code. An explicit top-level error wins.
+        code = _first(payload, ("code", "error_code")) or _first(_mapping(payload.get("status")), ("code",))
+        if code != "0":
+            if code in {"4001", "401", "403"}:
+                raise CainiaoAuthError("小米会话失效或服务不接受当前会话")
+            raise CainiaoResponseError(f"小米业务接口失败：{code[:30] or '未知'}")
+        if isinstance(payload.get("data"), str) and payload["data"]:
+            try:
+                value = payload["data"].strip()
+                payload["data"] = json.loads(value if value.startswith("{") else self._decrypt(value))
+            except Exception as err:
+                raise CainiaoResponseError("小米返回数据解密失败") from err
+        return payload
+
+    async def _list(self) -> list[dict[str, Any]]:
+        payload = await self._post(
+            "/cpa/express/v2/getList",
+            {
+                "info": {
+                    "limit": 100,
+                    "phones": self._phones,
+                    "deletedMailNos": [],
+                    "modifiedMailNos": [],
+                }
+            },
+        )
+        data = _mapping(payload.get("data"))
+        for rows in (data.get("expressList"), _mapping(data.get("info")).get("list"), data.get("list")):
+            if isinstance(rows, list):
+                records = _list(rows)
+                if len(records) != len(rows) or (records and not any(
+                    _valid_tracking(_first(row, ("mailNo", "trackingNumber"))) for row in records
+                )):
+                    raise CainiaoResponseError("无法识别小米快递运单字段")
+                return records
+        raise CainiaoResponseError("未识别小米快递包裹列表")
+
+    async def async_validate(self) -> ProviderValidation:
+        await self._list()
+        return ProviderValidation(self.account_id, self.account_hint, self.credential_updates)
+
+    async def _detail(self, raw: dict[str, Any]) -> list[TrackingEvent]:
+        payload = await self._post(
+            "/cpa/express/v2/query",
+            {
+                "info": {
+                    "phones": self._phones,
+                    "cpCode": _first(raw, ("cpCode",)),
+                    "mailNo": _first(raw, ("mailNo", "trackingNumber")),
+                    "name": _first(raw, ("cpName", "shippingName", "name")),
+                    "provider": _first(raw, ("provider",)),
+                    "stateNum": raw.get("stateNum", 0),
+                    "logisticsUpdateTime": None,
+                    "phone": None,
+                    "queryChannel": None,
+                    "channel": "1",
+                }
+            },
+        )
+        data = _mapping(payload.get("data"))
+        rows = (
+            _list(data.get("details"))
+            or _list(data.get("traceList"))
+            or _list(data.get("traces"))
+            or _list(data.get("list"))
+            or _list(_mapping(data.get("info")).get("traceList"))
+        )
+        return [
+            TrackingEvent(
+                time=_first(item, ("time", "ftime", "timestamp")),
+                text=_first(item, ("desc", "text", "context", "content", "statusDesc", "info")),
+                location=_first(item, ("location", "address")),
+            )
+            for item in rows[:100]
+            if _first(item, ("desc", "text", "context", "content", "statusDesc", "info"))
+        ]
+
+    async def async_fetch_snapshot(
+        self,
+        account_name: str,
+        *,
+        detail_limit: int,
+    ) -> ParcelSnapshot:
+        rows = await self._list()
+        parcels: list[Parcel] = []
+        raw_by_tracking: dict[str, dict[str, Any]] = {}
+        for raw in rows:
+            tracking = _first(raw, ("mailNo", "trackingNumber"))
+            if not _valid_tracking(tracking):
+                continue
+            parcel = Parcel(
+                account_id=self.account_id,
+                account_name=account_name,
+                tracking_number=tracking,
+                source=self.platform,
+                carrier=_first(raw, ("cpName", "shippingName", "name")),
+                carrier_code=_first(raw, ("cpCode",)),
+                title=_first(raw, ("productName", "itemTitle")),
+                image_url=_find_image(raw),
+                raw_status=_first(raw, ("stateDesc", "statusDesc", "state")),
+                latest_event=_first(raw, ("latest", "lastTrace", "statusDesc")),
+                latest_time=_first(raw, ("logisticsUpdateTime", "updateTime", "time")),
+                pickup_code=_pickup_code(_first(raw, ("pickupCode", "code")), tracking),
+                pickup_station=_first(raw, ("stationName", "address")),
+                timeline=[
+                    TrackingEvent(time=_first(item, ("time", "ftime")), text=_first(item, ("desc", "text")))
+                    for item in _list(raw.get("details"))[:100] if _first(item, ("desc", "text"))
+                ],
+                last_seen_at=_now(),
+            )
+            parcel.refresh_status()
+            parcels.append(parcel)
+            raw_by_tracking[tracking] = raw
+        for parcel in [item for item in parcels if item.canonical_status not in COMPLETED_STATUSES][
+            : max(0, detail_limit)
+        ]:
+            try:
+                parcel.timeline = await self._detail(raw_by_tracking[parcel.tracking_number]) or parcel.timeline
+                parcel.refresh_status()
+            except CainiaoAuthError:
+                raise
+            except CainiaoError as err:
+                _LOGGER.debug("Unable to enrich Xiaomi parcel %s: %s", parcel.parcel_id, err)
+        return _snapshot(
+            self.platform,
+            self.account_id,
+            account_name,
+            parcels,
+        )
+
+
+class _ScriptCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_script = False
+        self.current: list[str] = []
+        self.scripts: list[str] = []
+        self.text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.casefold() == "script":
+            self.in_script = True
+            self.current = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.casefold() == "script" and self.in_script:
+            self.in_script = False
+            value = "".join(self.current).strip()
+            if value:
+                self.scripts.append(value)
+
+    def handle_data(self, data: str) -> None:
+        if self.in_script:
+            self.current.append(data)
+        elif data.strip():
+            self.text.append(data)
+
+
+class TaobaoClient(BaseProvider):
+    """Use the authenticated Cainiao MTOP parcel feed for a Taobao account."""
+
+    platform = PLATFORM_TAOBAO
+
+    def __init__(self, session: ClientSession, data: dict[str, Any]) -> None:
+        super().__init__(session)
+        self._cookie = str(data.get(CONF_COOKIE, "")).strip()
+        self._cainiao = CainiaoClient(session, self._cookie)
+        self.account_id, self.account_hint = _cookie_account(self.platform, self._cookie)
+
+    @property
+    def credential_updates(self) -> dict[str, str]:
+        return {CONF_COOKIE: self._cainiao.cookie_header}
+
+    async def async_validate(self) -> ProviderValidation:
+        """Require a real signed MTOP list call instead of accepting an empty HTML shell."""
+
+        await self._cainiao.async_validate()
+        return ProviderValidation(self.account_id, self.account_hint, self.credential_updates)
+
+    async def async_fetch_snapshot(
+        self,
+        account_name: str,
+        *,
+        detail_limit: int,
+    ) -> ParcelSnapshot:
+        snapshot = await self._cainiao.async_fetch_snapshot(
+            account_name,
+            detail_limit=detail_limit,
+        )
+        snapshot.account_id = self.account_id
+        snapshot.platform = self.platform
+        for parcel in snapshot.parcels:
+            parcel.account_id = self.account_id
+            parcel.source = self.platform
+        return snapshot
+
+
+def _render_jd(cookies: dict[str, str], detail_limit: int) -> dict[str, Any]:
+    """One local worker with an isolated temporary profile and no listening port."""
+    if not sys.platform.startswith("linux"):
+        return {}
+    try:
+        if not Path("/usr/bin/chromium").is_file() or not Path("/usr/bin/python3").is_file():
+            return {}
+        privileges = {}
+        if os.geteuid() == 0:
+            import pwd
+            account = pwd.getpwnam("nobody")
+            privileges = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
+        # The integration may live under /root, inaccessible to the worker.
+        # The command only contains static source. Account data is piped on stdin.
+        worker = Path(__file__).with_name("jd_render.py").read_text(encoding="utf-8")
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", "-c", worker], cwd="/tmp", timeout=55,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, **privileges,
+            input=json.dumps({"cookies": cookies, "limit": max(0, detail_limit)}).encode(),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+        )
+        if result.returncode == 0 and len(result.stdout) < 1024 * 1024:
+            return _mapping(json.loads(result.stdout))
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        pass
+    return {}
+
+
+class WebOrderClient(BaseProvider):
+    """Read only the tracking fields exposed by the authenticated JD page."""
+
+    _urls = {
+        PLATFORM_JD: "https://trade.m.jd.com/order/orderlist_jdm.shtml",
+    }
+    _domains = {
+        PLATFORM_JD: ("jd.com",),
+    }
+
+    def __init__(self, session: ClientSession, platform: str, data: dict[str, Any]) -> None:
+        super().__init__(session)
+        self.platform = platform
+        self._cookie = str(data.get(CONF_COOKIE, "")).strip()
+        cookies = parse_cookie_header(self._cookie)
+        self._mobile = bool(cookies.get("pt_key") and cookies.get("pt_pin"))
+        self.account_id = web_account_id(platform, data)
+        if not self.account_id or not (self._mobile or cookies.get("thor")):
+            raise CainiaoAuthError("京东登录信息不完整")
+        self.account_hint = "京东账号"
+
+    @property
+    def credential_updates(self) -> dict[str, Any]:
+        return {CONF_COOKIE: self._cookie}
+
+    def _allowed_host(self, host: str | None) -> bool:
+        value = (host or "").casefold()
+        return any(value == domain or value.endswith("." + domain) for domain in self._domains[self.platform])
+
+    @staticmethod
+    def _json_values(scripts: list[str]) -> list[Any]:
+        values: list[Any] = []
+        decoder = json.JSONDecoder()
+        markers = ("__INITIAL_STATE__", "__NEXT_DATA__", "__PRELOADED_STATE__", "__DATA__", "rawData", "pageData")
+        for script in scripts[:100]:
+            if len(script) > 4_000_000:
+                continue
+            candidate = unescape(script).strip()
+            try:
+                values.append(json.loads(candidate))
+                continue
+            except json.JSONDecodeError:
+                pass
+            for marker in markers:
+                position = candidate.find(marker)
+                while position >= 0:
+                    start_positions = [
+                        index for index in (candidate.find("{", position), candidate.find("[", position)) if index >= 0
+                    ]
+                    if start_positions:
+                        try:
+                            value, _end = decoder.raw_decode(candidate[min(start_positions):])
+                            values.append(value)
+                        except json.JSONDecodeError:
+                            pass
+                    position = candidate.find(marker, position + len(marker))
+        return values
+
+    def _walk_rows(self, roots: list[Any], account_name: str) -> list[Parcel]:
+        parcels: dict[str, Parcel] = {}
+        stack: list[Any] = roots[:]
+        visited = 0
+        while stack and visited < 20_000:
+            value = stack.pop()
+            visited += 1
+            if isinstance(value, list):
+                stack.extend(value[:200])
+                continue
+            if not isinstance(value, dict):
+                continue
+            tracking = _first(value, _TRACKING_KEYS)
+            if _valid_tracking(tracking):
+                parcel = Parcel(
+                    account_id=self.account_id,
+                    account_name=account_name,
+                    tracking_number=tracking,
+                    source=self.platform,
+                    carrier=_first(value, ("companyName", "shippingName", "shipping_name", "expressCompanyName", "logisticsCompanyName", "cpName")),
+                    title=_first(value, ("itemTitle", "goodsName", "goods_name", "title", "productName")),
+                    image_url=_find_image(value),
+                    raw_status=_first(value, ("statusDesc", "stateDesc", "logisticsStatus", "latest", "trackInfo")),
+                    latest_event=_first(value, ("latestTrace", "trackInfo", "statusDesc")),
+                    latest_time=_first(value, ("updateTime", "statusTime", "time")),
+                    pickup_code=_pickup_code(_first(value, ("pickupCode", "pick_code", "pickUpCode")), tracking),
+                    pickup_station=_first(value, ("stationName", "pickupStation", "address")),
+                    last_seen_at=_now(),
+                )
+                parcel.refresh_status()
+                existing = parcels.get(tracking.upper())
+                if existing is None or sum(bool(item) for item in parcel.as_dict().values()) > sum(
+                    bool(item) for item in existing.as_dict().values()
+                ):
+                    parcels[tracking.upper()] = parcel
+            stack.extend(list(value.values())[:150])
+        return list(parcels.values())
+
+    async def _fetch(self, account_name: str) -> list[Parcel]:
+        url = LOGIN_PAGES[PLATFORM_JD]
+        agent = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+        if self._mobile:
+            url = self._urls[PLATFORM_JD]
+            agent = DEFAULT_USER_AGENT
+            # The H5 orders shell is served even to logged-out clients.
+            result, _ = await self._request_json(
+                "GET", "https://plogin.m.jd.com/cgi-bin/ml/islogin",
+                headers={"Cookie": self._cookie, "User-Agent": agent},
+            )
+            if str(result.get("islogin")) != "1":
+                if "islogin" not in result:
+                    raise CainiaoResponseError("无法确认京东登录状态")
+                raise CainiaoAuthError("京东手机会话失效")
+        try:
+            async with self._session.get(
+                url,
+                headers={
+                    "Cookie": self._cookie,
+                    "User-Agent": agent,
+                    "Accept": "text/html,application/xhtml+xml,application/json",
+                },
+                allow_redirects=False,
+            ) as response:
+                raw = await response.read()
+                final = urlparse(str(response.url))
+                if 300 <= response.status < 400:
+                    target = urlparse(response.headers.get("Location", ""))
+                    if target.hostname in {"passport.jd.com", "plogin.m.jd.com"}:
+                        raise CainiaoAuthError("京东会话过期")
+                    raise CainiaoVerificationRequired("请在京东订单页确认访问")
+                if not self._allowed_host(final.hostname):
+                    raise CainiaoAuthError(f"{provider_name(self.platform)}登录已失效")
+                if response.status in (401, 403):
+                    raise CainiaoAuthError(f"{provider_name(self.platform)}登录已失效或需要验证")
+                if response.status < 200 or response.status >= 300:
+                    raise CainiaoConnectionError(f"{provider_name(self.platform)}订单页 HTTP {response.status}")
+        except CainiaoError:
+            raise
+        except (ClientError, TimeoutError) as err:
+            raise CainiaoConnectionError(f"连接{provider_name(self.platform)}订单页失败") from err
+        if len(raw) > 8 * 1024 * 1024:
+            raise CainiaoResponseError("订单页面超过大小限制")
+        text = raw.decode(response.charset or "utf-8", errors="replace")
+        prefix = text[:50_000]
+        if re.search(r"安全验证|请完成验证|访问受限", prefix):
+            raise CainiaoVerificationRequired(f"{provider_name(self.platform)}要求安全验证")
+        if not self._mobile and not re.search(r"orderList|我的订单|订单列表|order-tb", text, re.I):
+            raise CainiaoResponseError("京东未返回订单页")
+        if re.search(r"passport|login|登录", final.path, re.IGNORECASE) and not re.search(r"我的订单|订单列表", prefix):
+            raise CainiaoAuthError(f"{provider_name(self.platform)}登录已失效")
+        collector = _ScriptCollector()
+        collector.feed(text)
+        parcels = self._walk_rows(self._json_values(collector.scripts), account_name)
+        seen = {item.tracking_number.upper() for item in parcels}
+        body_text = " ".join(collector.text)[:250_000]
+        pattern = re.compile(r"(?:物流单号|运单号码?|快递单号|快递号码?|运单编号|配送单号)\s*[:：]?\s*([A-Za-z0-9-]{8,48})")
+        for match in pattern.finditer(body_text):
+            tracking = match.group(1)
+            if tracking.upper() in seen or not _valid_tracking(tracking):
+                continue
+            parcel = Parcel(
+                account_id=self.account_id,
+                account_name=account_name,
+                tracking_number=tracking,
+                source=self.platform,
+                last_seen_at=_now(),
+            )
+            parcel.refresh_status()
+            parcels.append(parcel)
+            seen.add(tracking.upper())
+        return parcels
+
+    def _rendered_snapshot(
+        self, result: dict[str, Any], account_name: str
+    ) -> ParcelSnapshot | None:
+        """Keep visible orders without a waybill separate from shipment counts."""
+        if result.get("state") not in {"orders", "empty"}:
+            return None
+        rows = _list(result.get("rows"))
+        if not rows and result["state"] != "empty":
+            return None
+        parcels: dict[str, Parcel] = {}
+        untracked = []
+        completed = unresolved = 0
+        for row in rows:
+            status = _first(row, ("status",))
+            terminal = status in {"已完成", "已签收", "已收货", "交易成功", "已评价", "待评价"}
+            completed += int(terminal)
+            numbers = [v for v in row.get("codes", []) if isinstance(v, str) and _valid_tracking(v)]
+            title = _first(row, ("title",))
+            image = _find_image({"imageUrl": row.get("image")})
+            date = _first(row, ("date",))
+            if not numbers:
+                if not terminal and status not in {"已取消", "交易关闭", "待付款", "等待付款"}:
+                    unresolved += 1
+                untracked.append({"title": title, "image_url": image, "status": status, "date": date})
+                continue
+            for number in numbers:
+                if number.upper() in parcels:
+                    continue
+                event = _first(row, ("event",))
+                parcel = Parcel(
+                    account_id=self.account_id, account_name=account_name,
+                    tracking_number=number, source=self.platform, title=title,
+                    carrier=_first(row, ("carrier",)), image_url=image,
+                    raw_status="已签收" if terminal else (
+                        "运输中" if status in {"待收货", "等待收货", "已发货"} else status
+                    ),
+                    latest_event=event or status, last_seen_at=_now(),
+                )
+                parcel.refresh_status()
+                parcels[number.upper()] = parcel
+        snapshot = _snapshot(
+            self.platform, self.account_id, account_name, list(parcels.values()),
+            partial=bool(unresolved),
+            warning=(f"京东有 {unresolved} 笔订单未显示运单号，暂未计入包裹。" if unresolved else ""),
+        )
+        snapshot.order_summary = {
+            "visible": len(rows), "completed": completed,
+            "without_tracking": len(untracked), "unresolved": unresolved,
+        }
+        snapshot.untracked_orders = untracked
+        return snapshot
+
+    async def async_validate(self) -> ProviderValidation:
+        await self._fetch(provider_name(self.platform) + "账号")
+        return ProviderValidation(self.account_id, self.account_hint, {CONF_COOKIE: self._cookie})
+
+    async def async_fetch_snapshot(
+        self,
+        account_name: str,
+        *,
+        detail_limit: int,
+    ) -> ParcelSnapshot:
+        parcels = await self._fetch(account_name)
+        if not parcels and not self._mobile:
+            rendered = await asyncio.to_thread(_render_jd, parse_cookie_header(self._cookie), detail_limit)
+            snapshot = self._rendered_snapshot(rendered, account_name)
+            if snapshot is not None:
+                return snapshot
+        return _snapshot(
+            self.platform,
+            self.account_id,
+            account_name,
+            parcels,
+            partial=True,
+            warning=(
+                "仅显示京东网页中可读取的运单，可能有遗漏。"
+                if parcels else "京东登录已验证，网页未提供可读取的运单，数量暂时未知。"
+            ),
+        )
+
+
+def create_provider_client(
+    session: ClientSession,
+    platform: str,
+    data: dict[str, Any],
+) -> ParcelProvider:
+    """Build the provider client for one Home Assistant config entry."""
+
+    if platform == PLATFORM_CAINIAO:
+        return CainiaoClient(session, str(data.get(CONF_COOKIE, "")))
+    if platform == PLATFORM_TAOBAO:
+        return TaobaoClient(session, data)
+    if platform == PLATFORM_JD:
+        return WebOrderClient(session, platform, data)
+    if platform == PLATFORM_PDD:
+        return PinduoduoClient(session, data)
+    if platform == PLATFORM_FENGCHAO:
+        return FengchaoClient(session, data)
+    if platform == PLATFORM_XIAOMI:
+        return XiaomiClient(session, data)
+    raise CainiaoResponseError(f"不支持的平台：{platform}")
+
+
+async def async_validate_provider(
+    session: ClientSession,
+    platform: str,
+    data: dict[str, Any],
+) -> ProviderValidation:
+    """Validate provider credentials and normalize data for a config entry."""
+
+    client = create_provider_client(session, platform, data)
+    if isinstance(client, CainiaoClient):
+        result = await client.async_validate()
+        return ProviderValidation(
+            result.account_id,
+            result.account_hint,
+            {CONF_COOKIE: result.cookie},
+        )
+    return await client.async_validate()
