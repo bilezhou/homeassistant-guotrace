@@ -76,6 +76,9 @@ const signed = {
 const signedHTML = card._renderParcel(signed);
 assert.ok(signedHTML.includes("顺丰速运"));
 assert.ok(signedHTML.includes("已签收") && !signedHTML.includes("SIGN"));
+const collectedHTML = card._renderParcel({...signed,canonical_status:"picked_up",pickup_code:"OLD_CODE",pickup_station:"示例驿站"});
+assert.ok(collectedHTML.includes("已取件") && !collectedHTML.includes("OLD_CODE"));
+assert.ok(collectedHTML.includes('datetime="2026-11-23T02:10:00.000Z"'));
 assert.ok(signedHTML.includes('datetime="2026-11-22T11:27:36.000Z"'));
 assert.ok(signedHTML.includes('title="签收时间 '));
 const undated = card._renderParcel({canonical_status:"delivered", last_seen_at:signed.last_seen_at});

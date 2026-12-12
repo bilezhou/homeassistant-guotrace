@@ -177,3 +177,42 @@ def test_bad_page_does_not_erase_all_parcels(client, monkeypatch):
     api = importlib.import_module(type(client).__module__)
     with pytest.raises(api.CainiaoResponseError):
         asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))
+
+
+def test_taobao_station_collection_counts_with_stale_codes(qr_login, monkeypatch):
+    providers = importlib.import_module(f"{qr_login.__package__}.providers")
+    tb = providers.TaobaoClient(None, {"cookie": "unb=demo"})
+    messages = ["您已取件", "菜鸟驿站取件完成", "包裹已被取走", "驿站代签收，请取件"]
+    rows = [{
+        "mailNo": f"SAMPLE80000{i}", "logisticsStatusDesc": "待取件",
+        "lastLogisticDetail": msg, "packageStation": {"authCode": "EXAMPLE"},
+        "logisticsGmtModified": "2025-04-15 10:00:00",
+    } for i, msg in enumerate(messages)]
+
+    async def fake_list(*args, **kwargs):
+        return {"data": {"packages": rows}}
+
+    monkeypatch.setattr(tb._cainiao, "_async_call", fake_list)
+    snapshot = asyncio.run(tb.async_fetch_snapshot("demo", detail_limit=0))
+    assert snapshot.counts["ready_for_pickup"] == 1
+    assert snapshot.counts["picked_up"] == snapshot.counts["completed"] == 3
+    assert snapshot.parcels[-1].canonical_status.value == "ready_for_pickup"
+    assert snapshot.parcels[-1].as_dict()["pickup_code"] == "EXAMPLE"
+    assert all(not p.as_dict()["pickup_code"] for p in snapshot.parcels[:3])
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("time", ["", "2025-04-15 11:00:00"])
+def test_station_detail_does_not_undo_later_recipient_pickup(client, cached, time):
+    parcel = client._parse_package({
+        "mailNo": "SAMPLE800000", "logisticsStatusDesc": "已签收",
+        "signedDate": "2025-04-15 09:00:00",
+        "lastLogisticDetail": "收件人已取件", "logisticsGmtModified": "2025-04-15 13:00:00",
+    }, "demo")
+    detail = client._parse_detail({"data": {"statusDesc": "待取件", "detailList": [
+        {"time": time, "desc": "包裹已由驿站代签收"},
+    ]}})
+    client._apply_detail(parcel, detail, cached=cached)
+    assert parcel.canonical_status.value == "picked_up"
+    assert parcel.latest_event == "收件人已取件"
+    assert parcel.latest_time == "2025-04-15T13:00:00+08:00"

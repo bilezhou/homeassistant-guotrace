@@ -33,6 +33,7 @@ from .models import (
     COMPLETED_STATUSES,
     Parcel,
     ParcelSnapshot,
+    ParcelStatus,
     TrackingEvent,
     newest_event,
 )
@@ -681,10 +682,16 @@ class CainiaoClient:
         parcel.estimated_delivery = parcel.estimated_delivery or str(detail.get("estimated_delivery") or "")
         timeline = detail.get("timeline")
         if isinstance(timeline, list) and all(isinstance(item, TrackingEvent) for item in timeline):
-            # A previous in-transit trace must not undo a newly signed list row.
             newest = newest_event(timeline)
+            # A station's signature can precede the recipient's collection by days.
+            # An older or undated station trace must not reopen a collected parcel.
+            collected = parcel.canonical_status == ParcelStatus.PICKED_UP
             listed_at = _parse_datetime(parcel.signed_time or parcel.latest_time)
+            if collected:
+                listed_at = _parse_datetime(parcel.latest_time) or listed_at
             traced_at = _parse_datetime(newest.time) if newest else None
+            if collected and (not traced_at or (listed_at and traced_at <= listed_at)):
+                return
             if listed_at and traced_at and traced_at < listed_at:
                 return
             if cached and parcel.raw_status and not traced_at:

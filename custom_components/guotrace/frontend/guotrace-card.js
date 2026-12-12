@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.7.6";
+const CARD_VERSION = "0.7.7";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -220,11 +220,12 @@ function canonicalStatus(parcel) {
 }
 
 function parcelTime(parcel) {
+  const latest = timestamp(parcel?.latest_time);
+  if (parcel?.canonical_status === "picked_up" && latest) return latest;
   if (canonicalStatus(parcel) === "delivered") {
     const completed = timestamp(parcel.signed_time) || timestamp(parcel.completed_at);
     if (completed) return completed;
   }
-  const latest = timestamp(parcel?.latest_time);
   if (latest) return latest;
   const timeline = Array.isArray(parcel?.timeline) ? parcel.timeline : [];
   return timeline.reduce((max, event) => Math.max(max, timestamp(event.time)), 0);
@@ -1244,8 +1245,9 @@ class GuoTraceCard extends HTMLElement {
     const carrier = normalizedText(parcel.carrier || parcel.company || parcel.company_name);
     const latest = eventText(parcel.latest_event || parcel.latest || parcel.raw_status) || "等待物流更新";
     const location = normalizedText(parcel.latest_location || parcel.location);
-    const signed = status === "delivered" && timestamp(parcel.signed_time) > 0;
-    const statusLabel = parcel.canonical_status === "picked_up" ? "已取件" : signed ? "已签收" : meta.label;
+    const collected = parcel.canonical_status === "picked_up";
+    const signed = status === "delivered" && !collected && timestamp(parcel.signed_time) > 0;
+    const statusLabel = collected ? "已取件" : signed ? "已签收" : meta.label;
     const latestTime = parcelTime(parcel);
     const timeLabel = signed ? "签收时间" : "物流更新时间";
     const eta = normalizedText(parcel.estimated_delivery || parcel.eta);
@@ -1283,7 +1285,7 @@ class GuoTraceCard extends HTMLElement {
     const latestTimeBlock = this._config.show_latest_time && latestTime
       ? `<time class="latest-time" datetime="${new Date(latestTime).toISOString()}" title="${timeLabel} ${escapeHTML(new Date(latestTime).toLocaleString("zh-CN", {hour12:false}))}">${escapeHTML(formatDateTime(latestTime))}</time>`
       : "";
-    const pickup = this._config.show_pickup && (station || pickupCode)
+    const pickup = this._config.show_pickup && status !== "delivered" && (station || pickupCode)
       ? `<div class="pickup"><span class="pickup-icon" aria-hidden="true">⌂</span><span>${station ? escapeHTML(station) : "待取包裹"}</span>${pickupCode ? `<strong aria-label="取件码 ${escapeHTML(pickupCode)}">${escapeHTML(pickupCode)}</strong>` : ""}</div>`
       : "";
     const latestEvent = this._config.show_event

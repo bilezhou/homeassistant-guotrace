@@ -57,20 +57,42 @@ _PICKUP_EXCLUSIONS = (
     "未取件",
     "预约取件",
     "上门取件",
+    "未完成取件",
+    "取件未完成",
+    "未成功取件",
+    "取件失败",
+    "取件取消",
+    "等待取件",
+    "取件完成后",
+    "取件成功后",
+    "取件成功前",
 )
 _PICKUP_CONFIRMATIONS = (
+    "您已取件",
+    "您已经取件",
+    "您已成功取件",
+    "您已取走",
     "本人已取件",
-    "本人取件",
     "收件人已取",
-    "收件人取件",
     "用户已取件",
-    "用户取件",
+    "用户已取走",
     "取件成功",
+    "取件完成",
+    "已完成取件",
     "已从代收点取出",
     "已从驿站取出",
+    "已从菜鸟驿站取出",
     "已从快递柜取出",
+    "已从自提点取出",
     "包裹已取出",
+    "包裹已取走",
+    "包裹已被取走",
+    "快件已被取走",
     "已领取",
+    "已被领取",
+)
+_PICKUP_AT_STATION = re.compile(
+    r"(?:您|收件人|用户|本人)已在.{0,40}(?:驿站|代收点|自提点|快递柜|自提柜)完成取件"
 )
 _RETURN_TERMS = (
     "退回",
@@ -194,10 +216,22 @@ def _contains(text: str, terms: Iterable[str]) -> bool:
 def confirms_recipient_pickup(text: str) -> bool:
     """Return True only for an unequivocal recipient collection event."""
 
-    value = text.strip()
-    if not value or _contains(value, _PICKUP_EXCLUSIONS):
-        return False
-    return _contains(value, _PICKUP_CONFIRMATIONS)
+    for clause in re.split(r"[，,。；;！!\n]", text):
+        value = clause.strip()
+        if not value or value.startswith(("如", "若", "假如", "请", "等待")):
+            continue
+        if _contains(value, _PICKUP_EXCLUSIONS) or _contains(
+            value, ("快递员", "快递小哥", "揽收员", "商家", "寄件人", "骑手")
+        ):
+            continue
+        if value in {
+            "本人取件", "用户取件", "收件人取件", "已取件", "已取走", "完成取件",
+            "菜鸟驿站完成取件", "驿站完成取件",
+        }:
+            return True
+        if _contains(value, _PICKUP_CONFIRMATIONS) or _PICKUP_AT_STATION.search(value):
+            return True
+    return False
 
 
 def is_station_arrival(text: str) -> bool:
@@ -404,7 +438,9 @@ class Parcel:
             "latest_time": self.latest_time,
             "estimated_delivery": self.estimated_delivery,
             "signed_time": self.signed_time,
-            "pickup_code": self.pickup_code if include_sensitive else "",
+            "pickup_code": (
+                self.pickup_code if include_sensitive and self.canonical_status not in COMPLETED_STATUSES else ""
+            ),
             "pickup_station": self.pickup_station,
             "timeline": [item.as_dict() for item in self.timeline],
             "first_seen_at": self.first_seen_at,
