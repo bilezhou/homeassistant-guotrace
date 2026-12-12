@@ -10,7 +10,7 @@
   <p><a href="#安装">安装</a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/automation.md">取件提醒</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 </div>
 
-**v0.8.2** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
+**v0.8.3** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
 
 出门前看一眼待取件数，回家时顺路把包裹带上。家人用不同平台下单，可以在一张卡片上看物流。同一运单在「全部账号」只算一件，切换到具体账号时只看该账号的记录。
 
@@ -59,7 +59,7 @@
 2. 以 `/config` 为例，确认文件路径是 `/config/custom_components/guotrace/manifest.json`，避免多套一层文件夹。
 3. 重启 Home Assistant，再继续[添加账号](#添加账号)。
 
-**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.2`。回退前可将 `summary` 卡片改回 `overview`。
+**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.3`。回退前可将 `summary` 卡片改回 `overview`。
 
 ## 添加账号
 
@@ -69,8 +69,8 @@
 
 | 平台 | 登录方式 | 数据范围与限制 |
 | --- | --- | --- |
-| 菜鸟 | 手机淘宝扫码或 Cookie | 包裹列表、商品图、取件信息、物流轨迹 |
-| 淘宝订单 | 手机淘宝扫码或 Cookie | 使用菜鸟物流数据，可与同一运单的菜鸟记录合并 |
+| 菜鸟 | 手机淘宝扫码或 Cookie | 包裹列表、商品图、取件信息、物流轨迹及平台返回的待发货订单 |
+| 淘宝订单 | 手机淘宝扫码或 Cookie | 使用菜鸟物流数据，无运单的待发货订单单独显示，生成运单后按订单关联去重 |
 | 京东订单 | 官网登录后导入订单页请求或 Cookie | 实验功能。仅统计能读取运单号的记录，订单页可能只提供部分历史 |
 | 拼多多 | 官网登录后导入订单页请求、Cookie 或访问令牌 | 完整会话可查询驿站和订单首屏，单独的令牌仅查询驿站 |
 | 丰巢 | 手机号和短信验证码 | 柜机待取包裹及取件信息 |

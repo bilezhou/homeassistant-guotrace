@@ -475,9 +475,62 @@ class CainiaoClient:
             raise CainiaoResponseError("未找到包裹列表字段，接口结构可能已变化")
         return AccountValidation(self.account_id, self.account_hint, self.cookie_header)
 
+    @staticmethod
+    def _order_key(raw: dict[str, Any]) -> str:
+        """Stable across Cainiao/Taobao views of the same purchase."""
+        nested = _list(raw.get("guoguoBizPackInfoList"))
+        for field in ("tradeId", "orderId", "orderCode", "packageId"):
+            for row in (raw, *nested[:1]):
+                value = _first(row, (field,))
+                if value and value.lower() not in {"0", "-1", "null", "none", "undefined"}:
+                    return sha256(f"guotrace-order:{field}:{value}".encode()).hexdigest()
+        return ""
+
+    @classmethod
+    def _pending_order(cls, raw: dict[str, Any]) -> dict[str, str] | None:
+        """Recognize a real pre-shipment order, never a generic malformed parcel."""
+        key = cls._order_key(raw)
+        status = _cainiao_status(raw).strip()
+        if not key or status.upper() not in {
+            "已下单", "待发货", "未发货", "等待发货", "等待卖家发货", "等待商家发货",
+            "买家已付款", "买家已付款，等待卖家发货", "CREATE", "WAIT_SEND",
+            "WAIT_SELLER_SEND_GOODS", "PENDING_SHIPMENT",
+        }:
+            return None
+        state = _first(raw, ("tradeStatus", "orderStatus", "logisticsStatus")).upper()
+        if state in {"CANCEL", "CANCELLED", "TRADE_CLOSED", "REFUNDED", "TRADE_FINISHED"}:
+            return None
+        items = _list(raw.get("packageItem"))
+        goods = items[0] if items else {}
+        nested = _list(raw.get("guoguoBizPackInfoList"))
+        title = _first(goods, ("itemTitle", "item_title", "goodsName", "title")) or _first(
+            _mapping(raw.get("featureObj")), ("recommendPackageTitle",)
+        ) or _first(raw, ("itemTitle", "goodsName"))
+        source = _first(raw, ("pkgSourceDesc", "orderSource"))
+        if not title and not source and not _first(raw, ("tradeId", "orderId")):
+            return None
+        date = _cainiao_time(raw, ("orderCreateTime", "tradeCreateTime", "createTime"))
+        if not date and nested:
+            date = _cainiao_time(nested[0], ("orderCreateTime", "gmtCreate"))
+        if not date:
+            date = _cainiao_time(raw, ("logisticsGmtCreated", "gmtCreate"))
+        return {
+            "order_key": key,
+            "title": title or "待发货订单",
+            "source": "taobao" if source in {"淘宝", "天猫", "淘宝订单", "TAOBAO", "TMALL"} else "cainiao",
+            "image_url": _find_image(items, cainiao=True) or _find_image(raw, cainiao=True),
+            "status": "已下单" if status.upper() in {"CREATE", "已下单"} else "待发货",
+            "date": date,
+            "kind": "pending_shipment",
+        }
+
     def _parse_package(self, raw: dict[str, Any], account_name: str) -> Parcel | None:
         tracking = _first(raw, ("mailNo", "mail_no", "trackingNumber", "waybillNo"))
-        if not _MAIL_RE.fullmatch(tracking) or not any(char.isdigit() for char in tracking):
+        if (
+            not _MAIL_RE.fullmatch(tracking)
+            or not any(char.isdigit() for char in tracking)
+            or tracking in {_first(raw, ("tradeId",)), _first(raw, ("orderId",))}
+        ):
             return None
         station = _mapping(raw.get("packageStation"))
         feature = _mapping(raw.get("feature"))
@@ -519,6 +572,7 @@ class CainiaoClient:
             account_name=account_name,
             tracking_number=tracking,
             source=SOURCE_CAINIAO,
+            order_key=self._order_key(raw),
             carrier=carrier,
             carrier_code=carrier_code,
             title=title,
@@ -718,6 +772,8 @@ class CainiaoClient:
 
         parcels: list[Parcel] = []
         seen: set[str] = set()
+        pending: dict[str, dict[str, str]] = {}
+        shipped: set[str] = set()
         partial = False
         warning = ""
         for page in range(1, 11):
@@ -753,13 +809,18 @@ class CainiaoClient:
                 partial = True
                 warning = "平台提前返回了空页，部分历史记录可能缺失。"
                 break
-            size_before = len(seen)
+            size_before = len(seen) + len(pending)
             skipped = len(entries) != len(entries_value)
             for raw in entries:
                 parcel = self._parse_package(raw, account_name)
                 if parcel is None:
-                    skipped = True
+                    if order := self._pending_order(raw):
+                        pending.setdefault(order["order_key"], order)
+                    else:
+                        skipped = True
                     continue
+                if parcel.order_key:
+                    shipped.add(parcel.order_key)
                 key = parcel.tracking_number.upper()
                 if key in seen:
                     continue
@@ -776,8 +837,8 @@ class CainiaoClient:
                 total_pages = 1
                 partial = True
                 warning = "平台未提供有效页数，仅显示已读取的页面。"
-            if entries and len(seen) == size_before:
-                if not seen:
+            if entries and len(seen) + len(pending) == size_before:
+                if not seen and not pending:
                     raise CainiaoResponseError("包裹列表中没有可识别的运单")
                 partial = True
                 warning = "平台返回重复或无效分页，部分历史记录可能缺失。"
@@ -817,12 +878,16 @@ class CainiaoClient:
                 attempted += 1
             self._detail_cursor = (cursor + attempted) % len(candidates)
 
+        untracked = [order for key, order in pending.items() if key not in shipped]
+        untracked.sort(key=lambda row: row["date"], reverse=True)
         updated_at = datetime.now(timezone.utc).isoformat()
         return ParcelSnapshot(
             account_id=self.account_id,
             account_name=account_name,
             parcels=parcels,
             updated_at=updated_at,
+            untracked_orders=untracked,
+            order_summary={"without_tracking": len(untracked)} if untracked else {},
             partial=partial,
             warning=warning,
         )

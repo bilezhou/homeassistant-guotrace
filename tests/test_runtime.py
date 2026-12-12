@@ -360,3 +360,55 @@ async def test_provider_details_from_completed_pdd_xiaomi_and_jd(runtime):
     assert rows[0].timeline[0].text == "sent"
     assert await jd.async_timeline("SAMPLE12345") is None
     assert p._embedded_timeline({"children": [{"traces": [{"text": "another order"}]}]}) == []
+
+
+@pytest.mark.asyncio
+async def test_pending_order_visibility_scope_and_shipping_transition(runtime):
+    domain = {runtime.DATA_COORDINATORS: {}}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain}, bus=MagicMock())
+    vis = runtime.visibility
+    hidden = domain[vis.DATA_VISIBILITY] = vis.Visibility(hass)
+    hidden._store.async_save = AsyncMock()
+    key = "a" * 64
+    for name in ("one", "two"):
+        data = snapshot(runtime, name)
+        data.parcels = []
+        data.untracked_orders = [{"title": "private", "order_key": key, "kind": "pending_shipment"}]
+        domain[runtime.DATA_COORDINATORS][name] = SimpleNamespace(data=data, last_update_success=True)
+    conn = MagicMock()
+    conn.user.is_admin = False
+
+    async def packages(**extra):
+        await runtime.websocket.websocket_packages(hass, conn, {"id": 1, **extra})
+        return conn.send_result.call_args.args[1]
+
+    both = await packages()
+    assert both["counts"]["total"] == 0
+    assert [len(a["untracked_orders"]) for a in both["accounts"]] == [1, 0]
+    assert key not in json.dumps(both)
+    assert (await packages(entry_ids=["two"]))["accounts"][0]["untracked_orders"]
+    summary = await packages(summary_only=True)
+    assert summary["pending_orders"] == 1 and "private" not in json.dumps(summary)
+    conn.user.is_admin = True
+    order = (await packages())["accounts"][0]["untracked_orders"][0]
+    assert order["visibility_id"] == key and "order_key" not in order
+    change = {"id": 2, "action": "hide", "keys": [key]}
+    await runtime.websocket.websocket_visibility(hass, conn, change)
+    assert (await packages(summary_only=True))["pending_orders"] == 0
+    assert "private" not in json.dumps((await packages())["hidden_items"])
+    second = domain[runtime.DATA_COORDINATORS]["two"].data
+    parcel = snapshot(runtime, "two").parcels[0]
+    parcel.order_key = key
+    second.parcels = [parcel]
+    second.untracked_orders = []
+    assert not (await packages())["packages"]
+    await runtime.websocket.websocket_timeline(
+        hass, conn, {"id": 3, "entry_id": "two", "parcel_id": parcel.parcel_id}
+    )
+    assert conn.send_result.call_args.args[1]["state"] == "missing"
+    await runtime.websocket.websocket_visibility(
+        hass, conn, {**change, "action": "restore", "entry_ids": ["two"]}
+    )
+    after = await packages()
+    assert after["counts"]["total"] == 1 and key not in json.dumps(after)
+    assert not any(a["untracked_orders"] for a in after["accounts"])

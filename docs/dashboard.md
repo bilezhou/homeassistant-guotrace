@@ -90,14 +90,25 @@ image_size: 68
 title_lines: 1
 event_lines: 1
 show_account: false
+account_selector: name
 show_pickup: false
 show_tracking: false
 show_location: false
 show_timeline: false
-show_untracked_orders: false
+show_untracked_orders: true
 ```
 
 `card_height` 限制包裹列表的最大高度，单位为像素，标题和筛选栏另计。设为 `0` 可以随内容展开。想在卡片上显示物流弹窗入口，把 `show_timeline` 改成 `true`。共用屏幕上可将 `show_images` 和 `show_event` 设为 `false`，隐藏商品图和物流正文。
+
+首页示例在下拉框显示账号昵称，包裹行里省略昵称。家人共用的屏幕可以把 `account_selector` 改为 `number`，只显示平台和编号。账号首次同步失败时，如果 HA 仍提供该设备的名称，下拉框会保留名称并标记「未同步」。切换到该账号会显示检查提示。
+
+### 已下单，暂时没有运单号
+
+打开「单独显示待发货和暂无运单号的订单」，在「全部」或「概览」里查看。菜鸟或淘宝返回的待发货订单默认展开，显示平台提供的商品图、标题、状态和下单时间。可按账号筛选或搜索商品。京东无运单号的订单另列，可展开查看。仅统计卡片只显示待发货订单笔数。
+
+- 订单按笔展示，运单按件统计。这些订单不增加在途、待取和传感器的包裹数。平台返回同一订单的运单后，匹配到的待发货条目自动移除。
+- 数据来自平台返回的物流列表，未进入该列表的淘宝订单暂时看不到。平台缺少关联标识时，可能无法自动去重。
+- 管理员可在完整版卡片里隐藏待发货订单。发货后若能匹配到同一订单，运单也会隐藏。点「已隐藏」可恢复，平台订单保持原样。
 
 ### 侧边栏没有裹迹
 
@@ -131,7 +142,7 @@ title: 我家的包裹
 2. 查找 `/guotrace/guotrace-card.js`。如果缺少，点击 **添加资源**，类型选择 **JavaScript 模块**，网址填入下方地址。如果同一路径已有旧版本，编辑原记录即可，避免重复加载。
 
    ```text
-   /guotrace/guotrace-card.js?v=0.8.2
+   /guotrace/guotrace-card.js?v=0.8.3
    ```
 
 3. 保存后强制刷新页面，重新打开卡片。升级集成后，手动维护的地址请把 `v=` 后的版本号改为已安装的版本。
@@ -142,7 +153,7 @@ title: 我家的包裹
 如果已用 YAML 管理前端资源，将以下条目合并到现有的 `lovelace.resources` 列表，保留其他资源。保存后从仪表盘右上角菜单选择「重新加载资源」，再刷新页面。
 
 ```yaml
-- url: /guotrace/guotrace-card.js?v=0.8.2
+- url: /guotrace/guotrace-card.js?v=0.8.3
   type: module
 ```
 
@@ -162,7 +173,9 @@ title: 我家的包裹
 | --- | --- | --- |
 | `display_mode` | `auto` | `summary` 仅数量，`overview` 为概览，`full` 为完整页，自动模式下 `layout: list` 配合 `density: compact` 启用概览 |
 | `show_details` | `true` | 点击商品查看详情和轨迹。共享屏幕可关闭此项，同时关闭物流入口 `show_timeline` |
-| `show_account` | `true` | 关闭后隐藏昵称，账号选择器改用平台和序号 |
+| `show_account` | `true` | 显示包裹和账号状态中的昵称 |
+| `account_selector` | `auto` | 下拉框默认跟随 `show_account`。`name` 显示昵称，`number` 显示平台和编号，同名账号会加序号 |
+| `show_untracked_orders` | `true` | 单列菜鸟、淘宝待发货订单和京东无运单号订单 |
 | `completed_days` | `0` | 不限天数。填 `7` 只保留近 7 天的已完成包裹，进行中的包裹照常显示。完成时间不明的记录保留 |
 | `max_items` | `0` | 不限数量。填正整数可限制当前账号与状态筛选下的显示件数 |
 | `show_completed` | `true` | 关闭后隐藏已完成组 |

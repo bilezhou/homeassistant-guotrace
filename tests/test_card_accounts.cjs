@@ -342,7 +342,7 @@ test("summary requests counts only and discards stale or unexpected details", as
   const view = freshCard();
   const calls = [];
   const response = {
-    summary_only: true, attention: 1, account_count: 2, retry_after: 0,
+    summary_only: true, pending_orders: 3, attention: 1, account_count: 2, retry_after: 0,
     counts: {total: 8, completed: 2, ready_for_pickup: 3, out_for_delivery: 1,
       in_transit: 1, exception: 0, unknown: 0, pending_shipment: 1, private: "SECRET"},
     packages: [{title:"SECRET"}], accounts:[{account_name:"SECRET"}],
@@ -365,6 +365,7 @@ test("summary requests counts only and discards stale or unexpected details", as
   assert.match(view.shadowRoot.innerHTML, /共 8 件 · 已完成 2 件/);
   assert.match(view.shadowRoot.innerHTML, /1 个账号需核对/);
   assert.match(view.shadowRoot.innerHTML, /待发货 1 件/);
+  assert.match(view.shadowRoot.innerHTML, /待发货订单 3 笔/);
   view._hass.callWS = async () => {throw new Error("SECRET");};
   await view._load();
   assert.match(view.shadowRoot.innerHTML, /显示上次统计/);
@@ -433,4 +434,81 @@ test("management controls require an administrator and respect account filters",
   assert.match(view._managementBar(),/已隐藏 · 1/);
   view.setConfig({display_mode:"summary"});
   assert.doesNotMatch(view.shadowRoot.innerHTML,/data-manage/);
+});
+
+
+{
+  const view = freshCard();
+  const config = {layout:"list", density:"compact", show_account:false, account_selector:"name"};
+  view.setConfig(config);
+  const order = {title:"test <item>",status:"已下单",source:"taobao",date:"2026-12-12",
+    image_url:url,kind:"pending_shipment",visibility_id:"hash"};
+  const accounts = ["a","b"].map(entry_id=>({entry_id,platform:"cainiao",account_name:"Family <1>",
+    untracked_orders:entry_id==="a" ? [order] : []}));
+  view._payload={accounts,packages:[]};
+  view._loaded=true;
+  view._render();
+  const html=()=>view.shadowRoot.innerHTML;
+  assert.match(html(),/菜鸟 · Family &lt;1&gt; \(1\)/);
+  assert.match(html(),/菜鸟 · Family &lt;1&gt; \(2\)/);
+  assert.ok(!html().replace(/<select[\s\S]*?<\/select>/g,"").includes("Family"));
+  assert.ok(html().includes("test &lt;item&gt;") && html().includes(url));
+  assert.match(html(),/淘宝 · 待发货 · 1 笔/);
+  assert.ok(!html().includes("京东已同步") && !html().includes('data-hide-order="hash"'));
+  assert.equal(view._statusCounts().all,0);
+  view._activeAccount="b";
+  view._render();
+  assert.ok(!html().includes("test &lt;item&gt;"));
+  view._activeAccount="all";
+  view.setConfig({...config,display_mode:"full",account_selector:"number"});
+  view._hass={user:{is_admin:true}};
+  view._render();
+  assert.ok(!html().includes("Family") && html().includes('data-hide-order="hash"'));
+  view._query="other";
+  view._render();
+  assert.ok(!html().includes("test &lt;item&gt;"));
+  view._query="";
+  view._activeStatus="pending_shipment";
+  view._render();
+  assert.ok(html().includes("test &lt;item&gt;"));
+  view.setConfig({...config,show_untracked_orders:false});
+  view._render();
+  assert.ok(!html().includes("test &lt;item&gt;"));
+  console.log("CARD_PENDING_ORDERS_AND_SELECTOR_NAMES_OK");
+}
+
+test("unavailable accounts keep their HA name without borrowing parcels or ignoring scope", async () => {
+  const view = freshCard();
+  const device = {name:"Offline & Co",config_entries:["b"],manufacturer:"GuoTrace Community",
+    model:"京东订单 parcel account",identifiers:[["guotrace","hidden-id"]]};
+  const a = {entry_id:"a",platform:"jd",account_name:"Online"};
+  let ready = false;
+  const hass = {states:{},devices:{device, duplicate:{...device}, unrelated:{...device,name:"Other",identifiers:[["other","x"]]},
+    disabled:{...device, name:"Disabled", config_entries:["d"],disabled_by:"user"}},
+    callWS:async msg=>{
+      const scoped=msg.entry_ids?.includes("b") && msg.entry_ids.length===1;
+      return {accounts:[...scoped?[]:[a], ...ready?[{...a,entry_id:"b",account_name:"Recovered"}]:[]],
+        packages:scoped?[]:[{entry_id:"a",canonical_status:"in_transit",title:"Only A"}]};
+    }};
+  view.setConfig({display_mode:"overview",show_account:false,account_selector:"name"});
+  view.hass=hass;
+  await view._load();
+  assert.equal(view._menuAccounts().length,2);
+  const html=()=>view.shadowRoot.innerHTML;
+  assert.match(html(),/京东订单 · Offline &amp; Co（未同步）/);
+  assert.doesNotMatch(html(),/hidden-id|Disabled|Other/);
+  await view._activateAccount("b");
+  assert.match(html(),/暂无同步数据/);
+  assert.match(html(),/<b>—<\/b>/);
+  assert.doesNotMatch(html(),/Only A/);
+  ready=true;
+  await view._load();
+  assert.match(html(),/Recovered/);
+  assert.doesNotMatch(html(),/未同步|Offline/);
+  ready=false;
+  view.setConfig({entry_ids:["a"]});
+  await view._load();
+  assert.doesNotMatch(html(),/Offline|未同步/);
+  view.setConfig({display_mode:"summary"});
+  assert.deepEqual(view._registeredAccounts(hass),[]);
 });

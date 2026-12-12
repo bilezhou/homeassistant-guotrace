@@ -416,6 +416,8 @@ class Parcel:
     timeline: list[TrackingEvent] = field(default_factory=list)
     first_seen_at: str = ""
     last_seen_at: str = ""
+    # Internal correlation only. Never send the source order number to the card.
+    order_key: str = ""
 
     @property
     def parcel_id(self) -> str:

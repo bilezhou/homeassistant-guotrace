@@ -16,6 +16,19 @@ from .models import PROBLEM_STATUSES, count_statuses, mask_tracking_number
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 
 
+def _hidden_orders(coordinators, hidden: frozenset[str]) -> dict[str, str]:
+    """Carry a hidden purchase over to all visible copies of its new waybill."""
+    if not hidden:
+        return {}
+    return {
+        shipment_key(parcel): parcel.order_key
+        for coordinator in coordinators.values()
+        if coordinator.data
+        for parcel in coordinator.data.parcels
+        if parcel.order_key in hidden
+    }
+
+
 def _completeness(package: dict[str, Any]) -> tuple[int, int, int]:
     status_weight = {
         "picked_up": 9,
@@ -128,6 +141,15 @@ async def websocket_packages(
     hidden = visibility.hidden if visibility else frozenset()
     manage = bool(visibility and connection.user.is_admin and not msg.get("summary_only"))
     hidden_items = {}
+    hidden_orders = _hidden_orders(coordinators, hidden)
+    shipped = {
+        parcel.order_key
+        for entry_id, coordinator in coordinators.items()
+        if entry_id in requested and coordinator.data
+        for parcel in coordinator.data.parcels
+        if parcel.order_key
+    }
+    pending_seen: set[str] = set()
     summary_only = msg.get("summary_only", False)
     account_rows: list[dict[str, Any]] = []
     package_rows: list[dict[str, Any]] = []
@@ -145,6 +167,7 @@ async def websocket_packages(
         visible = []
         for parcel in snapshot.parcels:
             key = shipment_key(parcel)
+            key = hidden_orders.get(key, key)
             if key in hidden:
                 if manage:
                     hidden_items.setdefault(
@@ -157,6 +180,29 @@ async def websocket_packages(
                     )
                 continue
             visible.append(parcel)
+        orders = []
+        for order in snapshot.untracked_orders:
+            order_key = order.get("order_key")
+            if not order_key:
+                if not summary_only:
+                    orders.append(order)
+                continue
+            if order_key in shipped or order_key in pending_seen:
+                continue
+            if order_key in hidden:
+                if manage:
+                    hidden_items.setdefault(order_key, {
+                        "visibility_id": order_key,
+                        "source": order.get("source", snapshot.platform),
+                        "masked_tracking_number": ("待发货订单 " + order.get("date", "")[:10]).strip(),
+                    })
+                continue
+            pending_seen.add(order_key)
+            if not summary_only:
+                info = {k: v for k, v in order.items() if k != "order_key"}
+                if manage:
+                    info["visibility_id"] = order_key
+                orders.append(info)
         health = {
             "partial": snapshot.partial,
             "stale": stale,
@@ -188,8 +234,11 @@ async def websocket_packages(
                 "updated_at": snapshot.updated_at,
                 "warning": warning,
                 "counts": count_statuses(visible),
-                "order_summary": snapshot.order_summary,
-                "untracked_orders": snapshot.untracked_orders,
+                "order_summary": (
+                    {**snapshot.order_summary, "without_tracking": len(orders)}
+                    if snapshot.untracked_orders else snapshot.order_summary
+                ),
+                "untracked_orders": orders,
             }
         )
         revision_parts.append(f"{entry_id}:{snapshot.revision}")
@@ -213,6 +262,7 @@ async def websocket_packages(
                 "summary_only": True,
                 "counts": count_statuses(package_rows),
                 "account_count": len(account_rows),
+                "pending_orders": len(pending_seen),
                 "attention": len(requested)
                 - len(account_rows)
                 + sum(
@@ -258,11 +308,15 @@ async def websocket_timeline(
             if coordinator.data
             else None
         )
-        if parcel and (not visibility or shipment_key(parcel) not in visibility.hidden):
+        def is_hidden() -> bool:
+            if not visibility or not parcel:
+                return False
+            key = shipment_key(parcel)
+            return key in visibility.hidden or key in _hidden_orders(coordinators, visibility.hidden)
+
+        if parcel and not is_hidden():
             result = await coordinator.async_timeline(msg["parcel_id"])
-        if coordinators.get(msg["entry_id"]) is not coordinator or (
-            visibility and parcel and shipment_key(parcel) in visibility.hidden
-        ):
+        if coordinators.get(msg["entry_id"]) is not coordinator or is_hidden():
             result = {"state": "missing"}
     connection.send_result(msg["id"], result)
 
@@ -288,17 +342,24 @@ async def websocket_visibility(
     coordinators = domain[DATA_COORDINATORS]
     keys = set(msg["keys"])
     valid = set()
+    linked = _hidden_orders(coordinators, visibility.hidden)
     for entry_id in set(msg.get("entry_ids") or coordinators):
         coordinator = coordinators.get(entry_id)
         if not coordinator or not coordinator.data:
             continue
+        if msg["action"] != "hide_exceptions":
+            valid.update(
+                order["order_key"] for order in coordinator.data.untracked_orders
+                if order.get("order_key")
+            )
         for parcel in coordinator.data.parcels:
             if (
                 msg["action"] == "hide_exceptions"
                 and parcel.canonical_status not in PROBLEM_STATUSES
             ):
                 continue
-            valid.add(shipment_key(parcel))
+            key = shipment_key(parcel)
+            valid.add(linked.get(key, key) if msg["action"] == "restore" else key)
     if not keys or not keys <= valid:
         connection.send_error(msg["id"], "changed", "包裹已变更，请刷新列表后重试")
         return

@@ -220,3 +220,69 @@ def test_station_detail_does_not_undo_later_recipient_pickup(client, cached, tim
     assert parcel.canonical_status.value == "picked_up"
     assert parcel.latest_event == "收件人已取件"
     assert parcel.latest_time == "2025-04-15T13:00:00+08:00"
+
+
+def _pending(trade="SYNTHETIC-ORDER-1"):
+    return {
+        "tradeId": trade,
+        "orderCode": "ORDER-CODE",
+        "logisticsStatus": "CREATE",
+        "logisticsStatusDesc": "已下单",
+        "pkgSourceDesc": "淘宝",
+        "packageItem": [{"itemPic": "i2/99/demo.jpg", "itemTitle": "模拟订单"}],
+        "guoguoBizPackInfoList": [{"orderCreateTime": "2026-12-12 18:30:00"}],
+        "receiverName": "PRIVATE",
+        "receiverTel": "PRIVATE",
+    }
+
+
+@pytest.mark.parametrize("taobao", [False, True])
+def test_pending_orders_without_waybills_are_not_parcels(client, monkeypatch, taobao):
+    provider = client
+    if taobao:
+        providers = importlib.import_module(
+            type(client).__module__.rsplit(".", 1)[0] + ".providers"
+        )
+        provider = providers.TaobaoClient(None, {"cookie": "unb=demo"})
+        client = provider._cainiao
+    pages = [
+        [_pending(), _pending()],
+        [{"mailNo": "TEST99999999", "tradeId": "shipped", "logisticsStatusDesc": "运输中"}],
+    ]
+
+    async def feed(api, params):
+        return {"data": {"packages": pages[params["currentPage"] - 1], "totalPage": len(pages)}}
+
+    monkeypatch.setattr(client, "_async_call", feed)
+    result = asyncio.run(provider.async_fetch_snapshot("demo", detail_limit=0))
+    assert not result.partial and result.counts["total"] == result.counts["in_transit"] == 1
+    assert result.order_summary["without_tracking"] == 1
+    (order,) = result.untracked_orders
+    assert order["title"] == "模拟订单" and order["status"] == "已下单"
+    assert order["date"] == "2026-12-12T18:30:00+08:00"
+    assert order["image_url"].endswith("/i2/99/demo.jpg")
+    assert "PRIVATE" not in json.dumps(order) and "SYNTHETIC" not in json.dumps(order)
+    pages[1][0]["tradeId"] = _pending()["tradeId"]
+    shipped = asyncio.run(provider.async_fetch_snapshot("demo", detail_limit=0))
+    assert shipped.counts["total"] == 1 and not shipped.untracked_orders
+    assert shipped.parcels[0].order_key == order["order_key"]
+    assert "order_key" not in shipped.parcels[0].as_dict()
+
+
+def test_only_pending_orders_no_tracking_requests(client, monkeypatch):
+    order = _pending()
+    order["mailNo"] = order["tradeId"]
+    api = AsyncMock(return_value={"data": {"packages": [order]}})
+    monkeypatch.setattr(client, "_async_call", api)
+    snapshot = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=12))
+    assert api.await_count == 1
+    assert not snapshot.partial and snapshot.counts["total"] == 0
+    assert len(snapshot.untracked_orders) == 1
+
+
+@pytest.mark.parametrize(
+    "status", ["已取消", "交易关闭", "已退款", "待付款", "已签收", "运输中", ""]
+)
+def test_not_every_missing_waybill_is_a_pending_order(client, status):
+    order = {**_pending(), "logisticsStatus": "", "logisticsStatusDesc": status}
+    assert client._pending_order(order) is None
