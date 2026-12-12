@@ -10,7 +10,8 @@ card.setConfig({});
 card._loaded=true;
 card._payload={accounts:[{entry_id:"c",account_name:"Cainiao",platform:"cainiao"},{entry_id:"d",account_name:"Second",platform:"taobao"},{entry_id:"j",account_name:"JD",platform:"jd",partial:true,warning:"no readable data",counts:{total:0}}],packages:[{entry_id:"c",source:"cainiao",account_name:"Cainiao",linked_accounts:[{entry_id:"c"},{entry_id:"d"}],canonical_status:"in_transit",title:"sample"}]};
 card._activeAccount="d";
-assert.equal(card._accountFilteredPackages().length,1);
+// A link to another account is not a substitute for that account's own record.
+assert.equal(card._accountFilteredPackages().length,0);
 card._render();
 assert.ok(!card.shadowRoot.innerHTML.includes("no readable data"));
 card._activeAccount="j";
@@ -156,8 +157,8 @@ console.log("CARD_OVERVIEW_AND_PRIVACY_OK");
   await small._load();
   await small._load(true);
   clearTimeout(small._feedbackTimer);
-  assert.deepEqual(calls,[{type:"guotrace/packages"},
-    {type:"guotrace/packages",refresh:true,refresh_entry_id:"j"}]);
+  assert.deepEqual(calls,[{type:"guotrace/packages",entry_ids:["j"]},
+    {type:"guotrace/packages",entry_ids:["j"],refresh:true,refresh_entry_id:"j"}]);
   console.log("CARD_MANUAL_SYNC_OK");
   recent.setConfig({statuses:["delivered"]});
   recent._hass = {callWS: async msg => {
@@ -169,4 +170,130 @@ console.log("CARD_OVERVIEW_AND_PRIVACY_OK");
   assert.equal(recent._visiblePackages().length, 127);
   assert.ok(recent._visiblePackages().some(p => p.canonical_status === "picked_up"));
   console.log("CARD_STATUS_GROUPS_OK");
+
+  // Same waybill, different metadata. Only the aggregate uses a representative.
+  const a = {entry_id:"a",platform:"cainiao",account_name:"Alias",updated_at:ago(2)};
+  const b = {entry_id:"b",platform:"cainiao",account_name:"Alias",updated_at:ago(1)};
+  const first = {...signed, entry_id:"a", tracking_number:"AB-123456", account_name:"Alias",
+    linked_accounts:[a],title:"FIRST_TITLE", image_url:url, pickup_code:"FIRST_CODE",
+    timeline:[{text:"FIRST_EVENT"}]};
+  const second = {entry_id:"b",tracking_number:"ab123456",account_name:"Alias",
+    linked_accounts:[b],title:"SECOND_TITLE",canonical_status:"ready_for_pickup",
+    carrier:"Express", pickup_code:"SECOND_CODE", timeline:[{text:"SECOND_EVENT"}]};
+  const own = {entry_id:"b",tracking_number:"AB123457",title:"ONLY_B",carrier:"Local",canonical_status:"in_transit"};
+  const combined = {accounts:[a,b],revision:"a:1|b:1",packages:[{...first,linked_accounts:[a,b]},own]};
+  const snapshots = {
+    a:{accounts:[a],revision:"a:1",packages:[first]},
+    b:{accounts:[b],revision:"b:1",packages:[second,own]},
+  };
+  const view = freshCard();
+  const messages = [];
+  view.setConfig({entry_ids:["a","b"]});
+  const receive = async msg => {
+    messages.push(msg);
+    return msg.entry_ids?.length === 1 ? snapshots[msg.entry_ids[0]] : combined;
+  };
+  view._hass = {callWS:receive};
+  await view._load();
+  const html = () => view.shadowRoot.innerHTML;
+  assert.equal(view._statusCounts().all,2);
+  assert.ok(html().includes("2 个账号可见") && html().includes("Alias (2)"));
+  view._activeStatus = "delivered";
+  view._query = "FIRST";
+  view._carrier = "顺丰速运";
+  view._feedback = "上一次提示";
+  let change, click;
+  view.shadowRoot.querySelector = sel => sel === ".account-select select" ?
+    {addEventListener:(event,handler) => {change = handler;}} : null;
+  view.shadowRoot.querySelectorAll = sel => sel === "[data-visibility]" ?
+    [{dataset:{visibility:"only"},addEventListener:(event,handler) => {click = handler;}}] : [];
+  Card.prototype._bindEvents.call(view);
+  const switching = change({currentTarget:{value:"b"}});
+  assert.ok(!html().includes("FIRST_") && !html().includes("上一次提示"));
+  await switching;
+  assert.deepEqual(messages,[{type:"guotrace/packages",entry_ids:["a","b"]},
+    {type:"guotrace/packages",entry_ids:["b"]}]);
+  assert.equal(view._latestUpdate(),b.updated_at);
+  assert.ok(html().includes('value="a"') && html().includes('value="b" selected'));
+  assert.ok(html().includes("SECOND_TITLE") && html().includes("SECOND_EVENT") && html().includes("SECOND_CODE"));
+  assert.ok(!html().includes("FIRST_") && !html().includes(url));
+  assert.equal(view._statusCounts().ready_for_pickup,1);
+  assert.equal(view._statusCounts().delivered,0);
+  assert.ok(html().includes("仅此账号 <b>1") && html().includes("多个账号可见 <b>1"));
+  click();
+  assert.deepEqual(view._visiblePackages(),[own]);
+  assert.equal(view._statusCounts().all,1);
+  view._visibility = "shared";
+  assert.deepEqual(view._visiblePackages(),[second]);
+  view._query = "FIRST";
+  assert.equal(view._statusCounts().all,0);
+  view._query = "";
+  view._carrier = "Local";
+  assert.equal(view._visiblePackages().length,0);
+  view._carrier = "";
+  await view._load(true);
+  clearTimeout(view._feedbackTimer);
+  assert.deepEqual(messages.slice(-2),[
+    {type:"guotrace/packages",entry_ids:["b"],refresh:true,refresh_entry_id:"b"},
+    {type:"guotrace/packages",entry_ids:["a","b"]}]);
+  await view._activateAccount("all");
+  assert.equal(view._statusCounts().all,2);
+  assert.equal(view._visibility,"all");
+  console.log("CARD_SAME_PLATFORM_ACCOUNT_SCOPES_OK");
+
+  let finish;
+  view._hass.callWS = () => new Promise(resolve => {finish=resolve;});
+  const oldLoad = view._activateAccount("a");
+  view._hass.callWS = receive;
+  await view._activateAccount("b");
+  finish(snapshots.a);
+  await oldLoad;
+  assert.equal(view._activeAccount,"b");
+  assert.equal(view._loading,false);
+  assert.ok(!html().includes("FIRST_") && html().includes("ONLY_B"));
+  view._hass.callWS = async () => {throw Error("offline");};
+  await view._activateAccount("a");
+  assert.ok(html().includes("无法读取") && !html().includes("ONLY_B"));
+  assert.ok(html().includes('value="b"'));
+  view._hass.callWS = async () => ({accounts:[],packages:[],revision:""});
+  await view._activateAccount("b");
+  assert.equal(view._activeAccount,"b");
+  assert.equal(view._statusCounts().all,0);
+  assert.ok(html().includes("当前账号暂无可用数据") && html().includes('value="a"'));
+  view._hass.callWS = receive;
+  await view._activateAccount("all");
+  await view._activateAccount("a");
+  assert.deepEqual(view._visiblePackages(),[first]);
+  view.setConfig({entry_ids:["b"], show_account:false});
+  assert.ok(!html().includes("FIRST_"));
+  await view._load();
+  assert.ok(!html().includes("Alias") && !html().includes("FIRST_"));
+  assert.deepEqual(messages.at(-1).entry_ids,["b"]);
+  assert.equal(view._statusCounts().all,2);
+  assert.ok(!html().includes('data-visibility="shared"'));
+  console.log("CARD_SWITCH_RACE_RECOVERY_AND_CONFIG_OK");
+
+  // A matching copy from another platform does not count as a second
+  // Cainiao account. Failure to compare must not discard the selected list.
+  const other = {entry_id:"other",platform:"jd",account_name:"Other"};
+  const mixed = {revision:"a:1|b:1|other:1",accounts:[a,b,other],
+    packages:[{...first,linked_accounts:[a,b]},{...own,linked_accounts:[b,other]}]};
+  view.setConfig({group_by:"account",show_account:false});
+  view._hass.callWS = async msg => msg.entry_ids ? snapshots.b : mixed;
+  await view._load();
+  assert.equal(view._groups(view._visiblePackages())[0].label,"多个账号可见");
+  await view._activateAccount("b");
+  view._visibility = "only";
+  assert.deepEqual(view._visiblePackages(),[own]);
+  view._stateSignature = "updated";
+  view._hass.callWS = async msg => {
+    if (msg.entry_ids) return snapshots.b;
+    throw Error("comparison unavailable");
+  };
+  await view._load();
+  assert.equal(view._error,"");
+  assert.equal(view._statusCounts().all,2);
+  assert.ok(html().includes("暂时无法对比账号") && !html().includes("FIRST_"));
+  assert.ok(!html().includes("Alias"));
+  console.log("CARD_CROSS_PLATFORM_AND_COMPARISON_FAILURE_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.7.5";
+const CARD_VERSION = "0.7.6";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -239,6 +239,16 @@ function eventText(value) {
 
 function accountId(account) {
   return normalizedText(account?.entry_id || account?.id || account?.account_id);
+}
+
+// Match the key used by websocket._deduplicate, never a masked tracking number.
+function parcelKey(parcel) {
+  return normalizedText(parcel.tracking_number).toUpperCase().replace(/[^A-Z0-9]/g, "") ||
+    normalizedText(parcel.parcel_id);
+}
+
+function linkedIds(parcel) {
+  return new Set((parcel.linked_accounts || []).map(accountId).filter(Boolean));
 }
 
 function accountName(account) {
@@ -490,6 +500,9 @@ class GuoTraceCard extends HTMLElement {
     this._error = "";
     this._activeStatus = "all";
     this._activeAccount = "all";
+    this._directory = [];
+    this._comparison = null;
+    this._visibility = "all";
     this._stateSignature = "";
     this._requestSerial = 0;
     this._loadTimer = null;
@@ -534,6 +547,7 @@ class GuoTraceCard extends HTMLElement {
       minItemWidth,
       clampNumber(config.max_item_width, DEFAULT_CONFIG.max_item_width, 280, 1200),
     );
+    const previousEntries = this._config.entry_ids;
     this._config = {
       ...DEFAULT_CONFIG,
       ...config,
@@ -587,12 +601,16 @@ class GuoTraceCard extends HTMLElement {
       card_height: clampNumber(config.card_height, DEFAULT_CONFIG.card_height, 0, 1600),
       empty_text: normalizedText(config.empty_text ?? DEFAULT_CONFIG.empty_text),
     };
+    if (this._activeAccount !== "all" || JSON.stringify(previousEntries) !== JSON.stringify(this._config.entry_ids)) {
+      this._directory = [];
+      this._comparison = null;
+      this._resetAccount("all");
+    }
     this._activeStatus = initialStatus === "delivered" && !this._config.show_completed ? "all" : initialStatus;
     this._query = "";
     this._carrier = "";
     this._feedback = "";
     this._closeDetails();
-    this._activeAccount = "all";
     this._applyVisualConfig();
     this._render();
     this._scheduleLoad(true);
@@ -682,6 +700,77 @@ class GuoTraceCard extends HTMLElement {
     }, immediate ? 0 : 250);
   }
 
+  _resetAccount(id) {
+    // A superseded fetch may still finish, including a previous manual sync.
+    ++this._requestSerial;
+    clearTimeout(this._loadTimer);
+    clearTimeout(this._feedbackTimer);
+    this._closeDetails();
+    this._loading = this._loaded = false;
+    this._error = this._feedback = this._query = this._carrier = "";
+    this._activeStatus = this._visibility = "all";
+    this._activeAccount = id;
+    this._payload = { accounts: [], packages: [], counts: {} };
+  }
+
+  _activateAccount(id) {
+    if (id === this._activeAccount) return;
+    if (id !== "all" && !this._menuAccounts().some(a => accountId(a) === id)) return;
+    this._resetAccount(id);
+    if (!this._hass?.callWS) this._render();
+    return this._load();
+  }
+
+  _listRequest() {
+    const message = { type: WS_TYPE };
+    if (this._config.entry_ids.length) message.entry_ids = [...this._config.entry_ids];
+    return message;
+  }
+
+  _indexAccounts(response, signature) {
+    // Retain labels and membership only. Never reuse a merged parcel as an
+    // individual account's title, pickup code, image, status or timeline.
+    const accounts = this._accounts(response);
+    this._directory = accounts.map(a => ({
+      entry_id: accountId(a), name: a.name || a.account_name || a.title || a.alias,
+      platform: a.platform, platform_name: a.platform_name,
+    }));
+    const shared = new Map();
+    const platforms = new Map(accounts.map(a => [accountId(a), a.platform]));
+    for (const parcel of response.packages || []) {
+      const links = linkedIds(parcel);
+      const key = parcelKey(parcel);
+      if (links.size < 2 || !key) continue;
+      const seen = new Set();
+      for (const id of links) {
+        const platform = platforms.get(id);
+        if (!platform) continue;
+        if (seen.has(platform)) {
+          if (!shared.has(platform)) shared.set(platform, new Set());
+          shared.get(platform).add(key);
+        }
+        seen.add(platform);
+      }
+    }
+    const incomplete = new Set(accounts.filter(a => a.stale || a.partial).map(a => a.platform));
+    this._comparison = { shared, incomplete, signature, revisions: new Set(String(response.revision || "").split("|")) };
+  }
+
+  _menuAccounts() {
+    return this._directory.length ? this._directory : this._accounts();
+  }
+
+  _comparisonPlatform() {
+    const selected = this._directory.find(a => accountId(a) === this._activeAccount);
+    if (!selected?.platform) return "";
+    return this._directory.some(a => a !== selected && a.platform === selected.platform) ? selected.platform : "";
+  }
+
+  _isShared(parcel) {
+    if (this._activeAccount === "all") return false;
+    return this._comparison?.shared.get(this._comparisonPlatform())?.has(parcelKey(parcel)) || false;
+  }
+
   async _load(force = false) {
     if (!this._hass?.callWS || this._loading) return;
     const request = ++this._requestSerial;
@@ -692,8 +781,10 @@ class GuoTraceCard extends HTMLElement {
       this._feedback = "正在同步…";
     }
     if (force || !this._loaded) this._render(true);
-    const message = { type: WS_TYPE };
-    if (this._config.entry_ids.length) message.entry_ids = [...this._config.entry_ids];
+    const signature = this._stateSignature;
+    const message = this._listRequest();
+    const single = this._activeAccount !== "all";
+    if (single) message.entry_ids = [this._activeAccount];
     if (force) {
       message.refresh = true;
       if (this._activeAccount !== "all") message.refresh_entry_id = this._activeAccount;
@@ -703,11 +794,31 @@ class GuoTraceCard extends HTMLElement {
     try {
       const response = await this._hass.callWS(message);
       if (request !== this._requestSerial) return;
+      if (!single) {
+        this._indexAccounts(response, signature);
+      } else if (this._comparisonPlatform() && (force || this._comparison?.signature !== signature ||
+          !this._comparison?.revisions.has(response.revision))) {
+        // Refresh membership only when cached snapshots changed. Never force
+        // synchronization of a second account when comparing waybills.
+        const combined = await this._hass.callWS(this._listRequest()).catch(() => null);
+        if (request !== this._requestSerial) return;
+        if (combined?.accounts?.some(a => accountId(a) === this._activeAccount) &&
+            (!response.revision || combined.revision?.split("|").includes(response.revision))) {
+          this._indexAccounts(combined, signature);
+        } else {
+          this._comparison = null;
+        }
+      }
+      if (!this._comparison || !this._comparisonPlatform()) this._visibility = "all";
+      const allowed = new Set(message.entry_ids);
+      const accounts = Array.isArray(response?.accounts) ? response.accounts : [];
+      const packages = Array.isArray(response?.packages) ? response.packages : [];
       this._payload = {
         revision: response?.revision ?? Date.now(),
-        accounts: Array.isArray(response?.accounts) ? response.accounts : [],
+        accounts: accounts.filter(a => !allowed.size || allowed.has(accountId(a))),
         counts: response?.counts && typeof response.counts === "object" ? response.counts : {},
-        packages: Array.isArray(response?.packages) ? response.packages : [],
+        packages: packages.filter(p => !allowed.size || (allowed.has(normalizedText(p.entry_id || p.account_id)) &&
+          !p.linked_accounts?.some(a => !allowed.has(accountId(a))))),
         updated_at: response?.updated_at || response?.last_update || "",
       };
       this._loaded = true;
@@ -717,9 +828,6 @@ class GuoTraceCard extends HTMLElement {
         const wait = Math.max(0, ...targets.map(a => a.retry_after || 0));
         this._feedback = !targets.length ? "暂无可同步账号" : targets.some(a => a.stale)
           ? "有账号同步失败" : wait ? `请在 ${wait} 秒后重试` : "同步完成";
-      }
-      if (this._activeAccount !== "all" && !this._payload.accounts.some((item) => accountId(item) === this._activeAccount)) {
-        this._activeAccount = "all";
       }
     } catch (error) {
       if (request !== this._requestSerial) return;
@@ -763,10 +871,10 @@ class GuoTraceCard extends HTMLElement {
     else this.style.removeProperty("--gt-custom-item-background");
   }
 
-  _accounts() {
-    const response = Array.isArray(this._payload?.accounts) ? this._payload.accounts : [];
+  _accounts(payload = this._payload) {
+    const response = Array.isArray(payload?.accounts) ? payload.accounts : [];
     const derived = new Map();
-    for (const parcel of this._payload?.packages || []) {
+    for (const parcel of payload?.packages || []) {
       const id = normalizedText(parcel.entry_id || parcel.account_id);
       if (!id) continue;
       derived.set(id, {
@@ -781,7 +889,8 @@ class GuoTraceCard extends HTMLElement {
       const id = accountId(item);
       if (id) derived.set(id, item);
     }
-    return [...derived.values()].sort((a, b) => accountId(a).localeCompare(accountId(b)));
+    return [...derived.values()].filter(a => !this._config.entry_ids.length || this._config.entry_ids.includes(accountId(a)))
+      .sort((a, b) => accountId(a).localeCompare(accountId(b)));
   }
 
   _basePackages() {
@@ -792,8 +901,9 @@ class GuoTraceCard extends HTMLElement {
       : 0;
     return (this._payload?.packages || []).filter((parcel) => {
       const entryId = normalizedText(parcel.entry_id || parcel.account_id);
-      if (selectedEntryIds.size && !selectedEntryIds.has(entryId) &&
-          !parcel.linked_accounts?.some(link => selectedEntryIds.has(link.entry_id))) return false;
+      if (selectedEntryIds.size && !selectedEntryIds.has(entryId)) return false;
+      if (this._activeAccount !== "all" && (entryId !== this._activeAccount ||
+          parcel.linked_accounts?.some(a => accountId(a) !== this._activeAccount))) return false;
       const status = canonicalStatus(parcel);
       const rawStatus = normalizedText(parcel.canonical_status || parcel.status).toLowerCase();
       if (configuredStatuses.size && !configuredStatuses.has(status) && !configuredStatuses.has(rawStatus)) return false;
@@ -812,24 +922,21 @@ class GuoTraceCard extends HTMLElement {
       (cfg.display_mode === "auto" && cfg.layout === "list" && cfg.density === "compact");
   }
 
-  _accountLabel(account, accounts = this._accounts()) {
-    if (this._config.show_account) return accountName(account);
+  _accountLabel(account, accounts = this._menuAccounts()) {
     const id = accountId(account);
+    if (this._config.show_account) {
+      const name = accountName(account);
+      const same = accounts.filter(a => accountName(a) === name);
+      return same.length > 1 ? name + " (" + (same.findIndex(a => accountId(a) === id) + 1) + ")" : name;
+    }
     const platform = this._config.show_platform && PLATFORM_NAMES[account?.platform];
     const index = accounts.findIndex(a => accountId(a) === id);
     return `${platform || "账号"} ${index < 0 ? "" : index + 1}`.trim();
   }
 
-  _selectedPackages() {
-    const parcels = this._basePackages();
-    if (this._activeAccount === "all") return parcels;
-    return parcels.filter((parcel) => normalizedText(parcel.entry_id || parcel.account_id) === this._activeAccount ||
-      parcel.linked_accounts?.some(link => link.entry_id === this._activeAccount));
-  }
-
-  _accountFilteredPackages() {
+  _matchingPackages() {
     const query = this._query.trim().toLowerCase();
-    return this._selectedPackages().filter(p => {
+    return this._basePackages().filter(p => {
       if (this._carrier && normalizedText(p.carrier || p.company) !== this._carrier) return false;
       if (!query) return true;
       const fields = [p.title, p.carrier, p.company];
@@ -837,6 +944,26 @@ class GuoTraceCard extends HTMLElement {
         ? p.tracking_number : p.masked_tracking_number || maskTracking(p.tracking_number));
       return fields.some(value => normalizedText(value).toLowerCase().includes(query));
     });
+  }
+
+  _accountFilteredPackages() {
+    const parcels = this._matchingPackages();
+    if (this._visibility === "all") return parcels;
+    return parcels.filter(p => this._isShared(p) === (this._visibility === "shared"));
+  }
+
+  _visibilityFilter() {
+    const platform = this._comparisonPlatform();
+    if (!this._loaded || !platform ||
+        !this._payload.accounts.some(a => accountId(a) === this._activeAccount)) return "";
+    if (!this._comparison) return '<div class="inline-warning" role="status">暂时无法对比账号，当前显示本账号全部包裹。</div>';
+    const matches = this._matchingPackages();
+    const shared = matches.filter(p => this._isShared(p)).length;
+    const options = [["all", "本账号全部", matches.length], ["only", "仅此账号", matches.length - shared],
+      ["shared", "多个账号可见", shared]];
+    return `<nav class="visibility" aria-label="按同平台账号对比运单" title="仅比较此卡片内同平台账号当前同步到的运单">
+      ${options.map(([value, label, count]) => `<button type="button" data-visibility="${value}" aria-pressed="${this._visibility === value}">${label} <b>${count}</b></button>`).join("")}
+    </nav>${this._comparison.incomplete.has(platform) ? '<div class="inline-warning">同平台有账号数据不完整，仅比较已同步的运单。</div>' : ""}`;
   }
 
   _visiblePackages() {
@@ -897,7 +1024,10 @@ class GuoTraceCard extends HTMLElement {
     for (const parcel of parcels) {
       let key;
       let label;
-      if (this._config.group_by === "account") {
+      if (this._config.group_by === "account" && this._activeAccount === "all" && linkedIds(parcel).size > 1) {
+        key = "shared";
+        label = "多个账号可见";
+      } else if (this._config.group_by === "account") {
         key = normalizedText(parcel.entry_id || parcel.account_id) || "unknown-account";
         label = this._accountLabel({ entry_id: key, account_name: parcel.account_name || parcel.account || parcel.account_alias, platform: parcel.source });
       } else {
@@ -932,14 +1062,14 @@ class GuoTraceCard extends HTMLElement {
 
   _tools(accounts) {
     if (this._overview) return "";
-    const carriers = [...new Set(this._selectedPackages().map(p => normalizedText(p.carrier || p.company)).filter(Boolean))].sort();
+    const carriers = [...new Set(this._basePackages().map(p => normalizedText(p.carrier || p.company)).filter(Boolean))].sort();
     const selected = accounts.filter(a => this._activeAccount === "all" || accountId(a) === this._activeAccount);
     const issues = selected.filter(a => a.warning || a.partial || a.stale).length;
     const health = selected.map(a => {
       const label = a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
       const extra = a.order_summary?.without_tracking ? ` · ${Number(a.order_summary.without_tracking)} 笔无运单号` : "";
       const updated = a.updated_at ? formatDateTime(a.updated_at) : "等待同步";
-      return `<li><strong>${escapeHTML(this._accountLabel(a, accounts))}</strong><span>${label} · ${escapeHTML(updated)}${extra}</span></li>`;
+      return `<li><strong>${escapeHTML(this._accountLabel(a))}</strong><span>${label} · ${escapeHTML(updated)}${extra}</span></li>`;
     }).join("");
     return `<div class="tools">
       <input type="search" class="search" aria-label="搜索包裹" placeholder="搜索商品、快递公司${this._config.show_tracking ? "或单号尾号" : ""}" value="${escapeHTML(this._query)}">
@@ -963,13 +1093,13 @@ class GuoTraceCard extends HTMLElement {
     const opened = new Set(preserve ? Array.from(root.querySelectorAll?.("details[open][data-key]") || [], d => d.dataset.key) : []);
     const keepHealth = preserve && root.querySelector?.(".health")?.open;
     this._applyVisualConfig();
-    const accounts = this._accounts();
-    const selectedAccounts = accounts.filter(a => this._activeAccount === "all" || this._activeAccount === accountId(a));
+    const accounts = this._menuAccounts();
+    const selectedAccounts = this._accounts().filter(a => this._activeAccount === "all" || this._activeAccount === accountId(a));
     const notices = selectedAccounts.filter(a => a.warning || a.partial || a.stale);
     const unreadable = notices.some(account =>
       account.platform === "jd" && account.partial && !account.counts?.total
     ) && (this._activeAccount !== "all" || accounts.length === 1);
-    if (this._carrier && !this._selectedPackages().some(p => normalizedText(p.carrier || p.company) === this._carrier)) this._carrier = "";
+    if (this._carrier && !this._basePackages().some(p => normalizedText(p.carrier || p.company) === this._carrier)) this._carrier = "";
     const counts = this._statusCounts();
     const folded = this._overview && this._config.show_status_filter && this._activeStatus === "all" ? counts.delivered : 0;
     const parcels = this._visiblePackages();
@@ -994,8 +1124,8 @@ class GuoTraceCard extends HTMLElement {
       : accounts.length === 1 && this._config.show_account
         ? `<span class="single-account">${escapeHTML(accountName(accounts[0]))}</span>`
         : "";
-    const orders = this._renderUntrackedOrders(accounts);
-    const noWaybill = selectedAccounts.length === 1 && Number(selectedAccounts[0].order_summary?.without_tracking);
+    const orders = this._visibility === "all" ? this._renderUntrackedOrders(selectedAccounts) : "";
+    const noWaybill = this._visibility === "all" && selectedAccounts.length === 1 && Number(selectedAccounts[0].order_summary?.without_tracking);
     const noParcel = !counts.all && !this._query && !this._carrier && noWaybill && !orders
       ? `<div class="quiet">京东已同步 ${noWaybill} 笔无运单号订单，未计入包裹。</div>` : "";
     const body = this._error && !this._loaded
@@ -1033,7 +1163,8 @@ class GuoTraceCard extends HTMLElement {
       <ha-card class="${escapeHTML(cardClasses)}" aria-label="${title}包裹卡片">
         <div class="card-shell">
           ${header}
-          ${this._tools(accounts)}
+          ${this._tools(selectedAccounts)}
+          ${this._visibilityFilter()}
           ${statusNavigation}
           ${notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}</div>`).join("")}
           ${orders}
@@ -1138,7 +1269,10 @@ class GuoTraceCard extends HTMLElement {
     const imageBlock = this._config.show_images
       ? `<div class="parcel-image" aria-hidden="true">${thumbnail}</div>`
       : "";
-    const accountBadge = this._config.show_account && account ? `<span class="meta-pill account-pill">${escapeHTML(account)}</span>` : "";
+    const sources = linkedIds(parcel).size;
+    const badge = this._activeAccount === "all" && sources > 1 ? sources + " 个账号可见" :
+      this._isShared(parcel) ? account + " · 多账号可见" : account;
+    const accountBadge = this._config.show_account && badge ? `<span class="meta-pill account-pill">${escapeHTML(badge)}</span>` : "";
     const platformBadge = this._config.show_platform && platform ? `<span class="meta-pill platform-pill">${escapeHTML(platform)}</span>` : "";
     const carrierBadge = this._config.show_carrier && carrier ? `<span class="carrier">${escapeHTML(carrier)}</span>` : "";
     const trackingBadge = displayTracking ? `<span class="meta-pill tracking-pill">${escapeHTML(displayTracking)}</span>` : "";
@@ -1187,6 +1321,9 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _renderEmpty() {
+    if (this._loaded && this._activeAccount !== "all" && !this._accounts().length) {
+      return '<div class="quiet">当前账号暂无可用数据，请检查账号状态或切换账号。</div>';
+    }
     if (this._query || this._carrier) return '<div class="quiet">没有匹配的包裹，请更换关键词或快递公司。</div>';
     if (this._overview) return `<div class="quiet">${escapeHTML(this._config.empty_text)}</div>`;
     return `<section class="message-state empty-state"><div aria-hidden="true">📦</div><h3>${escapeHTML(this._config.empty_text)}</h3><p>可以切换状态或账号筛选，也可以手动刷新。</p></section>`;
@@ -1262,16 +1399,16 @@ class GuoTraceCard extends HTMLElement {
       });
     });
     const select = this.shadowRoot.querySelector(".account-select select");
-    select?.addEventListener("change", (event) => {
-      this._activeAccount = event.currentTarget.value || "all";
-      this._activeStatus = "all";
-      this._feedback = "";
-      this._carrier = "";
-      this._query = "";
-      this._render();
+    select?.addEventListener("change", event => this._activateAccount(event.currentTarget.value || "all"));
+    root.querySelectorAll("[data-visibility]").forEach(button => {
+      button.addEventListener("click", () => {
+        this._visibility = button.dataset.visibility;
+        this._activeStatus = "all";
+        this._render();
+      });
     });
     this.shadowRoot.querySelector(".refresh")?.addEventListener("click", () => this._load(true));
-    this.shadowRoot.querySelector(".retry")?.addEventListener("click", () => this._load(true));
+    this.shadowRoot.querySelector(".retry")?.addEventListener("click", () => this._load());
     const brand = this.shadowRoot.querySelector(".brand-logo");
     brand?.addEventListener("error", () => brand.closest(".brand-logo-wrap")?.classList.add("failed"), { once: true });
     this.shadowRoot.querySelectorAll(".parcel-image img").forEach((image) => {
@@ -1307,7 +1444,11 @@ class GuoTraceCard extends HTMLElement {
       .brand-copy small { margin-top: 3px; color: var(--gt-muted); font-size: calc(11px * var(--gt-font-scale)); }
       .header-actions { display: flex; align-items: center; gap: 7px; }
       .single-account { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gt-muted); font-size: 12px; }
-      .account-select select { max-width: 132px; height: 36px; border: 1px solid var(--gt-border); border-radius: 11px; padding: 0 28px 0 10px; color: var(--primary-text-color); background: var(--secondary-background-color, transparent); }
+      .account-select select { max-width: min(340px, 48cqi); height: 36px; border: 1px solid var(--gt-border); border-radius: 11px; padding: 0 6px 0 10px; color: var(--primary-text-color); background: var(--secondary-background-color, transparent); text-overflow: ellipsis; }
+      .visibility { display:flex; flex-wrap:wrap; gap:4px; margin:4px var(--gt-card-padding) 10px; }
+      .visibility button { background:transparent; color:var(--gt-muted); font-size:calc(13px * var(--gt-font-scale)); padding:7px 10px; cursor:pointer; border:0; border-radius:9px; }
+      .visibility button[aria-pressed="true"] { color:var(--gt-accent); background:var(--gt-accent-soft); font-weight:600; }
+      .visibility b { font-variant-numeric:tabular-nums; }
       .refresh { width: 40px; height: 40px; border: 0; border-radius: 12px; display: grid; place-items: center; color: var(--gt-accent); background: var(--gt-accent-soft); font-size: 22px; cursor: pointer; }
       .refresh.loading { animation: gt-spin 1s linear infinite; }
       .refresh:disabled { opacity: .6; cursor: wait; }
@@ -1416,7 +1557,7 @@ class GuoTraceCard extends HTMLElement {
       .size-tiny .status-strip, .size-tiny .parcel-scroll { padding-inline: min(var(--gt-card-padding), 10px); }
       .size-narrow .brand-logo-wrap, .size-tiny .brand-logo-wrap { width: 38px; height: 38px; }
       .size-narrow .brand-logo, .size-tiny .brand-logo { width: 35px; height: 35px; }
-      .size-narrow .account-select select, .size-tiny .account-select select { max-width: 104px; }
+      .size-narrow .visibility button, .size-tiny .visibility button { font-size:12px; padding:7px 5px; }
       .size-narrow .parcel, .size-tiny .parcel { gap: 9px; padding: 10px; }
       .size-narrow .parcel-image { width: min(var(--gt-image-size), 68px); height: min(var(--gt-image-size), 68px); }
       .size-narrow .eta, .size-tiny .eta { display: none; }
@@ -1442,7 +1583,7 @@ class GuoTraceCard extends HTMLElement {
         .status-strip, .parcel-scroll { padding-inline: min(var(--gt-card-padding), 10px); }
         .brand-logo-wrap { width: 38px; height: 38px; }
         .brand-logo { width: 35px; height: 35px; }
-        .account-select select { max-width: 104px; }
+        .account-select select { max-width: 56cqi; }
         .parcel { gap: 9px; padding: 10px; }
         .eta { display: none; }
         .latest-time { max-width: 74px; overflow: hidden; text-overflow: ellipsis; }
