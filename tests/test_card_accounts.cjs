@@ -242,6 +242,38 @@ console.log("CARD_OVERVIEW_AND_PRIVACY_OK");
   await view._activateAccount("all");
   assert.equal(view._statusCounts().all,2);
   assert.equal(view._visibility,"all");
+  assert.ok(!html().includes("刷新当前账号") && html().includes("刷新全部账号"));
+  await view._activateAccount("b");
+  assert.ok(html().includes("刷新当前账号") && html().includes("刷新全部账号"));
+  view._visibility = "only";
+  view._query = "ONLY";
+  const actions = {};
+  view.shadowRoot.querySelectorAll = sel => sel === "[data-refresh]" ?
+    ["current","all"].map(refresh => ({dataset:{refresh},
+      addEventListener:(event, handler) => {actions[refresh] = handler;}})) : [];
+  Card.prototype._bindEvents.call(view);
+  await actions.all();
+  clearTimeout(view._feedbackTimer);
+  assert.deepEqual(messages.slice(-2), [
+    {type:"guotrace/packages",entry_ids:["a","b"],refresh:true},
+    {type:"guotrace/packages",entry_ids:["b"]},
+  ]);
+  assert.equal(view._activeAccount,"b");
+  assert.equal(view._query,"ONLY");
+  assert.equal(view._visibility,"only");
+  assert.deepEqual(view._visiblePackages(),[own]);
+  assert.ok(!html().includes("FIRST_") && html().includes("已刷新 2 个账号"));
+  await actions.current();
+  clearTimeout(view._feedbackTimer);
+  assert.equal(messages.at(-2).refresh_entry_id, "b");
+  assert.deepEqual(messages.at(-2).entry_ids, ["b"]);
+  assert.equal(messages.at(-1).refresh, undefined);
+  assert.equal(view._refreshFeedback([a, {...b,retry_after:29}]),"已刷新 1 个账号 · 1 个请在 29 秒后重试");
+  assert.match(view._refreshFeedback([a, {...b,stale:true}]),/1 个同步失败/);
+  assert.equal(view._refreshFeedback([a],["a","b"]),"已刷新 1 个账号 · 1 个不可用");
+  assert.ok(html().includes("已刷新 1 个账号"));
+  await view._activateAccount("all");
+  console.log("CARD_REFRESH_CURRENT_AND_ALL_OK");
   console.log("CARD_SAME_PLATFORM_ACCOUNT_SCOPES_OK");
 
   let finish;
@@ -300,3 +332,54 @@ console.log("CARD_OVERVIEW_AND_PRIVACY_OK");
   assert.ok(!html().includes("Alias"));
   console.log("CARD_CROSS_PLATFORM_AND_COMPARISON_FAILURE_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+const test = require("node:test");
+test("summary requests counts only and discards stale or unexpected details", async () => {
+  const view = freshCard();
+  const calls = [];
+  const response = {
+    summary_only: true, attention: 1, account_count: 2, retry_after: 0,
+    counts: {total: 8, completed: 2, ready_for_pickup: 3, out_for_delivery: 1,
+      in_transit: 1, exception: 0, unknown: 0, pending_shipment: 1, private: "SECRET"},
+    packages: [{title:"SECRET"}], accounts:[{account_name:"SECRET"}],
+  };
+  let finish;
+  view._hass = {callWS: async msg => {
+    calls.push(msg);
+    return msg.summary_only ? response : new Promise(resolve => {finish = resolve;});
+  }};
+  view.setConfig({display_mode:"full"});
+  const pending = view._load();
+  view.setConfig({display_mode:"summary",entry_ids:["one","two"]});
+  await view._load();
+  finish(response);
+  await pending;
+  assert.deepEqual(calls[1], {type:"guotrace/packages", summary_only:true, entry_ids:["one","two"]});
+  assert.equal(calls.length, 2);
+  assert.ok(!JSON.stringify(view._payload).includes("SECRET"));
+  assert.ok(!view.shadowRoot.innerHTML.includes("SECRET"));
+  assert.match(view.shadowRoot.innerHTML, /共 8 件 · 已完成 2 件/);
+  assert.match(view.shadowRoot.innerHTML, /1 个账号需核对/);
+  assert.match(view.shadowRoot.innerHTML, /待发货 1 件/);
+  view._hass.callWS = async () => {throw new Error("SECRET");};
+  await view._load();
+  assert.match(view.shadowRoot.innerHTML, /显示上次统计/);
+  assert.ok(!view.shadowRoot.innerHTML.includes("SECRET"));
+  view.setConfig({display_mode:"overview"});
+  assert.ok(!view._listRequest().summary_only && !view._loaded);
+});
+
+test("summary rejects a legacy response without loading private details", async () => {
+  const view = freshCard();
+  view.setConfig({display_mode:"summary"});
+  let requests = 0;
+  view._hass = {callWS: async msg => {
+    requests++;
+    assert.ok(msg.summary_only);
+    return {packages:[{title:"SECRET"}], accounts:[{account_name:"SECRET"}]};
+  }};
+  await view._load();
+  assert.equal(requests, 1);
+  assert.ok(!view._loaded && !JSON.stringify(view._payload).includes("SECRET"));
+  assert.match(view.shadowRoot.innerHTML, /无法读取统计/);
+});

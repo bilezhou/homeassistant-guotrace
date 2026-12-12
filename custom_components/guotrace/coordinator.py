@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import logging
+from dataclasses import replace
 from math import ceil
 from time import monotonic
 
@@ -28,7 +28,6 @@ from .const import (
     CONF_PLATFORM,
     DEFAULT_DETAIL_LIMIT,
     DEFAULT_PLATFORM,
-    DOMAIN,
     EVENT_UPDATED,
     NAME,
     PLATFORM_CAINIAO,
@@ -57,16 +56,20 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self.platform = str(entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM))
         # The provider owns its own cookie state. An HA-wide jar may still hold
         # a previous account's values even after its config entry was removed.
-        session = (
-            async_create_clientsession(hass, cookie_jar=DummyCookieJar())
-            if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI)
-            else async_get_clientsession(hass)
+        if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI):
+            session = async_create_clientsession(
+                hass, cookie_jar=DummyCookieJar(), auto_cleanup=False
+            )
+            entry.async_on_unload(session.detach)
+        else:
+            session = async_get_clientsession(hass)
+        self.client: ParcelProvider = create_provider_client(
+            session, self.platform, dict(entry.data)
         )
-        self.client: ParcelProvider = create_provider_client(session, self.platform, dict(entry.data))
         self._revision = 0
         self._manual_lock = asyncio.Lock()
         self._next_manual = 0.0
-        self.async_add_listener(self._emit_update_event)
+        entry.async_on_unload(self.async_add_listener(self._emit_update_event))
 
     async def async_refresh_from_card(self) -> int:
         """Run a real refresh once per account per minute, across all clients."""
@@ -80,15 +83,18 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
 
     @property
     def account_name(self) -> str:
-        return str(
-            self.entry.options.get(
-                CONF_ACCOUNT_NAME,
-                self.entry.data.get(CONF_ACCOUNT_NAME, self.entry.title),
-            )
-        ).strip() or self.entry.title
+        return (
+            str(
+                self.entry.options.get(
+                    CONF_ACCOUNT_NAME,
+                    self.entry.data.get(CONF_ACCOUNT_NAME, self.entry.title),
+                )
+            ).strip()
+            or self.entry.title
+        )
 
     def _emit_update_event(self) -> None:
-        if self.data is None:
+        if self.data is None or not self.last_update_success:
             return
         self.hass.bus.async_fire(
             EVENT_UPDATED,
@@ -103,9 +109,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         try:
             snapshot = await self.client.async_fetch_snapshot(
                 self.account_name,
-                detail_limit=int(
-                    self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT)
-                ),
+                detail_limit=int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT)),
             )
         except (CainiaoVerificationRequired, CainiaoAuthError) as err:
             raise ConfigEntryAuthFailed(str(err)) from err

@@ -7,7 +7,6 @@ import re
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
@@ -32,15 +31,18 @@ def _completeness(package: dict[str, Any]) -> tuple[int, int, int]:
     return (
         status_weight,
         len(package.get("timeline") or []),
-        sum(bool(package.get(key)) for key in (
-            "title",
-            "carrier",
-            "image_url",
-            "latest_event",
-            "latest_time",
-            "pickup_code",
-            "estimated_delivery",
-        )),
+        sum(
+            bool(package.get(key))
+            for key in (
+                "title",
+                "carrier",
+                "image_url",
+                "latest_event",
+                "latest_time",
+                "pickup_code",
+                "estimated_delivery",
+            )
+        ),
     )
 
 
@@ -49,9 +51,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     merged: dict[str, dict[str, Any]] = {}
     for source in packages:
-        tracking = re.sub(
-            r"[^A-Z0-9]", "", str(source.get("tracking_number") or "").upper()
-        )
+        tracking = re.sub(r"[^A-Z0-9]", "", str(source.get("tracking_number") or "").upper())
         key = tracking or str(source.get("parcel_id"))
         entry_id = source.pop("_entry_id", "")
         source["entry_id"] = entry_id
@@ -96,6 +96,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         vol.Optional("statuses"): [str],
         vol.Optional("refresh", default=False): bool,
         vol.Optional("refresh_entry_id"): str,
+        vol.Optional("summary_only", default=False): bool,
     }
 )
 @websocket_api.async_response
@@ -114,8 +115,7 @@ async def websocket_packages(
     if msg.get("refresh"):
         selected = msg.get("refresh_entry_id")
         targets = sorted(
-            key for key in requested
-            if key in coordinators and (not selected or key == selected)
+            key for key in requested if key in coordinators and (not selected or key == selected)
         )
         results = await asyncio.gather(
             *(coordinators[key].async_refresh_from_card() for key in targets),
@@ -123,6 +123,7 @@ async def websocket_packages(
         )
         refresh_results = dict(zip(targets, results, strict=True))
     statuses = set(msg.get("statuses") or [])
+    summary_only = msg.get("summary_only", False)
     account_rows: list[dict[str, Any]] = []
     package_rows: list[dict[str, Any]] = []
     revision_parts: list[str] = []
@@ -136,8 +137,27 @@ async def websocket_packages(
         warning = snapshot.warning
         if stale:
             warning = "同步失败，保留上次结果。请在设备与服务中检查账号。"
+        health = {
+            "partial": snapshot.partial,
+            "stale": stale,
+            "retry_after": result if isinstance(result, int) else 0,
+        }
+        if summary_only:
+            # Status priority determines the winning state for duplicate waybills.
+            # Avoid building timelines, account labels and order data for counters.
+            account_rows.append({**health, "warning": bool(warning)})
+            package_rows.extend(
+                {
+                    "tracking_number": parcel.tracking_number,
+                    "parcel_id": parcel.parcel_id,
+                    "canonical_status": parcel.canonical_status.value,
+                }
+                for parcel in snapshot.parcels
+            )
+            continue
         account_rows.append(
             {
+                **health,
                 "entry_id": entry_id,
                 "account_id": snapshot.account_id,
                 "account_name": snapshot.account_name,
@@ -146,10 +166,7 @@ async def websocket_packages(
                     "name", snapshot.platform
                 ),
                 "updated_at": snapshot.updated_at,
-                "partial": snapshot.partial,
                 "warning": warning,
-                "stale": stale,
-                "retry_after": result if isinstance(result, int) else 0,
                 "counts": snapshot.counts,
                 "order_summary": snapshot.order_summary,
                 "untracked_orders": snapshot.untracked_orders,
@@ -163,9 +180,26 @@ async def websocket_packages(
     package_rows = _deduplicate(package_rows)
     if statuses:
         package_rows = [
-            package for package in package_rows
-            if package.get("canonical_status") in statuses
+            package for package in package_rows if package.get("canonical_status") in statuses
         ]
+    if summary_only:
+        # Keep the same shipment deduplication as the full card. Never include
+        # account identifiers, provider messages or individual shipment fields.
+        connection.send_result(
+            msg["id"],
+            {
+                "summary_only": True,
+                "counts": count_statuses(package_rows),
+                "account_count": len(account_rows),
+                "attention": len(requested)
+                - len(account_rows)
+                + sum(
+                    bool(row["stale"] or row["partial"] or row["warning"]) for row in account_rows
+                ),
+                "retry_after": max((row["retry_after"] for row in account_rows), default=0),
+            },
+        )
+        return
     connection.send_result(
         msg["id"],
         {

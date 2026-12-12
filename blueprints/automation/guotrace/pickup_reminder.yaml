@@ -1,0 +1,44 @@
+blueprint:
+  name: 裹迹 · 新增待取件提醒
+  description: >
+    选择一个裹迹账号的「待取件」数量传感器。仅在两次有效读数之间待取数量增加时执行。
+    首次载入、未知状态和离线恢复会跳过。默认在 Home Assistant 中保留一条最新提醒，
+    可以把动作改为手机通知。每个账号分别创建自动化，跨账号的同一运单可能重复提醒。
+  domain: automation
+  source_url: https://github.com/bilezhou/homeassistant-guotrace/blob/main/blueprints/automation/guotrace/pickup_reminder.yaml
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    pickup_sensor:
+      name: 待取件数量
+      description: 选择名称为「待取件」的裹迹传感器，请勿选择包裹总数或最近同步时间。
+      selector:
+        entity:
+          filter:
+            - integration: guotrace
+              domain: sensor
+    reminder_action:
+      name: 提醒动作
+      description: 默认只显示件数。如需手机推送，请在这里选择自己的通知动作。
+      selector:
+        action: {}
+      default:
+        - action: persistent_notification.create
+          data:
+            title: 裹迹 · 有新包裹可取
+            message: >-
+              新增 {{ (trigger.to_state.state | int(0)) - (trigger.from_state.state | int(0)) }} 件待取，当前共 {{ trigger.to_state.state | int(0) }} 件。
+            notification_id: "guotrace_pickup_{{ this.entity_id }}"
+triggers:
+  - trigger: state
+    entity_id: !input pickup_sensor
+    to: null
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.to_state is not none
+         and is_number(trigger.from_state.state) and is_number(trigger.to_state.state)
+         and (trigger.to_state.state | int(0)) > (trigger.from_state.state | int(0)) }}
+actions: !input reminder_action
+mode: queued
+max: 5

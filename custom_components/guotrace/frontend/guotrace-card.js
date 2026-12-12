@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.7.8";
+const CARD_VERSION = "0.8.0";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -275,6 +275,7 @@ class GuoTraceCard extends HTMLElement {
           { value: "auto", label: "自动（紧凑单列为概览）" },
           { value: "overview", label: "概览 · 折叠已完成" },
           { value: "full", label: "完整 · 搜索与账号状态" },
+          { value: "summary", label: "仅数量 · 适合公共屏幕" },
         ] } } },
         { name: "show_details", selector: { boolean: {} } },
         { name: "entry_ids", selector: { config_entry: { integration: "guotrace", multiple: true } } },
@@ -549,6 +550,7 @@ class GuoTraceCard extends HTMLElement {
       clampNumber(config.max_item_width, DEFAULT_CONFIG.max_item_width, 280, 1200),
     );
     const previousEntries = this._config.entry_ids;
+    const summaryChanged = (this._config.display_mode === "summary") !== (config.display_mode === "summary");
     this._config = {
       ...DEFAULT_CONFIG,
       ...config,
@@ -560,7 +562,7 @@ class GuoTraceCard extends HTMLElement {
       max_items: Math.floor(clampNumber(config.max_items, DEFAULT_CONFIG.max_items, 0, 5000)),
       completed_days: Math.floor(clampNumber(config.completed_days, DEFAULT_CONFIG.completed_days, 0, 3650)),
       density,
-      display_mode: ["overview", "full"].includes(config.display_mode) ? config.display_mode : "auto",
+      display_mode: ["overview", "full", "summary"].includes(config.display_mode) ? config.display_mode : "auto",
       show_details: boolValue(config.show_details, DEFAULT_CONFIG.show_details),
       layout,
       columns: clampNumber(config.columns, DEFAULT_CONFIG.columns, 0, 4),
@@ -602,7 +604,7 @@ class GuoTraceCard extends HTMLElement {
       card_height: clampNumber(config.card_height, DEFAULT_CONFIG.card_height, 0, 1600),
       empty_text: normalizedText(config.empty_text ?? DEFAULT_CONFIG.empty_text),
     };
-    if (this._activeAccount !== "all" || JSON.stringify(previousEntries) !== JSON.stringify(this._config.entry_ids)) {
+    if (summaryChanged || this._activeAccount !== "all" || JSON.stringify(previousEntries) !== JSON.stringify(this._config.entry_ids)) {
       this._directory = [];
       this._comparison = null;
       this._resetAccount("all");
@@ -669,6 +671,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   getCardSize() {
+    if (this._config.display_mode === "summary") return 4;
     if (this._config.card_height) return Math.ceil((this._config.card_height + 160) / 50);
     const count = Math.min(this._visiblePackages().length || 3, 12);
     return Math.max(3, Math.ceil(count * (this._config.density === "compact" ? 0.8 : 1.05)) + 2);
@@ -724,6 +727,7 @@ class GuoTraceCard extends HTMLElement {
 
   _listRequest() {
     const message = { type: WS_TYPE };
+    if (this._config.display_mode === "summary") message.summary_only = true;
     if (this._config.entry_ids.length) message.entry_ids = [...this._config.entry_ids];
     return message;
   }
@@ -772,36 +776,81 @@ class GuoTraceCard extends HTMLElement {
     return this._comparison?.shared.get(this._comparisonPlatform())?.has(parcelKey(parcel)) || false;
   }
 
-  async _load(force = false) {
+  _refreshFeedback(accounts, expected = []) {
+    const missing = expected.filter(id => !accounts.some(a => accountId(a) === id)).length;
+    if (!accounts.length) return missing ? "所选账号暂不可用" : "暂无可同步账号";
+    const delayed = accounts.filter(a => a.retry_after > 0);
+    const wait = Math.max(0, ...delayed.map(a => a.retry_after));
+    const failed = accounts.filter(a => !a.retry_after && a.stale).length;
+    const check = accounts.filter(a => !a.retry_after && !a.stale && (a.partial || a.warning)).length;
+    const done = accounts.length - delayed.length - failed - check;
+    return [
+      done ? `已刷新 ${done} 个账号` : "",
+      check ? `${check} 个需核对` : "",
+      failed ? `${failed} 个同步失败` : "",
+      missing ? `${missing} 个不可用` : "",
+      wait ? `${delayed.length} 个请在 ${wait} 秒后重试` : "",
+    ].filter(Boolean).join(" · ");
+  }
+
+  async _load(force = false, scope = "current") {
     if (!this._hass?.callWS || this._loading) return;
     const request = ++this._requestSerial;
     this._loading = true;
     this._error = "";
     if (force) {
       clearTimeout(this._feedbackTimer);
-      this._feedback = "正在同步…";
+      this._feedback = scope === "all" || this._activeAccount === "all"
+        ? "正在刷新全部账号…" : "正在刷新当前账号…";
     }
     if (force || !this._loaded) this._render(true);
     const signature = this._stateSignature;
     const message = this._listRequest();
     const single = this._activeAccount !== "all";
     if (single) message.entry_ids = [this._activeAccount];
-    if (force) {
+    const refreshAllFromSingle = force && single && scope === "all";
+    if (force && !refreshAllFromSingle) {
       message.refresh = true;
-      if (this._activeAccount !== "all") message.refresh_entry_id = this._activeAccount;
+      if (single) message.refresh_entry_id = this._activeAccount;
     }
     // The card groups multiple provider states together, e.g. picked_up and delivered.
     // Apply status and age filters locally after normalizing the full response.
     try {
+      // Synchronize the configured scope once. A selected account always reads
+      // its own snapshot, never details from the merged waybill response.
+      let refreshed = null;
+      if (refreshAllFromSingle) {
+        refreshed = await this._hass.callWS({ ...this._listRequest(), refresh: true });
+        if (request !== this._requestSerial) return;
+      }
       const response = await this._hass.callWS(message);
       if (request !== this._requestSerial) return;
+      if (message.summary_only) {
+        // Never downgrade to a detailed request if the server is out of date.
+        if (response?.summary_only !== true || !response.counts) throw new Error("summary");
+        const counts = {};
+        for (const key of ["total", "ready_for_pickup", "in_transit", "out_for_delivery",
+            "completed", "pending_shipment", "exception", "unknown"]) {
+          const n = response.counts[key];
+          if (!Number.isSafeInteger(n) || n < 0) throw new Error("counts");
+          counts[key] = n;
+        }
+        const { account_count, attention, retry_after } = response;
+        if (![account_count, attention, retry_after].every(n => Number.isSafeInteger(n) && n >= 0)) {
+          throw new Error("summary");
+        }
+        this._payload = { accounts: [], packages: [], counts, account_count, attention };
+        this._loaded = true;
+        if (force) this._feedback = retry_after ? `请在 ${retry_after} 秒后重试`
+          : attention ? "请核对同步状态" : account_count ? "同步完成" : "暂无可同步账号";
+        return;
+      }
       if (!single) {
         this._indexAccounts(response, signature);
-      } else if (this._comparisonPlatform() && (force || this._comparison?.signature !== signature ||
+      } else if (refreshed || this._comparisonPlatform() && (force || this._comparison?.signature !== signature ||
           !this._comparison?.revisions.has(response.revision))) {
-        // Refresh membership only when cached snapshots changed. Never force
-        // synchronization of a second account when comparing waybills.
-        const combined = await this._hass.callWS(this._listRequest()).catch(() => null);
+        // Reuse the aggregate for membership, or read cached snapshots without refreshing.
+        const combined = refreshed || await this._hass.callWS(this._listRequest()).catch(() => null);
         if (request !== this._requestSerial) return;
         if (combined?.accounts?.some(a => accountId(a) === this._activeAccount) &&
             (!response.revision || combined.revision?.split("|").includes(response.revision))) {
@@ -825,10 +874,9 @@ class GuoTraceCard extends HTMLElement {
       this._loaded = true;
       this._error = "";
       if (force) {
-        const targets = this._payload.accounts.filter(a => !message.refresh_entry_id || accountId(a) === message.refresh_entry_id);
-        const wait = Math.max(0, ...targets.map(a => a.retry_after || 0));
-        this._feedback = !targets.length ? "暂无可同步账号" : targets.some(a => a.stale)
-          ? "有账号同步失败" : wait ? `请在 ${wait} 秒后重试` : "同步完成";
+        const targets = refreshed?.accounts || this._payload.accounts;
+        const expected = refreshed ? this._config.entry_ids : message.entry_ids;
+        this._feedback = this._refreshFeedback(targets, expected);
       }
     } catch (error) {
       if (request !== this._requestSerial) return;
@@ -1056,6 +1104,11 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _updatedLabel() {
+    if (this._config.display_mode === "summary") {
+      if (!this._loaded) return "等待首次同步";
+      if (!this._payload.account_count) return "暂无可用账号";
+      return `共 ${this._payload.counts.total} 件 · 已完成 ${this._payload.counts.completed} 件`;
+    }
     const t = this._latestUpdate();
     const prefix = this._activeAccount === "all" && this._accounts().length > 1 ? "最近同步" : "更新于";
     return t ? `${prefix} ${relativeTime(t)}` : "等待首次同步";
@@ -1080,8 +1133,70 @@ class GuoTraceCard extends HTMLElement {
     </div>`;
   }
 
+  _refreshButtons() {
+    if (!this._config.show_refresh) return "";
+    const single = this._activeAccount !== "all";
+    const button = (scope, label) => `<button class="refresh ${this._loading ? "loading" : ""}"
+      type="button" data-refresh="${scope}" ${this._loading ? "disabled" : ""}>
+      <span aria-hidden="true">↻</span>${label}</button>`;
+    return `<div class="refresh-actions">
+      ${single ? button("current", "刷新当前账号") : ""}
+      ${button("all", "刷新全部账号")}
+    </div>`;
+  }
+
+  _header(title, accountSelector = "") {
+    const updatedLabel = escapeHTML(this._feedback || this._updatedLabel());
+    return this._config.show_header
+      ? `<header class="card-header">
+          <div class="brand" title="裹迹 · GuoTrace v${CARD_VERSION}">
+            ${this._config.show_logo ? `<span class="brand-logo-wrap"><img class="brand-logo" src="/guotrace/guotrace-logo.png" alt="" aria-hidden="true"><span class="brand-fallback" aria-hidden="true">📦</span></span>` : ""}
+            <span class="brand-copy"><strong>${title}</strong><small class="sync-label" role="status">${updatedLabel}</small></span>
+          </div>
+          <div class="header-actions">${accountSelector}${this._refreshButtons()}</div>
+        </header>`
+      : "";
+  }
+
+  _renderSummary() {
+    const { counts, account_count: accounts, attention } = this._payload;
+    const metrics = [
+      ["ready_for_pickup", "待取件", "#00ab87"],
+      ["out_for_delivery", "派送中", "var(--gt-accent)"],
+      ["in_transit", "运输中", "#8976ec"],
+      ["exception", "异常", "#f17544"],
+    ];
+    const title = escapeHTML(this._config.title || "裹迹");
+    const extra = [];
+    if (counts.pending_shipment) extra.push(`待发货 ${counts.pending_shipment} 件`);
+    if (counts.unknown) extra.push(`状态未知 ${counts.unknown} 件`);
+    const warning = this._error
+      ? (this._loaded ? "读取失败，显示上次统计" : "无法读取统计，请检查连接和集成版本")
+      : attention ? `${attention} 个账号需核对，统计可能不完整` : "";
+    const grid = metrics.map(([key, label, color]) => `
+      <div class="metric" style="--signal:${color}">
+        <span>${label}</span><b>${counts[key]}</b>
+      </div>`).join("");
+    this.shadowRoot.innerHTML = `
+      <style>${this._styles()}</style>
+      <ha-card class="guotrace summary" aria-label="${title}包裹统计">
+        <div class="card-shell">
+          ${this._header(title)}
+          <main class="totals" aria-busy="${this._loading}" aria-live="polite">
+            ${accounts ? `<div class="metrics">${grid}</div>`
+              : warning ? "" : `<div class="quiet">${this._loaded ? "暂无可用账号，请检查集成" : "正在读取统计…"}</div>`}
+            ${extra.length ? `<div class="additional">${extra.join(" · ")}</div>` : ""}
+            ${warning ? `<div class="inline-warning" role="status">${warning}</div>` : ""}
+          </main>
+        </div>
+      </ha-card>`;
+    this._applyResponsiveSize(this.getBoundingClientRect().width);
+    this._bindEvents();
+  }
+
   _render(preserve = false) {
     if (!this.shadowRoot) return;
+    if (this._config.display_mode === "summary") return this._renderSummary();
     if (this._dialog?.open) {
       this._pendingRender = true;
       return;
@@ -1134,7 +1249,6 @@ class GuoTraceCard extends HTMLElement {
       : parcels.length
         ? groups.map((group) => this._renderGroup(group)).join("")
         : noParcel || (unreadable || orders ? "" : folded ? '<div class="quiet">暂时没有待处理的包裹</div>' : this._renderEmpty());
-    const updatedLabel = escapeHTML(this._feedback || this._updatedLabel());
     const cardClasses = [
       "guotrace",
       this._overview ? "overview" : "full",
@@ -1147,15 +1261,7 @@ class GuoTraceCard extends HTMLElement {
       this._config.event_lines === 0 ? "events-unlimited" : "",
       this._config.show_group_heading ? "with-group-heading" : "without-group-heading",
     ].filter(Boolean).join(" ");
-    const header = this._config.show_header
-      ? `<header class="card-header">
-          <div class="brand" title="裹迹 · GuoTrace v${CARD_VERSION}">
-            ${this._config.show_logo ? `<span class="brand-logo-wrap"><img class="brand-logo" src="/guotrace/guotrace-logo.png" alt="" aria-hidden="true"><span class="brand-fallback" aria-hidden="true">📦</span></span>` : ""}
-            <span class="brand-copy"><strong>${title}</strong><small class="sync-label" role="status">${updatedLabel}</small></span>
-          </div>
-          <div class="header-actions">${accountSelector}${this._config.show_refresh ? `<button class="refresh ${this._loading ? "loading" : ""}" type="button" aria-label="刷新包裹数据" title="刷新" ${this._loading ? "disabled" : ""}>↻</button>` : ""}</div>
-        </header>`
-      : "";
+    const header = this._header(title, accountSelector);
     const statusNavigation = this._config.show_status_filter
       ? `<nav class="status-strip" aria-label="包裹状态筛选">${statusChips}</nav>`
       : "";
@@ -1409,7 +1515,9 @@ class GuoTraceCard extends HTMLElement {
         this._render();
       });
     });
-    this.shadowRoot.querySelector(".refresh")?.addEventListener("click", () => this._load(true));
+    root.querySelectorAll("[data-refresh]").forEach(button => {
+      button.addEventListener("click", () => this._load(true, button.dataset.refresh));
+    });
     this.shadowRoot.querySelector(".retry")?.addEventListener("click", () => this._load());
     const brand = this.shadowRoot.querySelector(".brand-logo");
     brand?.addEventListener("error", () => brand.closest(".brand-logo-wrap")?.classList.add("failed"), { once: true });
@@ -1433,6 +1541,19 @@ class GuoTraceCard extends HTMLElement {
       button, select { font: inherit; }
       .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
       ha-card.guotrace { container-type: inline-size; overflow: hidden; border-radius: var(--gt-border-radius); color: var(--primary-text-color); background: var(--gt-custom-card-background, var(--gt-surface)); }
+      .totals { padding: 0 var(--gt-card-padding) var(--gt-card-padding); }
+      .totals:first-child { padding-top: var(--gt-card-padding); }
+      .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: min(2cqw, 12px); }
+      .metric { border-radius: 14px; padding: 12px 4px; text-align: center; overflow-wrap: anywhere;
+        background: color-mix(in srgb, var(--signal) 9%, transparent); }
+      .metric span { font-size: calc(12px * var(--gt-font-scale)); }
+      .metric span::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+        background: var(--signal); vertical-align: 2px; margin-right: 4px; }
+      .metric b { display: block; margin-top: 5px; font-size: calc(25px * var(--gt-font-scale));
+        line-height: 1.15; font-variant-numeric: tabular-nums; }
+      .additional { margin-top: 10px; color: var(--gt-muted); font-size: calc(12px * var(--gt-font-scale)); }
+      .summary .header-actions { width: auto; }
+      @container (max-width: 349px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
       .card-shell { width: 100%; max-width: var(--gt-content-max-width); margin-inline: auto; }
       .card-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: calc(var(--gt-card-padding) + 2px) var(--gt-card-padding) 11px; }
       .brand { min-width: 0; display: flex; align-items: center; gap: 11px; }
@@ -1444,15 +1565,27 @@ class GuoTraceCard extends HTMLElement {
       .brand-copy { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
       .brand-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(19px * var(--gt-font-scale)); letter-spacing: .01em; }
       .brand-copy small { margin-top: 3px; color: var(--gt-muted); font-size: calc(11px * var(--gt-font-scale)); }
-      .header-actions { display: flex; align-items: center; gap: 7px; }
+      .header-actions, .refresh-actions { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; align-items: center; gap: 7px; }
       .single-account { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gt-muted); font-size: 12px; }
       .account-select select { max-width: min(340px, 48cqi); height: 36px; border: 1px solid var(--gt-border); border-radius: 11px; padding: 0 6px 0 10px; color: var(--primary-text-color); background: var(--secondary-background-color, transparent); text-overflow: ellipsis; }
       .visibility { display:flex; flex-wrap:wrap; gap:4px; margin:4px var(--gt-card-padding) 10px; }
       .visibility button { background:transparent; color:var(--gt-muted); font-size:calc(13px * var(--gt-font-scale)); padding:7px 10px; cursor:pointer; border:0; border-radius:9px; }
       .visibility button[aria-pressed="true"] { color:var(--gt-accent); background:var(--gt-accent-soft); font-weight:600; }
       .visibility b { font-variant-numeric:tabular-nums; }
-      .refresh { width: 40px; height: 40px; border: 0; border-radius: 12px; display: grid; place-items: center; color: var(--gt-accent); background: var(--gt-accent-soft); font-size: 22px; cursor: pointer; }
-      .refresh.loading { animation: gt-spin 1s linear infinite; }
+      .refresh { min-height: 38px; max-width: 100%; padding: 0 10px; border: 1px solid transparent; border-radius: 11px;
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px; color: var(--gt-accent);
+        background: var(--gt-accent-soft); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+      .refresh + .refresh { background: transparent; border-color: var(--gt-border); color: var(--primary-text-color); }
+      .refresh span { font: 20px/1 Arial, sans-serif; }
+      .refresh:hover:not(:disabled) { border-color: var(--gt-accent); }
+      .refresh.loading span { animation: gt-spin 1s linear infinite; }
+      @container (max-width: 455px) {
+        .header-actions:has(.refresh + .refresh) { width: 100%; }
+        .header-actions:has(.refresh + .refresh) .account-select,
+        .header-actions:has(.refresh + .refresh) .account-select select { width: 100%; max-width: 100%; }
+        .refresh-actions:has(.refresh + .refresh) { width: 100%; }
+        .refresh-actions:has(.refresh + .refresh) .refresh { flex: 1 0 auto; padding: 0 5px; }
+      }
       .refresh:disabled { opacity: .6; cursor: wait; }
       .status-strip { display: flex; gap: 8px; overflow-x: auto; padding: 5px var(--gt-card-padding) 13px; scrollbar-width: none; scroll-snap-type: x proximity; }
       .filter-wrap .status-strip { flex-wrap: wrap; overflow-x: visible; scroll-snap-type: none; }

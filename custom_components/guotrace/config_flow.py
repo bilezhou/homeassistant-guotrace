@@ -700,7 +700,10 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return GuoTraceOptionsFlow()
 
 
-class GuoTraceOptionsFlow(config_entries.OptionsFlow):
+_OptionsFlowBase = getattr(config_entries, "OptionsFlowWithReload", config_entries.OptionsFlow)
+
+
+class GuoTraceOptionsFlow(_OptionsFlowBase):
     """Options shared by all configured provider accounts."""
 
     async def async_step_init(

@@ -1,56 +1,76 @@
-"""Privacy-preserving diagnostics for GuoTrace."""
+"""Aggregate diagnostics without provider-supplied text or account identifiers."""
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 
-from .const import CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT
-from .coordinator import GuoTraceCoordinator
+from .api import (
+    CainiaoAuthError,
+    CainiaoConnectionError,
+    CainiaoRateLimitError,
+    CainiaoVerificationRequired,
+)
+from .const import (
+    CONF_DETAIL_LIMIT,
+    CONF_PLATFORM,
+    DEFAULT_DETAIL_LIMIT,
+    DEFAULT_PLATFORM,
+    MAX_DETAIL_LIMIT,
+    MIN_DETAIL_LIMIT,
+    PROVIDERS,
+    VERSION,
+)
 
 
-async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
-) -> dict:
-    """Return structure and counts without cookies, codes, addresses, or traces."""
+def _error_category(error: BaseException | None) -> str | None:
+    """Classify wrapped errors without exposing URLs or provider responses."""
+    if error is None:
+        return None
+    cause = error.__cause__ or error
+    if isinstance(cause, CainiaoVerificationRequired):
+        return "verification"
+    if isinstance(cause, CainiaoRateLimitError):
+        return "rate_limit"
+    if isinstance(cause, (CainiaoConnectionError, TimeoutError)):
+        return "connection"
+    if isinstance(error, ConfigEntryAuthFailed) or isinstance(cause, CainiaoAuthError):
+        return "authentication"
+    return "other"
 
-    coordinator: GuoTraceCoordinator = entry.runtime_data
-    snapshot = coordinator.data
-    packages = []
-    if snapshot is not None:
-        for parcel in snapshot.parcels:
-            image_host = ""
-            if parcel.image_url:
-                try:
-                    image_host = urlsplit(parcel.image_url).hostname or ""
-                except ValueError:
-                    image_host = "invalid"
-            packages.append(
-                {
-                    "source": parcel.source,
-                    "carrier": parcel.carrier,
-                    "canonical_status": parcel.canonical_status.value,
-                    "has_pickup_code": bool(parcel.pickup_code),
-                    "has_image": bool(parcel.image_url),
-                    "image_host": image_host,
-                    "timeline_event_count": len(parcel.timeline),
-                    "has_eta": bool(parcel.estimated_delivery),
-                }
-            )
+
+async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict:
+    """Report only known settings and counts, even if setup has failed."""
+    coordinator = getattr(entry, "runtime_data", None)
+    snapshot = getattr(coordinator, "data", None)
+    platform = entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM)
+    limit = entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT)
     return {
+        "integration_version": VERSION,
         "entry": {
             "version": entry.version,
-            "platform": coordinator.platform,
-            "detail_limit": entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT),
+            "platform": platform if platform in PROVIDERS else "unknown",
+            "detail_limit": (
+                limit
+                if isinstance(limit, int) and MIN_DETAIL_LIMIT <= limit <= MAX_DETAIL_LIMIT
+                else None
+            ),
         },
-        "snapshot": {
-            "updated_at": snapshot.updated_at if snapshot else None,
-            "revision": snapshot.revision if snapshot else None,
-            "partial": snapshot.partial if snapshot else None,
-            "warning": snapshot.warning if snapshot else None,
-            "counts": snapshot.counts if snapshot else {},
-            "packages": packages,
+        "sync": {
+            "success": getattr(coordinator, "last_update_success", None),
+            "error": _error_category(getattr(coordinator, "last_exception", None)),
+        },
+        "snapshot": None
+        if snapshot is None
+        else {
+            "revision": snapshot.revision,
+            "partial": bool(snapshot.partial),
+            "has_warning": bool(snapshot.warning),
+            "counts": snapshot.counts,
+            "with_image": sum(bool(parcel.image_url) for parcel in snapshot.parcels),
+            "with_pickup_code": sum(bool(parcel.pickup_code) for parcel in snapshot.parcels),
+            "with_timeline": sum(bool(parcel.timeline) for parcel in snapshot.parcels),
+            "untracked_orders": len(snapshot.untracked_orders),
         },
     }

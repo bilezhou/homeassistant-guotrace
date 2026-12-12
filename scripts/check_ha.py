@@ -1,0 +1,51 @@
+"""Optional smoke check in an environment with Home Assistant Core installed."""
+
+import asyncio
+from importlib.metadata import version
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from homeassistant import config_entries
+from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA, PLATFORM_SCHEMA
+from homeassistant.components.blueprint.models import Blueprint, BlueprintInputs
+from homeassistant.core import HomeAssistant
+from homeassistant.util.yaml import load_yaml
+
+from custom_components.guotrace import config_flow, diagnostics, sensor
+
+
+async def main(directory: str) -> None:
+    """Validate the real HA selectors and the expanded automation."""
+    hass = HomeAssistant(directory)
+    print("Home Assistant", version("homeassistant"))
+    assert hass.config.config_dir == directory
+    assert diagnostics.async_get_config_entry_diagnostics and sensor.async_setup_entry
+    assert issubclass(config_flow.GuoTraceOptionsFlow, config_entries.OptionsFlow)
+    if hasattr(config_entries, "OptionsFlowWithReload"):
+        assert issubclass(config_flow.GuoTraceOptionsFlow, config_entries.OptionsFlowWithReload)
+    path = Path("blueprints/automation/guotrace/pickup_reminder.yaml")
+    blueprint = Blueprint(
+        await asyncio.to_thread(load_yaml, str(path)),
+        expected_domain="automation",
+        schema=AUTOMATION_BLUEPRINT_SCHEMA,
+    )
+    assert not blueprint.validate()
+    for replacement in ({}, {"reminder_action": [{"action": "notify.example"}]}):
+        inputs = BlueprintInputs(
+            blueprint,
+            {
+                "use_blueprint": {
+                    "path": "guotrace/pickup_reminder.yaml",
+                    "input": {"pickup_sensor": "sensor.example", **replacement},
+                }
+            },
+        )
+        inputs.validate()
+        config = PLATFORM_SCHEMA(inputs.async_substitute())
+        assert config["triggers"][0]["entity_id"] in ("sensor.example", ["sensor.example"])
+    print("Integration imports and automation validation passed")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as directory:
+        asyncio.run(main(directory))
