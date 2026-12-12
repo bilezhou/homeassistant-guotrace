@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.7";
+const CARD_VERSION = "0.8.8";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1231,7 +1231,10 @@ class GuoTraceCard extends HTMLElement {
     const issues = selected.filter(a => a.warning || a.partial || a.stale).length;
     const health = selected.map(a => {
       const label = a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
-      const extra = a.order_summary?.without_tracking ? ` · ${Number(a.order_summary.without_tracking)} 笔无运单号` : "";
+      const summary = a.order_summary || {};
+      const history = summary.history_loading ? " · 正在后台读取历史订单…" :
+        summary.history_pages ? ` · 已读取 ${Number(summary.visible)} 笔订单（${Number(summary.history_pages)} 页${summary.history_complete ? "" : "，未读完"}）` : "";
+      const extra = history + (summary.without_tracking ? ` · ${Number(summary.without_tracking)} 笔无运单号` : "");
       const updated = a.updated_at ? formatDateTime(a.updated_at) : "等待同步";
       return `<li><strong>${escapeHTML(this._accountLabel(a))}</strong><span>${label} · ${escapeHTML(updated)}${extra}</span></li>`;
     }).join("");
@@ -1430,7 +1433,12 @@ class GuoTraceCard extends HTMLElement {
 
   _renderUntrackedOrders(accounts) {
     if (!this._config.show_untracked_orders || !["all", "pending_shipment"].includes(this._activeStatus) || this._carrier) return "";
-    return accounts.map(account => {
+    return accounts.flatMap(a => {
+      const list = Array.isArray(a.untracked_orders) ? a.untracked_orders : [];
+      return [true, false].map(pending => ({
+        ...a, untracked_orders: list.filter(o => (o.kind === "pending_shipment") === pending)
+      })).filter(group => group.untracked_orders.length);
+    }).map(account => {
       const id = accountId(account);
       if (this._activeAccount !== "all" && this._activeAccount !== id) return "";
       if (this._config.entry_ids.length && !this._config.entry_ids.includes(id)) return "";
@@ -1440,7 +1448,7 @@ class GuoTraceCard extends HTMLElement {
         if (row.kind === "pending_shipment") return !this._config.statuses.length || this._config.statuses.includes("pending_shipment");
         if (this._activeStatus !== "all") return false;
         const complete = ["已完成", "已签收", "已收货", "交易成功", "已评价", "待评价"].includes(row.status);
-        if (complete && !this._config.show_completed) return false;
+        if (!this._config.show_completed && (complete || /取消|关闭|退款/.test(row.status))) return false;
         if (!this._config.statuses.length) return true;
         return this._config.statuses.includes(complete ? "delivered" : "unknown");
       });
@@ -1453,15 +1461,16 @@ class GuoTraceCard extends HTMLElement {
       const description = pending
         ? `${["淘宝", "拼多多"].includes(seller) && !label.includes(seller) ? seller : ""}待发货 · ${rows.length} 笔`
         : `${rows.length} 笔订单未提供运单号`;
-      const open = pending || (!this._overview && (this._activeAccount === id || accounts.length === 1));
-      return `<details class="order-note" data-key="order-${escapeHTML(id)}" ${open ? "open" : ""}>
+      const open = pending || Boolean(this._query) ||
+        (account.platform !== "pdd" && !this._overview && (this._activeAccount === id || accounts.length === 1));
+      return `<details class="order-note" data-key="order-${escapeHTML(id)}${pending ? "" : "-history"}" ${open ? "open" : ""}>
         <summary>${escapeHTML(label)} · ${description}</summary>
         <div class="order-items">${rows.map(row => {
           const image = this._config.show_images && safeImageURL(row.image_url);
           return `<div class="order-item">
             ${image ? `<img loading="lazy" referrerpolicy="no-referrer" src="${escapeHTML(image)}" alt="">` : ""}
             <div><strong>${escapeHTML(row.title || seller + "订单")}</strong>
-            <small>${escapeHTML(row.status)} · ${escapeHTML((pending ? formatDateTime(row.date) : row.date) || "下单时间未提供")}</small></div>
+            <small>${escapeHTML(row.status)} · ${escapeHTML((pending || row.kind === "order" ? formatDateTime(row.date) : row.date) || "下单时间未提供")}</small></div>
             ${row.visibility_id && !this._overview && this._hass?.user?.is_admin
               ? `<button type="button" data-hide-order="${escapeHTML(row.visibility_id)}">隐藏</button>` : ""}
           </div>`;
@@ -1606,12 +1615,12 @@ class GuoTraceCard extends HTMLElement {
         : this._activeStatus === "all" || canonicalStatus(p) === this._activeStatus));
     if (!rows.length) return;
     const pending = single?.kind === "pending_shipment";
-    const title = restore ? "恢复已隐藏包裹" : issues ? "清理异常包裹" : pending ? "隐藏待发货订单" : "隐藏包裹";
+    const title = restore ? "恢复已隐藏包裹" : issues ? "清理异常包裹" : pending ? "隐藏待发货订单" : single?.kind === "order" ? "隐藏订单" : "隐藏包裹";
     this._closeDetails();
     const dialog = this._showDialog(title, `
       <div class="manage-body">
         <p>${restore ? "恢复后，所选订单或运单将在裹迹卡片中重新显示。" :
-          pending ? "在所有裹迹卡片中隐藏此订单，发货后能关联到的运单也会隐藏。可在「已隐藏」恢复。" :
+          pending || single?.kind === "order" ? "在所有裹迹卡片中隐藏此订单，发货后能关联到的运单也会隐藏。可在「已隐藏」恢复。" :
           "从所有裹迹卡片隐藏所选运单，包括其他账号中的同一运单。可在「已隐藏」恢复。平台订单与传感器保持不变。"}</p>
         ${rows.length > 500 ? "<p>每次最多处理 500 件，确认后可继续处理剩余包裹。</p>" : ""}
         ${rows.length > 1 ? '<label class="select-all"><input type="checkbox"> 全选本页</label>' : ""}

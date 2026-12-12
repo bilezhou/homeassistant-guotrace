@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import md5, sha1, sha256
 from html import unescape
@@ -35,6 +35,7 @@ from .api import (
     CainiaoClient,
     CainiaoConnectionError,
     CainiaoError,
+    CainiaoRateLimitError,
     CainiaoResponseError,
     CainiaoVerificationRequired,
     _cainiao_time,
@@ -278,6 +279,12 @@ class PinduoduoClient(BaseProvider):
             raise CainiaoAuthError("未找到拼多多 PDDAccessToken")
         self.account_id = web_account_id(self.platform, data)
         self.account_hint = "拼多多账号"
+        self._uid = cookies.get("pdd_user_id") or cookies.get("pdduid")
+        self._recent: dict[str, Parcel | dict[str, str]] = {}
+        self._recent_ok = self.needs_history = False
+        self._history: dict[str, Parcel | dict[str, str]] = {}
+        self.history_pages = 0
+        self.history_state = "idle"
 
     @property
     def credential_updates(self) -> dict[str, Any]:
@@ -330,6 +337,100 @@ class PinduoduoClient(BaseProvider):
                 return events
         return []
 
+    def _index_orders(
+        self, rows: list[dict[str, Any]], account_name: str,
+    ) -> dict[str, Parcel | dict[str, str]]:
+        """Reduce one account's records to display data and opaque order keys."""
+        result: dict[str, Parcel | dict[str, str]] = {}
+        for row in rows:
+            key = self._order_key(row)
+            if not key:
+                continue
+            shipped: list[Parcel] = []
+            self._merge_orders(shipped, [row], account_name)
+            if shipped:
+                result[key] = shipped[0]
+            elif not isinstance(result.get(key), Parcel):
+                pending = self._pending_order(row)
+                if pending:
+                    result[key] = pending
+                    continue
+                goods = _list(row.get("orderGoods")) or _list(row.get("order_goods"))
+                product = goods[0] if goods else {}
+                prompt = _first(row, ("orderStatusPrompt", "order_status_prompt", "statusDesc"))
+                status = next((s for s in (
+                    "已取消", "交易关闭", "已关闭", "退款成功", "已退款", "退款中", "退款", "待付款",
+                    "待支付", "拼单中", "交易成功", "已完成", "已评价", "待评价", "已收货", "待收货",
+                ) if s in prompt), "暂无运单号")
+                result[key] = {
+                    "order_key": key, "source": self.platform, "kind": "order",
+                    "title": _first(product, ("goodsName", "goods_name")) or "拼多多订单",
+                    "image_url": _find_image(product), "status": status,
+                    "date": _cainiao_time(row, ("orderTime", "order_time", "createTime", "create_time")),
+                }
+        return result
+
+    def read_history(self, account_name: str, stop) -> tuple[str, int, dict]:
+        """Blocking reader for a background task. Never pass a caller-supplied URL."""
+        result = _render_orders("pdd", {"uid": self._uid, "token": self._token}, stop=stop)
+        state = result.get("state", "interrupted")
+        if state not in ("complete", "repeated", "interrupted"):
+            return state, 0, {}
+        rows = _list(result.get("rows"))
+        index = self._index_orders(rows, account_name)
+        if len(index) != len(rows) or not index:
+            state = "interrupted"
+        return state, int(result.get("pages", 0)), index
+
+    def accept_history(self, state: str, pages: int, records: dict) -> None:
+        """Replace complete history, but do not lose previous pages after a stall."""
+        self.history_state = state
+        self.history_pages = pages
+        if state in ("complete", "mismatch", "login", "check", "redirect"):
+            self._history.clear()
+        self._history.update(records)
+
+    def with_history(self, fresh: ParcelSnapshot) -> ParcelSnapshot:
+        """Keep recent statuses, station pickup codes and per-account order ownership."""
+        if not self._uid or not self._recent_ok:
+            return fresh
+        state = self.history_state
+        if state == "idle" and not self.needs_history:
+            return fresh
+        if state == "idle" or state == "running":
+            state = "running"
+        records = {**self._history, **self._recent}
+        parcels = list(fresh.parcels)
+        seen = {item.tracking_number.upper() for item in parcels}
+        untracked = []
+        for order in records.values():
+            if isinstance(order, Parcel):
+                key = order.tracking_number.upper()
+                if key not in seen:
+                    seen.add(key)
+                    parcels.append(replace(order))
+            else:
+                untracked.append(order)
+        untracked.sort(key=lambda row: row["date"], reverse=True)
+        pending = sum(order["kind"] == "pending_shipment" for order in untracked)
+        summary = {
+            "visible": len(records), "without_tracking": len(untracked), "pending": pending,
+            "history_pages": self.history_pages, "history_complete": int(state == "complete"),
+            "history_loading": int(state == "running"),
+        }
+        warning = ""
+        if state == "unsupported":
+            warning = "此环境没有可用的 Chromium，拼多多仅显示订单首屏。"
+        elif state in ("login", "check", "mismatch", "redirect"):
+            warning = "拼多多未能确认历史订单页账号，请在官网核对登录和验证状态。"
+        elif state not in ("running", "complete"):
+            warning = "拼多多历史订单加载中断，保留已读取的记录，稍后重试。"
+        return replace(
+            fresh, parcels=parcels, untracked_orders=untracked, order_summary=summary,
+            partial=fresh.partial or bool(warning),
+            warning=" ".join(filter(None, (fresh.warning, warning))),
+        )
+
     async def _orders(self, tab: int) -> list[dict[str, Any]]:
         """Read embedded JSON, without evaluating scripts or using pasted URLs."""
         cookies = parse_cookie_header(self._cookie)
@@ -368,7 +469,7 @@ class PinduoduoClient(BaseProvider):
             rows = store.get("orders")
             if (str(store.get("uid")) == uid and str(store.get("currentType")) == str(tab)
                     and isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
-                return rows[:100]
+                return rows
         raise CainiaoResponseError("拼多多订单页没有有效列表")
 
     def _order_key(self, row: dict[str, Any]) -> str:
@@ -508,12 +609,19 @@ class PinduoduoClient(BaseProvider):
                 parcels.append(parcel)
         missing = []
         pending: dict[str, dict[str, str]] = {}
-        if any(parse_cookie_header(self._cookie).get(key) for key in ("pdd_user_id", "pdduid")):
+        recent = []
+        complete_front = False
+        more = False
+        if self._uid:
             # The recent tab can show a cancellation after the saved pending page.
             # Any real waybill wins even if the tabs disagree.
             for tab, label in ((3, "待收货"), (2, "待发货"), (0, "最近订单")):
                 try:
                     rows = await self._orders(tab)
+                    recent.extend(rows)
+                    if tab == 0:
+                        complete_front = True
+                        more = len(rows) >= 10
                     self._merge_orders(parcels, rows, account_name)
                     if tab != 3:
                         for row in rows:
@@ -545,6 +653,15 @@ class PinduoduoClient(BaseProvider):
             partial=bool(missing),
             warning=("拼多多未读取到" + "、".join(missing) + "，仅显示已同步的记录。") if missing else "",
         )
+        self._recent = self._index_orders(recent, account_name)
+        self._recent_ok = complete_front
+        self.needs_history = complete_front and more
+        if complete_front and not more:
+            self._history.clear()
+            self.history_pages = 1
+            self.history_state = "complete"
+        if self.history_state == "complete" and more:
+            self._history.update(self._recent)
         for parcel in parcels:
             pending.pop(parcel.order_key, None)
         if pending:
@@ -1085,32 +1202,57 @@ class TaobaoClient(BaseProvider):
         return snapshot
 
 
-def _render_jd(cookies: dict[str, str], detail_limit: int) -> dict[str, Any]:
-    """One local worker with an isolated temporary profile and no listening port."""
-    if not sys.platform.startswith("linux"):
-        return {}
+def _render_orders(site: str, options: dict[str, Any], *, stop=None) -> dict[str, Any]:
+    """Run a bundled reader as an unprivileged, isolated process on Linux."""
+    if site not in {"jd", "pdd"} or not sys.platform.startswith("linux"):
+        return {"state": "unsupported"}
     try:
         if not Path("/usr/bin/chromium").is_file() or not Path("/usr/bin/python3").is_file():
-            return {}
+            return {"state": "unsupported"}
         privileges = {}
         if os.geteuid() == 0:
             import pwd
             account = pwd.getpwnam("nobody")
             privileges = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
-        # The integration may live under /root, inaccessible to the worker.
-        # The command only contains static source. Account data is piped on stdin.
-        worker = Path(__file__).with_name("jd_render.py").read_text(encoding="utf-8")
-        result = subprocess.run(
-            ["/usr/bin/python3", "-I", "-c", worker], cwd="/tmp", timeout=55,
+        # The integration may live under /root. Only static code goes in argv.
+        worker = "\n".join(
+            Path(__file__).with_name(name).read_text(encoding="utf-8")
+            for name in ("browser.py", f"{site}_render.py")
+        ) + "\nrun_worker(read_site)\n"
+        if stop is not None and stop.is_set():
+            return {"state": "cancelled"}
+        with subprocess.Popen(
+            ["/usr/bin/python3", "-I", "-c", worker], cwd="/tmp",
             env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, **privileges,
-            input=json.dumps({"cookies": cookies, "limit": max(0, detail_limit)}).encode(),
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
-        )
-        if result.returncode == 0 and len(result.stdout) < 1024 * 1024:
-            return _mapping(json.loads(result.stdout))
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as proc:
+            payload = json.dumps(options).encode()
+            try:
+                for _ in range(620 if site == "pdd" else 55):
+                    try:
+                        output, _ = proc.communicate(input=payload, timeout=1)
+                    except subprocess.TimeoutExpired:
+                        payload = None
+                        if stop is not None and stop.is_set():
+                            return {"state": "cancelled"}
+                        continue
+                    if proc.returncode == 0 and len(output) <= 32 * 1024 * 1024:
+                        return _mapping(json.loads(output))
+                    break
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
     except (OSError, subprocess.SubprocessError, KeyError, ValueError):
         pass
-    return {}
+    return {"state": "unavailable"}
+
+
+def _render_jd(cookies: dict[str, str], detail_limit: int) -> dict[str, Any]:
+    return _render_orders("jd", {"cookies": cookies, "limit": max(0, detail_limit)})
 
 
 class WebOrderClient(BaseProvider):
@@ -1247,8 +1389,12 @@ class WebOrderClient(BaseProvider):
                     raise CainiaoVerificationRequired("请在京东订单页确认访问")
                 if not self._allowed_host(final.hostname):
                     raise CainiaoAuthError(f"{provider_name(self.platform)}登录已失效")
-                if response.status in (401, 403):
-                    raise CainiaoAuthError(f"{provider_name(self.platform)}登录已失效或需要验证")
+                if response.status == 429:
+                    raise CainiaoRateLimitError("京东访问频繁，请稍后再试")
+                if response.status == 403:
+                    raise CainiaoVerificationRequired("请在京东订单页确认访问")
+                if response.status == 401:
+                    raise CainiaoAuthError("京东登录已失效")
                 if response.status < 200 or response.status >= 300:
                     raise CainiaoConnectionError(f"{provider_name(self.platform)}订单页 HTTP {response.status}")
         except CainiaoError:
@@ -1342,7 +1488,7 @@ class WebOrderClient(BaseProvider):
         return snapshot
 
     async def async_validate(self) -> ProviderValidation:
-        await self._fetch(provider_name(self.platform) + "账号")
+        await self._read_orders(provider_name(self.platform) + "账号", 0, validating=True)
         return ProviderValidation(self.account_id, self.account_hint, {CONF_COOKIE: self._cookie})
 
     async def async_fetch_snapshot(
@@ -1351,12 +1497,36 @@ class WebOrderClient(BaseProvider):
         *,
         detail_limit: int,
     ) -> ParcelSnapshot:
-        parcels = await self._fetch(account_name)
-        if not parcels and not self._mobile:
+        return await self._read_orders(account_name, detail_limit)
+
+    async def _read_orders(
+        self, account_name: str, detail_limit: int, *, validating: bool = False
+    ) -> ParcelSnapshot:
+        """An empty desktop shell may require the normal JavaScript page."""
+        failure = None
+        try:
+            async with asyncio.timeout(15):
+                parcels = await self._fetch(account_name)
+        except (CainiaoConnectionError, CainiaoResponseError, TimeoutError) as err:
+            if self._mobile:
+                raise
+            failure = err
+            parcels = []
+        if not self._mobile and not parcels and (failure is not None or not validating):
             rendered = await asyncio.to_thread(_render_jd, parse_cookie_header(self._cookie), detail_limit)
+            state = rendered.get("state")
+            if state == "login":
+                raise CainiaoAuthError("京东登录已失效，请重新登录")
+            if state == "check":
+                raise CainiaoVerificationRequired("请在京东订单页完成安全验证")
             snapshot = self._rendered_snapshot(rendered, account_name)
             if snapshot is not None:
+                if rendered.get("details_blocked"):
+                    snapshot.partial = True
+                    snapshot.warning = "京东订单详情需要验证，请在京东官网确认后刷新。"
                 return snapshot
+            if failure is not None:
+                raise CainiaoResponseError("京东订单页暂未加载，请稍后重试") from failure
         return _snapshot(
             self.platform,
             self.account_id,

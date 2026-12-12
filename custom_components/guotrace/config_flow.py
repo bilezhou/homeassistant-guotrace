@@ -62,6 +62,7 @@ from .const import (
     MIN_DETAIL_LIMIT,
     PLATFORM_FENGCHAO,
     PLATFORM_CAINIAO,
+    PLATFORM_JD,
     PLATFORM_PDD,
     PLATFORM_TAOBAO,
     PLATFORM_XIAOMI,
@@ -199,7 +200,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def _provider_session(self, platform: str) -> ClientSession:
         """Keep each login outside the shared HA cookie jar for these providers."""
-        if platform not in _QR_PLATFORMS and platform != PLATFORM_PDD:
+        if platform not in _QR_PLATFORMS and platform not in (PLATFORM_PDD, PLATFORM_JD):
             return async_get_clientsession(self.hass)
         if self._isolated_session is None:
             self._isolated_session = async_create_clientsession(

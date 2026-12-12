@@ -1,5 +1,6 @@
 """Exercise HA entry lifecycle and WebSocket boundaries with synthetic data."""
 
+import asyncio
 import json
 import sys
 from importlib import import_module
@@ -146,7 +147,7 @@ async def test_renewal_does_not_reload_or_leak_listeners(runtime, monkeypatch, m
     coord.remove_listener.assert_called_once()
     runtime.sessions.async_get_clientsession.return_value.detach.assert_not_called()
     assert runtime.sessions.async_create_clientsession.return_value.detach.call_count == (
-        platform in ("cainiao", "pdd")
+        platform in ("cainiao", "pdd", "jd")
     )
 
 
@@ -838,3 +839,106 @@ async def test_scoped_hidden_and_pending_do_not_leak_between_tabs(runtime):
     linked = await fetch(account_scope="linked")
     assert len(linked["hidden_items"]) == 1 and not linked["packages"]
     assert [o["title"] for o in linked["accounts"][0]["untracked_orders"]] == ["separate"]
+
+
+def order_coord(runtime, platform):
+    cookie = ("PDDAccessToken=example; pdd_user_id=123" if platform == "pdd"
+              else "thor=example; pin=demo")
+    entry = SimpleNamespace(
+        entry_id="example", title="test", data={"platform": platform, "cookie": cookie},
+        options={"detail_limit": 0}, async_on_unload=MagicMock(),
+    )
+    hass = SimpleNamespace(
+        data={}, async_create_background_task=lambda coro, name: asyncio.create_task(coro, name=name)
+    )
+    coord = runtime.GuoTraceCoordinator(hass, entry)
+    coord._save_credentials = MagicMock()
+    coord.async_set_updated_data = MagicMock(side_effect=lambda data: setattr(coord, "data", data))
+    coord.supplement.enrich = AsyncMock(return_value=False)
+    return coord
+
+
+@pytest.mark.asyncio
+async def test_history_is_background_distinct_and_per_account(runtime, monkeypatch):
+    coord = order_coord(runtime, "pdd")
+    client = coord.client
+    client._call = AsyncMock(return_value={"success": True, "result": {"count": 0}})
+    tab = [{"orderSn": str(i), "orderStatusPrompt": "已取消"} for i in range(10, 20)]
+    tab[0]["orderStatusPrompt"] = "待发货"
+    client._orders = AsyncMock(side_effect=[[], tab[:1], tab] * 2)
+    raw = [
+        {"order_sn": str(i), "order_status_prompt": "已完成", "tracking_number": f"TEST{i:08d}",
+         "order_goods": [{"goods_name": "sample", "thumb_url": "//example.com/img"}]}
+        for i in range(20, 180)
+    ]
+    raw.extend([{"order_sn": "10", "order_status_prompt": "已取消"},
+                {"order_sn": "180", "order_status_prompt": "退款成功"}])
+    worker = MagicMock(return_value={"state": "complete", "pages": 18, "rows": raw})
+    monkeypatch.setattr(runtime.providers, "_render_orders", worker)
+    await coord.async_config_entry_first_refresh()
+    assert coord.data.order_summary["history_loading"] == 1
+    assert coord.data.order_summary["pending"] == 1
+    await coord._history_task
+    assert coord.data.order_summary == {
+        "visible": 171, "pending": 1, "without_tracking": 11,
+        "history_pages": 18, "history_complete": 1, "history_loading": 0,
+    }
+    assert coord.data.counts["total"] == 160
+    assert coord.data.parcels[0].image_url == "https://example.com/img"
+    assert not any("order_sn" in order for order in coord.data.untracked_orders)
+    assert coord.data.revision == 2
+    assert (await coord._async_update_data()).counts["total"] == 160
+    worker.assert_called_once()
+    assert not order_coord(runtime, "pdd").client._history
+    client.accept_history("interrupted", 1, {})
+    assert client.with_history(coord._recent_snapshot).partial
+    assert client.with_history(coord._recent_snapshot).counts["total"] == 160
+    client.accept_history("mismatch", 0, {})
+    assert client.with_history(coord._recent_snapshot).counts["total"] == 0
+    coord._stop_lookups()
+    assert coord._history_stop.is_set()
+
+
+@pytest.mark.asyncio
+async def test_jd_transient_preserves_time_but_never_extends_or_hides_reauth(runtime, monkeypatch):
+    coord = order_coord(runtime, "jd")
+    success = runtime.providers._snapshot("jd", "test", "sample", [])
+    success.order_summary = {"visible": 1, "without_tracking": 1}
+    success.untracked_orders = [{"status": "已完成"}]
+    failed = runtime.providers._snapshot("jd", "test", "sample", [], partial=True)
+    coord.client.async_fetch_snapshot = AsyncMock(side_effect=[
+        success, runtime.api.CainiaoResponseError("temporary"), failed, TimeoutError(),
+        success, runtime.api.CainiaoAuthError("login"),
+    ])
+    now = [123.]
+    monkeypatch.setattr(runtime.coordinator, "monotonic", lambda: now[0])
+    await coord.async_config_entry_first_refresh()
+    for delta in (300, 3200):
+        now[0] += delta
+        coord.data = await coord._async_update_data()
+        assert coord.data.stale and coord.data.updated_at == success.updated_at
+        assert coord.data.untracked_orders == success.untracked_orders
+    now[0] += 101
+    with pytest.raises(RuntimeError):
+        await coord._async_update_data()
+    assert not (await coord._async_update_data()).stale
+    with pytest.raises(PermissionError):
+        await coord._async_update_data()
+    assert coord._jd_valid_until == 0
+
+
+@pytest.mark.asyncio
+async def test_pdd_untracked_history_is_not_pending(runtime):
+    snap = snapshot(runtime, "p", "in_transit")
+    snap.platform = "pdd"
+    snap.order_summary = {"pending": 1, "without_tracking": 2}
+    snap.untracked_orders = [
+        {"order_key": "o1", "title": "purchase", "kind": "pending_shipment"},
+        {"order_key": "o2", "title": "closed", "kind": "order"},
+    ]
+    coord = SimpleNamespace(data=snap, last_update_success=True)
+    hass = SimpleNamespace(data={runtime.DOMAIN: {runtime.DATA_COORDINATORS: {"p": coord}}})
+    conn = MagicMock()
+    await runtime.websocket.websocket_packages(hass, conn, {"id": 1, "summary_only": True})
+    assert conn.send_result.call_args.args[1]["pending_orders"] == 1
+    assert "closed" not in json.dumps(conn.send_result.call_args.args[1])

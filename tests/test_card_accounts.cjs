@@ -604,3 +604,27 @@ test("PDD pre-shipment orders have a separate tab, search and no parcel count", 
   view._render();
   assert.ok(!html().includes("sample B") && !html().includes('data-status="pending_shipment"'));
 });
+
+
+test("PDD history is separate, searchable and collapsed without hiding pending orders", () => {
+  const view = freshCard();
+  view.setConfig({show_account:true});
+  view._payload = {accounts:[{entry_id:"p", platform:"pdd", account_name:"Test",
+    order_summary:{visible:21,history_pages:3,history_complete:1,without_tracking:2},
+    untracked_orders:[
+      {title:"sample A", kind:"pending_shipment", source:"pdd", status:"待发货"},
+      {title:"sample B", kind:"order", source:"pdd", status:"已取消"}
+    ]}], packages:[]};
+  view._render();
+  const html=()=>view.shadowRoot.innerHTML;
+  assert.ok(html().includes("待发货 · 1 笔") && html().includes("1 笔订单未提供运单号"));
+  assert.ok(html().includes("已读取 21 笔订单（3 页）"));
+  assert.match(html(), /data-key="order-p" open/);
+  assert.doesNotMatch(html(), /data-key="order-p-history" open/);
+  view._query="sample B";
+  view._render();
+  assert.ok(!html().includes("sample A"));
+  assert.match(html(), /data-key="order-p-history" open/);
+  view._activeStatus="pending_shipment";
+  assert.equal(view._renderUntrackedOrders(view._payload.accounts),"");
+});

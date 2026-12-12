@@ -4,116 +4,15 @@ The site loads orders after the static HTML. A fresh, sandboxed browser reads
 the visible page. There are no browser profiles to import or network listeners.
 Only the caller's selected JD session is used. No browser cookies are exported.
 """
-import json
-import os
-import select
-import signal
-import sys
-import tempfile
 import time
 
-ORDERS = "https://order.jd.com/center/list.action"
-
-
-class Page:
-    def __init__(self, directory):
-        # Chromium uses file descriptors 3 (input) and 4 (output) for its
-        # private debugging pipe. Use a new non-networked pipe per browser.
-        read, self.write = os.pipe()
-        self.read, write = os.pipe()
-        self.buffer = bytearray()
-        self.counter = 0
-        self.session = None
-        self.deadline = time.monotonic() + 45
-        env = {"HOME": directory, "XDG_CACHE_HOME": directory, "XDG_CONFIG_HOME": directory,
-               "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TMPDIR": directory}
-        args = ["/usr/bin/chromium", "--headless", "--no-first-run", "--disable-sync",
-                "--disable-background-networking", "--disable-extensions",
-                "--user-data-dir=" + directory + "/profile", "--remote-debugging-pipe", "about:blank"]
-        self.pid = os.posix_spawn(args[0], args, env, setpgroup=0, file_actions=[
-            (os.POSIX_SPAWN_DUP2, read, 3), (os.POSIX_SPAWN_DUP2, write, 4),
-            (os.POSIX_SPAWN_OPEN, 0, "/dev/null", os.O_RDONLY, 0),
-            (os.POSIX_SPAWN_OPEN, 1, "/dev/null", os.O_WRONLY, 0),
-            (os.POSIX_SPAWN_OPEN, 2, "/dev/null", os.O_WRONLY, 0),
-        ])
-        os.close(read)
-        os.close(write)
-
-    def command(self, name, **params):
-        self.counter += 1
-        msg = {"id": self.counter, "method": name, "params": params}
-        if self.session:
-            msg["sessionId"] = self.session
-        frame = json.dumps(msg).encode() + b"\0"
-        while frame:
-            frame = frame[os.write(self.write, frame):]
-        while True:
-            line, sep, rest = self.buffer.partition(b"\0")
-            if sep:
-                self.buffer = rest
-                obj = json.loads(line)
-                if obj.get("id") == self.counter:
-                    if "error" in obj:
-                        raise RuntimeError(name)
-                    return obj["result"]
-                continue
-            if not select.select([self.read], [], [], max(0, self.deadline - time.monotonic()))[0]:
-                raise TimeoutError()
-            chunk = os.read(self.read, 65536)
-            if not chunk or len(self.buffer) > 4000000:
-                raise RuntimeError("closed")
-            self.buffer.extend(chunk)
-
-    def connect(self, cookies):
-        target = self.command("Target.createTarget", url="about:blank")["targetId"]
-        self.session = self.command("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-        self.command("Network.setCookies", cookies=[
-            {"name": name, "value": value, "domain": ".jd.com", "path": "/", "secure": True}
-            for name, value in cookies.items() if value
-        ])
-        self.command("Page.navigate", url=ORDERS)
-
-    def view(self, expression):
-        result = self.command("Runtime.evaluate", expression=expression, returnByValue=True, userGesture=True)
-        return result["result"].get("value")
-
-    def close(self):
-        self.session = None
-        self.deadline = time.monotonic() + 1
-        try:
-            self.command("Browser.close")
-        except Exception:
-            pass
-        os.close(self.write)
-        os.close(self.read)
-        for _ in range(20):
-            if os.waitpid(self.pid, os.WNOHANG)[0]:
-                return
-            time.sleep(0.05)
-        try:
-            os.killpg(self.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        os.waitpid(self.pid, 0)
-
-
-def main():
-    if os.geteuid() == 0:
-        raise RuntimeError("root")
-    options = json.load(sys.stdin)
-    cookies = options['cookies']
-    with tempfile.TemporaryDirectory(prefix="guotrace-jd-", ignore_cleanup_errors=True) as directory:
-        page = Page(directory)
-        try:
-            page.connect(cookies)
-            return read_orders(page, options['limit'])
-        finally:
-            page.close()
 
 # Read the visible order cards only. Do not collect addresses, contacts, order
 # IDs, or a serialized copy of the page. Only real waybill labels are accepted.
 _CARDS = r"""(() => {
-    if (location.hostname !== "order.jd.com") return {state:"login"};
+    if (location.href === "about:blank" || document.readyState === "loading") return {state:"loading"};
+    if (["passport.jd.com", "plogin.m.jd.com"].includes(location.hostname)) return {state:"login"};
+    if (location.hostname !== "order.jd.com") return {state:"unavailable"};
     const text = document.body?.innerText || "";
     if (/请完成安全验证|请先完成验证|请拖动滑块|访问受限/.test(text)) return {state:"check"};
     const cards = Array.from(document.querySelectorAll('[class*="orderCard-"]'));
@@ -208,6 +107,10 @@ def read_orders(page, limit):
         time.sleep(.6)
         view = page.view(_CARDS)
         if not view or view.get("state") == "loading":
+            last = None
+            continue
+        if view.get("state") == "orders" and not all(r.get("status") for r in view["rows"]):
+            last = None
             continue
         if view == last:
             break
@@ -229,14 +132,13 @@ def read_orders(page, limit):
         except (RuntimeError, TimeoutError, KeyError):
             break
         if detail.get("check"):
+            last["details_blocked"] = True
             break
         if detail.get("codes"):
             row.update(detail)
     return last
 
 
-if __name__ == "__main__":
-    try:
-        print(json.dumps(main(), ensure_ascii=False))
-    except Exception:
-        print('{"state":"unavailable"}')
+def read_site(page, options):
+    page.open_jd(options["cookies"])
+    return read_orders(page, options["limit"])

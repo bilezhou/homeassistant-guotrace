@@ -98,6 +98,7 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
             "platform": data.platform,
             "revision": data.revision,
             "partial": data.partial,
+            "stale": data.stale,
             "warning": data.warning,
             **({"order_summary": data.order_summary} if data.order_summary else {}),
             **({"cainiao_supplemented": sum(p.timeline_source == "cainiao" for p in data.parcels)}

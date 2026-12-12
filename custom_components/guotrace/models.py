@@ -512,6 +512,7 @@ class ParcelSnapshot:
     warning: str = ""
     order_summary: dict[str, int] = field(default_factory=dict)
     untracked_orders: list[dict[str, str]] = field(default_factory=list)
+    stale: bool = False
 
     @property
     def counts(self) -> dict[str, int]:

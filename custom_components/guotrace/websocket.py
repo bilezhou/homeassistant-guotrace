@@ -152,6 +152,7 @@ async def websocket_packages(
         if parcel.order_key
     }
     pending_seen: set[str] = set()
+    seen_orders: set[str] = set()
     summary_only = msg.get("summary_only", False)
     account_rows: list[dict[str, Any]] = []
     package_rows: list[dict[str, Any]] = []
@@ -172,9 +173,9 @@ async def websocket_packages(
             scope_counts = dict.fromkeys(("direct", "linked", "uncertain"), 0)
             scope_orders = scope_counts.copy()
         result = refresh_results.get(entry_id, 0)
-        stale = not coordinator.last_update_success or isinstance(result, BaseException)
+        stale = snapshot.stale or not coordinator.last_update_success or isinstance(result, BaseException)
         warning = snapshot.warning
-        if stale:
+        if stale and not snapshot.stale:
             warning = "同步失败，保留上次结果。请在设备与服务中检查账号。"
         visible = []
         for parcel in snapshot.parcels:
@@ -205,21 +206,26 @@ async def websocket_packages(
                 if not summary_only:
                     orders.append(order)
                 continue
-            if order_key in shipped or order_key in pending_seen:
+            if order_key in shipped or order_key in seen_orders:
                 continue
             if order_key in hidden:
                 if manage and (not scoped or category == scope):
                     hidden_items.setdefault(order_key, {
                         "visibility_id": order_key,
                         "source": order.get("source", snapshot.platform),
-                        "masked_tracking_number": ("待发货订单 " + order.get("date", "")[:10]).strip(),
+                        "masked_tracking_number": (
+                            ("订单 " if order.get("kind") == "order" else "待发货订单 ")
+                            + order.get("date", "")[:10]
+                        ).strip(),
                     })
                 continue
             if scoped:
                 scope_orders[category] += 1
                 if category != scope:
                     continue
-            pending_seen.add(order_key)
+            seen_orders.add(order_key)
+            if order.get("kind", "pending_shipment") == "pending_shipment":
+                pending_seen.add(order_key)
             if not summary_only:
                 info = {k: v for k, v in order.items() if k != "order_key"}
                 if manage:
@@ -257,7 +263,9 @@ async def websocket_packages(
                 "warning": warning,
                 "counts": count_statuses(visible),
                 "order_summary": (
-                    {**snapshot.order_summary, "without_tracking": len(orders)}
+                    {**snapshot.order_summary, "without_tracking": len(orders),
+                     **({"pending": sum(o.get("kind") == "pending_shipment" for o in orders)}
+                        if "pending" in snapshot.order_summary else {})}
                     if snapshot.untracked_orders else snapshot.order_summary
                 ),
                 "untracked_orders": orders,

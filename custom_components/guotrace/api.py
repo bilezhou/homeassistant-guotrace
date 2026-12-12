@@ -61,6 +61,7 @@ _IMAGE_KEYS = (
     "pic_url",
     "thumbUrl",
     "thumb_url",
+    "thumb_url",
     "goods_img",
 )
 _IDENTITY_KEYS = ("unb", "lgc", "tracknick", "_nk_", "uid", "user_id", "cookie2", "cna")

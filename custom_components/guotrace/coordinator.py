@@ -7,6 +7,7 @@ import logging
 from dataclasses import replace
 from inspect import signature
 from math import ceil
+from threading import Event
 from time import monotonic
 
 from aiohttp import DummyCookieJar
@@ -33,6 +34,7 @@ from .const import (
     EVENT_UPDATED,
     NAME,
     PLATFORM_CAINIAO,
+    PLATFORM_JD,
     PLATFORM_PDD,
     PLATFORM_TAOBAO,
     PLATFORM_XIAOMI,
@@ -40,7 +42,7 @@ from .const import (
 )
 from .models import ParcelSnapshot, ParcelStatus
 from .supplement import PddSupplement
-from .providers import ParcelProvider, create_provider_client
+from .providers import ParcelProvider, PinduoduoClient, create_provider_client
 
 _LOGGER = logging.getLogger(__name__)
 _SUPPORTS_ENTRY = "config_entry" in signature(DataUpdateCoordinator.__init__).parameters
@@ -62,7 +64,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self.platform = str(entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM))
         # The provider owns its own cookie state. An HA-wide jar may still hold
         # a previous account's values even after its config entry was removed.
-        if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI, PLATFORM_PDD):
+        if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI, PLATFORM_PDD, PLATFORM_JD):
             session = async_create_clientsession(
                 hass, cookie_jar=DummyCookieJar(), auto_cleanup=False
             )
@@ -78,6 +80,11 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self._timeline_cache: dict[str, tuple[float, dict]] = {}
         self._next_lookup = 0.0
         self._unloaded = False
+        self._history_stop = Event()
+        self._history_task: asyncio.Task | None = None
+        self._next_history = 0.0
+        self._recent_snapshot: ParcelSnapshot | None = None
+        self._jd_valid_until = 0.0
         self._supplement_after = 0.0
         self.supplement = PddSupplement(self)
         entry.async_on_unload(self._stop_lookups)
@@ -91,6 +98,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             if remaining > 0:
                 return ceil(remaining)
             self._next_manual = monotonic() + 60
+            if isinstance(self.client, PinduoduoClient) and self.client.history_state == "complete":
+                self._next_history = 0.0
             await self.async_refresh()
             return 0
 
@@ -120,6 +129,9 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
 
     def _stop_lookups(self) -> None:
         self._unloaded = True
+        self._history_stop.set()
+        if self._history_task and not self._history_task.done():
+            self._history_task.cancel()
         self._timeline_cache.clear()
         self.supplement.clear()
 
@@ -212,6 +224,47 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         async with self._provider_lock:
             return await self._fetch_snapshot()
 
+    def _schedule_history(self, client: PinduoduoClient) -> None:
+        if (not client.needs_history or self._unloaded or monotonic() < self._next_history
+                or (self._history_task and not self._history_task.done())):
+            return
+        client.history_state = "running"
+        self._history_task = self.hass.async_create_background_task(
+            self._async_load_history(client), "guotrace_pdd_history"
+        )
+
+    async def _async_load_history(self, client: PinduoduoClient) -> None:
+        """The initial refresh and manual refresh need only wait for the recent tabs."""
+        try:
+            state, pages, records = await asyncio.to_thread(
+                client.read_history, self.account_name, self._history_stop
+            )
+        except Exception:
+            # Browser/response exceptions may contain private order data.
+            state, pages, records = "interrupted", 0, {}
+        async with self._provider_lock:
+            if self._unloaded or self.client is not client or not client.needs_history:
+                return
+            client.accept_history(state, pages, records)
+            if state in ("login", "check", "mismatch", "redirect", "unsupported"):
+                self._next_history = float("inf")
+            else:
+                self._next_history = monotonic() + (21600 if state == "complete" else 900)
+            if self._recent_snapshot is None or not self.last_update_success:
+                return
+            self._revision += 1
+            updated = client.with_history(self._recent_snapshot)
+            self.async_set_updated_data(replace(updated, revision=self._revision))
+
+    def _previous_jd(self) -> ParcelSnapshot | None:
+        if self.platform != PLATFORM_JD or monotonic() >= self._jd_valid_until or not self.data:
+            return None
+        self._revision += 1
+        return replace(
+            self.data, revision=self._revision, stale=True,
+            warning="京东订单页暂未加载，保留上次成功同步的记录，最长一小时。请留意更新时间。",
+        )
+
     async def _fetch_snapshot(self) -> ParcelSnapshot:
         try:
             snapshot = await self.client.async_fetch_snapshot(
@@ -219,15 +272,30 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 detail_limit=int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT)),
             )
         except (CainiaoVerificationRequired, CainiaoAuthError) as err:
+            self._jd_valid_until = 0.0
             raise ConfigEntryAuthFailed(str(err)) from err
         except CainiaoRateLimitError as err:
             raise UpdateFailed(str(err)) from err
-        except (CainiaoConnectionError, CainiaoError) as err:
+        except (CainiaoConnectionError, CainiaoResponseError, TimeoutError) as err:
+            if cached := self._previous_jd():
+                return cached
+            raise UpdateFailed(str(err)) from err
+        except CainiaoError as err:
             raise UpdateFailed(str(err)) from err
 
+        if self.platform == PLATFORM_JD:
+            if snapshot.partial and not snapshot.parcels and not snapshot.order_summary:
+                if cached := self._previous_jd():
+                    return cached
+            else:
+                self._jd_valid_until = monotonic() + 3600
         self._save_credentials()
         limit = int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT))
         await self.supplement.enrich(snapshot, limit)
+        if isinstance(self.client, PinduoduoClient):
+            self._recent_snapshot = snapshot
+            self._schedule_history(self.client)
+            snapshot = self.client.with_history(snapshot)
         self._timeline_cache.clear()
         self._revision += 1
         notice = snapshot.coverage_notice(self.data)

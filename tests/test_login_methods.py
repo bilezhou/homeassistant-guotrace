@@ -437,3 +437,25 @@ def test_pdd_paid_orders_without_waybills_are_shown_once_per_account(modules):
     assert shipped.parcels[0].order_key == older["order_key"]
     cancelled = fetch("1001",{0:[order("example-first","已取消")],2:[recent[0]]})
     assert not cancelled.untracked_orders
+
+
+def test_jd_dynamic_shell_recovers_and_respects_login_check(modules, monkeypatch):
+    def read():
+        return asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0))
+
+    client = modules.providers.WebOrderClient(
+        MockSession(*(MockResponse(b"<div id='app'/>", status=code)
+                      for code in (200, 200, 200, 200, 429, 403))),
+        "jd", {"cookie": "thor=example; pin=demo"},
+    )
+    results = iter([
+        {"state": "orders", "rows": [{"title": "demo", "status": "已完成"}]},
+        {"state": "empty"}, {"state": "login"}, {"state": "check"},
+    ])
+    monkeypatch.setattr(modules.providers, "_render_jd", lambda *_: next(results))
+    assert read().order_summary["without_tracking"] == 1
+    assert read().order_summary["visible"] == 0
+    for error in (modules.api.CainiaoAuthError, modules.api.CainiaoVerificationRequired,
+                  modules.api.CainiaoRateLimitError, modules.api.CainiaoVerificationRequired):
+        with pytest.raises(error):
+            read()
