@@ -108,6 +108,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     {
         vol.Required("type"): WS_TYPE_PACKAGES,
         vol.Optional("entry_ids"): [str],
+        vol.Optional("account_scope"): vol.In(["direct", "linked", "uncertain"]),
         vol.Optional("statuses"): [str],
         vol.Optional("refresh", default=False): bool,
         vol.Optional("refresh_entry_id"): str,
@@ -155,11 +156,21 @@ async def websocket_packages(
     account_rows: list[dict[str, Any]] = []
     package_rows: list[dict[str, Any]] = []
     revision_parts: list[str] = []
+    scope_counts: dict[str, int] = {}
+    scope_orders: dict[str, int] = {}
+    scope = msg.get("account_scope", "direct")
     for entry_id in sorted(requested):
         coordinator = coordinators.get(entry_id)
         if coordinator is None or coordinator.data is None:
             continue
         snapshot = coordinator.data
+        scoped = len(requested) == 1 and (
+            any(p.account_scope for p in snapshot.parcels)
+            or any(order.get("account_scope") for order in snapshot.untracked_orders)
+        )
+        if scoped:
+            scope_counts = dict.fromkeys(("direct", "linked", "uncertain"), 0)
+            scope_orders = scope_counts.copy()
         result = refresh_results.get(entry_id, 0)
         stale = not coordinator.last_update_success or isinstance(result, BaseException)
         warning = snapshot.warning
@@ -167,10 +178,11 @@ async def websocket_packages(
             warning = "同步失败，保留上次结果。请在设备与服务中检查账号。"
         visible = []
         for parcel in snapshot.parcels:
+            category = parcel.account_scope or "direct"
             key = shipment_key(parcel)
             key = hidden_orders.get(key, key)
             if key in hidden:
-                if manage:
+                if manage and (not scoped or category == scope):
                     hidden_items.setdefault(
                         key,
                         {
@@ -180,9 +192,14 @@ async def websocket_packages(
                         },
                     )
                 continue
+            if scoped:
+                scope_counts[category] += 1
+                if category != scope:
+                    continue
             visible.append(parcel)
         orders = []
         for order in snapshot.untracked_orders:
+            category = order.get("account_scope") or "direct"
             order_key = order.get("order_key")
             if not order_key:
                 if not summary_only:
@@ -191,13 +208,17 @@ async def websocket_packages(
             if order_key in shipped or order_key in pending_seen:
                 continue
             if order_key in hidden:
-                if manage:
+                if manage and (not scoped or category == scope):
                     hidden_items.setdefault(order_key, {
                         "visibility_id": order_key,
                         "source": order.get("source", snapshot.platform),
                         "masked_tracking_number": ("待发货订单 " + order.get("date", "")[:10]).strip(),
                     })
                 continue
+            if scoped:
+                scope_orders[category] += 1
+                if category != scope:
+                    continue
             pending_seen.add(order_key)
             if not summary_only:
                 info = {k: v for k, v in order.items() if k != "order_key"}
@@ -287,6 +308,7 @@ async def websocket_packages(
             "accounts": account_rows,
             "counts": count_statuses(package_rows),
             "packages": package_rows,
+            **({"scope_counts": scope_counts, "scope_orders": scope_orders} if scope_counts else {}),
             **({"hidden_items": list(hidden_items.values())} if manage else {}),
         },
     )

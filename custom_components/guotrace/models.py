@@ -419,6 +419,8 @@ class Parcel:
     # Internal correlation only. Never send the source order number to the card.
     order_key: str = ""
     timeline_source: str = ""
+    # Only the scope, never the recipient name or encrypted phone identifier.
+    account_scope: str = ""
 
     @property
     def parcel_id(self) -> str:
@@ -444,6 +446,7 @@ class Parcel:
             "account_id": self.account_id,
             "account_name": self.account_name,
             "source": self.source,
+            **({"account_scope": self.account_scope} if self.account_scope else {}),
             "tracking_number": self.tracking_number if include_sensitive else mask_tracking_number(self.tracking_number),
             "masked_tracking_number": mask_tracking_number(self.tracking_number),
             "carrier": self.carrier,
@@ -512,7 +515,7 @@ class ParcelSnapshot:
 
     @property
     def counts(self) -> dict[str, int]:
-        return count_statuses(self.parcels)
+        return count_statuses(p for p in self.parcels if p.account_scope in ("", "direct"))
 
     def coverage_notice(self, previous: ParcelSnapshot | None) -> str:
         """Flag an abrupt change without treating outdated parcels as current."""

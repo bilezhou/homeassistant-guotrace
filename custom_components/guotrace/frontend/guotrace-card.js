@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.5";
+const CARD_VERSION = "0.8.6";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -513,6 +513,7 @@ class GuoTraceCard extends HTMLElement {
     this._directory = [];
     this._comparison = null;
     this._visibility = "all";
+    this._accountScope = "direct";
     this._stateSignature = "";
     this._requestSerial = 0;
     this._loadTimer = null;
@@ -784,6 +785,7 @@ class GuoTraceCard extends HTMLElement {
     this._loading = this._loaded = false;
     this._error = this._feedback = this._query = this._carrier = "";
     this._activeStatus = this._visibility = "all";
+    this._accountScope = "direct";
     this._activeAccount = id;
     this._payload = { accounts: [], packages: [], counts: {} };
   }
@@ -879,6 +881,9 @@ class GuoTraceCard extends HTMLElement {
     const message = this._listRequest();
     const single = this._activeAccount !== "all";
     if (single) message.entry_ids = [this._activeAccount];
+    if (this._accountScope !== "direct" && message.entry_ids?.length === 1) {
+      message.account_scope = this._accountScope;
+    }
     const refreshAllFromSingle = force && single && scope === "all";
     if (force && !refreshAllFromSingle) {
       message.refresh = true;
@@ -922,8 +927,8 @@ class GuoTraceCard extends HTMLElement {
       if (refreshed) refreshed = this._withMissingAccounts(refreshed, this._config.entry_ids);
       if (!single) {
         this._indexAccounts(response, signature);
-      } else if (refreshed || this._comparisonPlatform() && (force || this._comparison?.signature !== signature ||
-          !this._comparison?.revisions.has(response.revision))) {
+      } else if (!response.scope_counts && (refreshed || this._comparisonPlatform() && (force ||
+          this._comparison?.signature !== signature || !this._comparison?.revisions.has(response.revision)))) {
         // Reuse the aggregate for membership, or read cached snapshots without refreshing.
         const combined = refreshed || this._withMissingAccounts(
           await this._hass.callWS(this._listRequest()).catch(() => null), this._config.entry_ids);
@@ -940,17 +945,22 @@ class GuoTraceCard extends HTMLElement {
         if (current) this._directory = this._directory.map(a => accountId(a) === this._activeAccount
           ? {...a, name:current.account_name || current.name || a.name, unavailable:current.unavailable} : a);
       }
-      if (!this._comparison || !this._comparisonPlatform()) this._visibility = "all";
+      if (response.scope_counts || !this._comparison || !this._comparisonPlatform()) this._visibility = "all";
+      if (!response.scope_counts) this._accountScope = "direct";
       const allowed = new Set(message.entry_ids);
       const accounts = Array.isArray(response?.accounts) ? response.accounts : [];
       const packages = Array.isArray(response?.packages) ? response.packages : [];
       this._payload = {
         revision: response?.revision ?? Date.now(),
+        scope_counts: response.scope_counts,
+        scope_orders: response.scope_orders,
         hidden_items: Array.isArray(response?.hidden_items) ? response.hidden_items : [],
         accounts: accounts.filter(a => !allowed.size || allowed.has(accountId(a))),
         counts: response?.counts && typeof response.counts === "object" ? response.counts : {},
-        packages: packages.filter(p => !allowed.size || (allowed.has(normalizedText(p.entry_id || p.account_id)) &&
-          !p.linked_accounts?.some(a => !allowed.has(accountId(a))))),
+        packages: packages.filter(p =>
+          (!response.scope_counts || (p.account_scope || "direct") === this._accountScope) &&
+          (!allowed.size || (allowed.has(normalizedText(p.entry_id || p.account_id)) &&
+            !p.linked_accounts?.some(a => !allowed.has(accountId(a)))))),
         updated_at: response?.updated_at || response?.last_update || "",
       };
       this._loaded = true;
@@ -1085,6 +1095,19 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _visibilityFilter() {
+    const counts = this._payload.scope_counts;
+    if (counts) {
+      const tabs = [["direct", "本账号"], ["linked", "关联号码"], ["uncertain", "待确认"]];
+      const current = this._accountScope;
+      const help = current === "linked" ? "菜鸟通过绑定号码返回的包裹，不计入本账号。" :
+        current === "uncertain" ? "菜鸟提供的信息不足以确认归属，暂不计入本账号。" : "";
+      const buttons = tabs.map(([key, label]) => {
+        const pending = Number(this._payload.scope_orders?.[key]) || 0;
+        const orders = this._config.show_untracked_orders && pending > 0 ? ` · 待发货 ${pending}` : "";
+        return `<button type="button" data-scope="${key}" aria-pressed="${key === current}">${label} <b>${Number(counts[key]) || 0}</b>${orders}</button>`;
+      }).join("");
+      return `<nav class="visibility" aria-label="按包裹来源筛选" title="显示各组未隐藏的运单总数，搜索和状态筛选仅作用于当前组">${buttons}</nav>${help ? `<div class="scope-help">${help}</div>` : ""}`;
+    }
     if (this._payload.accounts?.some(a => a.unavailable && accountId(a) === this._activeAccount)) return "";
     const platform = this._comparisonPlatform();
     if (!this._loaded || !platform ||
@@ -1160,6 +1183,9 @@ class GuoTraceCard extends HTMLElement {
       if (this._config.group_by === "account" && this._activeAccount === "all" && linkedIds(parcel).size > 1) {
         key = "shared";
         label = "多个账号可见";
+      } else if (this._config.group_by === "account" && ["linked", "uncertain"].includes(parcel.account_scope)) {
+        key = parcel.account_scope;
+        label = key === "linked" ? "关联号码" : "待确认";
       } else if (this._config.group_by === "account") {
         key = normalizedText(parcel.entry_id || parcel.account_id) || "unknown-account";
         label = this._accountLabel({ entry_id: key, account_name: parcel.account_name || parcel.account || parcel.account_alias, platform: parcel.source });
@@ -1411,7 +1437,9 @@ class GuoTraceCard extends HTMLElement {
       if (!rows.length) return "";
       const pending = rows.every(row => row.kind === "pending_shipment");
       const seller = rows.every(row => row.source === "taobao") ? "淘宝" : PLATFORM_NAMES[account.platform] || "平台";
-      const label = this._config.show_account ? accountName(account) : seller;
+      const label = rows.some(r => r.account_scope === "linked") ? "关联号码" :
+        rows.some(r => r.account_scope === "uncertain") ? "待确认" :
+        this._config.show_account ? accountName(account) : seller;
       const description = pending
         ? `${seller === "淘宝" && !label.includes(seller) ? "淘宝" : ""}待发货 · ${rows.length} 笔`
         : `${rows.length} 笔订单未提供运单号`;
@@ -1476,7 +1504,8 @@ class GuoTraceCard extends HTMLElement {
       : "";
     const sources = linkedIds(parcel).size;
     const badge = this._activeAccount === "all" && sources > 1 ? sources + " 个账号可见" :
-      this._isShared(parcel) ? account + " · 多账号可见" : account;
+      parcel.account_scope === "linked" ? "关联号码" : parcel.account_scope === "uncertain" ? "待确认" :
+      parcel.account_scope === "direct" ? account : this._isShared(parcel) ? account + " · 多账号可见" : account;
     const accountBadge = this._config.show_account && badge ? `<span class="meta-pill account-pill">${escapeHTML(badge)}</span>` : "";
     const platformBadge = this._config.show_platform && platform ? `<span class="meta-pill platform-pill">${escapeHTML(platform)}</span>` : "";
     const carrierBadge = this._config.show_carrier && carrier ? `<span class="carrier">${escapeHTML(carrier)}</span>` : "";
@@ -1815,6 +1844,15 @@ class GuoTraceCard extends HTMLElement {
     });
     const select = this.shadowRoot.querySelector(".account-select select");
     select?.addEventListener("change", event => this._activateAccount(event.currentTarget.value || "all"));
+    root.querySelectorAll("[data-scope]").forEach(button => {
+      button.addEventListener("click", () => {
+        const scope = button.dataset.scope;
+        if (scope === this._accountScope || !["direct", "linked", "uncertain"].includes(scope)) return;
+        this._resetAccount(this._activeAccount);
+        this._accountScope = scope;
+        return this._load();
+      });
+    });
     root.querySelectorAll("[data-visibility]").forEach(button => {
       button.addEventListener("click", () => {
         this._visibility = button.dataset.visibility;
@@ -1879,6 +1917,7 @@ class GuoTraceCard extends HTMLElement {
       .visibility button { background:transparent; color:var(--gt-muted); font-size:calc(13px * var(--gt-font-scale)); padding:7px 10px; cursor:pointer; border:0; border-radius:9px; }
       .visibility button[aria-pressed="true"] { color:var(--gt-accent); background:var(--gt-accent-soft); font-weight:600; }
       .visibility b { font-variant-numeric:tabular-nums; }
+      .scope-help { color:var(--gt-muted); font-size:12px; line-height:1.5; margin:0 var(--gt-card-padding) 10px; }
       .refresh { min-height: 38px; max-width: 100%; padding: 0 10px; border: 1px solid transparent; border-radius: 11px;
         display: inline-flex; align-items: center; justify-content: center; gap: 5px; color: var(--gt-accent);
         background: var(--gt-accent-soft); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }

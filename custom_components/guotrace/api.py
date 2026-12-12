@@ -319,6 +319,59 @@ def _cainiao_status(row: dict[str, Any]) -> str:
     return _status_text(code or _first(status, ("statusCode",)))
 
 
+def _delivery_context(row: dict[str, Any]) -> tuple[str, tuple[str, str] | None]:
+    """Keep recipient markers in this fetch only, never in the snapshot.
+
+    These are observed list shapes, not an assertion about the purchaser.
+    A linked phone can deliver to more than one person. A name, alias, masked
+    number or the position of an account must never be sufficient on its own.
+    """
+    feature = _mapping(row.get("featureObj")) or _mapping(row.get("feature"))
+    kind = _first(row, ("type",))
+    bound = _first(feature, ("binding",)).lower() in ("1", "true")
+    binding_type = _first(feature, ("bindingType",))
+    if not kind and not bound and not binding_type:
+        return "", None
+    phone = _first(row, ("encryReceiverTel",))
+    name = _first(row, ("receiverName",))
+    contact = (phone, name) if (
+        phone and not re.search(r"[*＊]", phone) and phone.lower() not in ("null", "0", "undefined")
+        and len(re.sub(r"[\s*＊]", "", name)) >= 2
+    ) else None
+    if kind == "3" and not bound:
+        return "direct", contact
+    if kind == "2":
+        if bound and binding_type == "0":
+            return "linked", contact
+        if not bound and binding_type == "1":
+            return "uncertain", contact
+    return "uncertain", None
+
+
+def _assign_scopes(
+    parcels: list[Parcel], pending: list[dict[str, str]],
+    contexts: dict[str, tuple[str, tuple[str, str] | None]],
+) -> None:
+    """Resolve only exact matches inside one account, after all pages arrive."""
+    if not any(scope for scope, _ in contexts.values()):
+        return  # Older list formats without relationship metadata.
+    contacts = {
+        contact for scope, contact in contexts.values()
+        if scope == "direct" and contact is not None
+    }
+
+    def resolve(key: str) -> str:
+        scope, contact = contexts[key]
+        if contact is not None and contact in contacts:
+            return "direct"
+        return scope or "uncertain"
+
+    for parcel in parcels:
+        parcel.account_scope = resolve(parcel.tracking_number.upper())
+    for order in pending:
+        order["account_scope"] = resolve(order["order_key"])
+
+
 class CainiaoClient:
     """Minimal account-isolated Cainiao MTOP API client."""
 
@@ -800,6 +853,7 @@ class CainiaoClient:
         parcels: list[Parcel] = []
         seen: set[str] = set()
         pending: dict[str, dict[str, str]] = {}
+        contexts: dict[str, tuple[str, tuple[str, str] | None]] = {}
         shipped: set[str] = set()
         partial = False
         warning = ""
@@ -843,6 +897,7 @@ class CainiaoClient:
                 if parcel is None:
                     if order := self._pending_order(raw):
                         pending.setdefault(order["order_key"], order)
+                        contexts.setdefault(order["order_key"], _delivery_context(raw))
                     else:
                         skipped = True
                     continue
@@ -852,6 +907,7 @@ class CainiaoClient:
                 if key in seen:
                     continue
                 seen.add(key)
+                contexts[key] = _delivery_context(raw)
                 if cached := self._detail_cache.get(key):
                     self._apply_detail(parcel, cached, cached=True)
                 parcels.append(parcel)
@@ -876,6 +932,9 @@ class CainiaoClient:
                 partial = True
                 warning = "账号包裹超过 10 页，本次仅读取前 10 页"
 
+        untracked = [order for key, order in pending.items() if key not in shipped]
+        _assign_scopes(parcels, untracked, contexts)
+        contexts.clear()
         self._detail_cache = {key: value for key, value in self._detail_cache.items() if key in seen}
         limit = max(0, min(MAX_DETAIL_LIMIT, int(detail_limit)))
         candidates = [
@@ -905,7 +964,6 @@ class CainiaoClient:
                 attempted += 1
             self._detail_cursor = (cursor + attempted) % len(candidates)
 
-        untracked = [order for key, order in pending.items() if key not in shipped]
         untracked.sort(key=lambda row: row["date"], reverse=True)
         updated_at = datetime.now(timezone.utc).isoformat()
         return ParcelSnapshot(
@@ -914,7 +972,9 @@ class CainiaoClient:
             parcels=parcels,
             updated_at=updated_at,
             untracked_orders=untracked,
-            order_summary={"without_tracking": len(untracked)} if untracked else {},
+            order_summary={"without_tracking": sum(
+                order.get("account_scope", "direct") == "direct" for order in untracked
+            )} if untracked else {},
             partial=partial,
             warning=warning,
         )

@@ -755,3 +755,86 @@ async def test_fresh_pickup_from_open_dialog_repairs_stale_count(
     assert coord.data.counts["ready_for_pickup"] == int(not expected)
     assert bool(coord.data.parcels[0].as_dict()["pickup_code"]) != expected
     assert bool(client._detail_cache) == expected
+
+
+@pytest.mark.asyncio
+async def test_bound_cainiao_numbers_are_separate_in_detail_summary_and_refresh(runtime):
+    def row(index, kind, label, phone, bound=False):
+        return {
+            "mailNo": f"TEST{index:08}", "type": kind,
+            "featureObj": ({"binding": "1", "bindingType": "0", "bindingRemark": "private"}
+                           if bound else {"bindingType": 1, "receiverPhoneRelation": "0"}),
+            "receiverName": label, "encryReceiverTel": phone,
+            "packageItem": [{"itemTitle": f"product{index}"}],
+            "logisticsStatus": "SIGN",
+        }
+
+    async def make(key, rows):
+        c = runtime.api.CainiaoClient(None, f"unb={key}")
+        c._async_call = AsyncMock(return_value={"data": {"packages": rows}})
+        snap = await c.async_fetch_snapshot(key, detail_limit=0)
+        return SimpleNamespace(data=snap, last_update_success=True, async_refresh_from_card=AsyncMock(return_value=0))
+
+    # Both accounts can see all 47 shipments. Only the second account has
+    # a direct record for item 46. Item 47 uses the same phone with another name.
+    first = [row(i, 3, "甲**甲", "token-A") for i in range(1, 46)]
+    second = [row(i, "2", "甲**甲", "token-A", True) for i in range(1, 46)]
+    first.extend([row(46, 2, "乙**乙", "token-B", True), row(47, 2, "甲**甲", "token-B", True)])
+    second.extend([row(47, 2, "甲**甲", "token-B"), row(46, 3, "乙**乙", "token-B")])
+    accounts = {"a": await make("a", first), "b": await make("b", second)}
+    hass = SimpleNamespace(data={runtime.DOMAIN: {runtime.DATA_COORDINATORS: accounts}})
+    conn = MagicMock()
+
+    async def request(**extra):
+        await runtime.websocket.websocket_packages(hass, conn, {"id": 1, **extra})
+        data = conn.send_result.call_args.args[1]
+        assert all(token not in json.dumps(data, ensure_ascii=False) for token in ("token-", "**甲", "private"))
+        return data
+
+    all_rows = await request()
+    assert all_rows["counts"]["total"] == 47
+    assert accounts["b"].data.counts["completed"] == 1
+    assert (await request(entry_ids=["b"], summary_only=True))["counts"]["total"] == 1
+    single = await request(entry_ids=["b"], refresh=True)
+    assert single["scope_counts"] == {"direct": 1, "linked": 45, "uncertain": 1}
+    assert [p["title"] for p in single["packages"]] == ["product46"]
+    assert single["accounts"][0]["counts"]["total"] == 1
+    assert (await request(entry_ids=["a"]))["counts"]["total"] == 45
+    assert (await request(entry_ids=["b"], account_scope="linked"))["counts"]["total"] == 45
+    assert (await request(entry_ids=["b"], account_scope="uncertain"))["packages"][0]["title"] == "product47"
+    accounts.pop("a")
+    assert (await request(entry_ids=["b"]))["counts"]["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_scoped_hidden_and_pending_do_not_leak_between_tabs(runtime):
+    snap = snapshot(runtime, "a", "ready_for_pickup")
+    snap.platform = "taobao"
+    parcel = snap.parcels[0]
+    parcel.account_scope = "linked"
+    snap.untracked_orders = [
+        {"order_key": "o1", "title": "local", "account_scope": "direct"},
+        {"order_key": "o2", "title": "separate", "account_scope": "linked"},
+    ]
+    coordinator = SimpleNamespace(data=snap, last_update_success=True)
+    hass = SimpleNamespace(data={runtime.DOMAIN: {
+        runtime.DATA_COORDINATORS: {"a": coordinator},
+        runtime.visibility.DATA_VISIBILITY: SimpleNamespace(
+            hidden={runtime.visibility.shipment_key(parcel)}
+        ),
+    }})
+    conn = MagicMock()
+    conn.user.is_admin = True
+
+    async def fetch(**extra):
+        await runtime.websocket.websocket_packages(hass, conn, {"id": 1, "entry_ids": ["a"], **extra})
+        return conn.send_result.call_args.args[1]
+
+    current = await fetch()
+    assert not current["hidden_items"] and "separate" not in json.dumps(current)
+    assert current["scope_orders"] == {"direct": 1, "linked": 1, "uncertain": 0}
+    assert current["scope_counts"]["linked"] == 0
+    assert (await fetch(summary_only=True))["pending_orders"] == 1
+    linked = await fetch(account_scope="linked")
+    assert len(linked["hidden_items"]) == 1 and not linked["packages"]
+    assert [o["title"] for o in linked["accounts"][0]["untracked_orders"]] == ["separate"]

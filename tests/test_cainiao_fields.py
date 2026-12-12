@@ -296,3 +296,31 @@ def test_supplement_only_returns_shipping_fields_for_matching_waybill(client, mo
     detail = asyncio.run(client.async_shipping_detail("SAMPLE12345"))
     assert set(detail) == {"carrier", "carrier_code", "timeline"}
     assert "PRIVATE" not in json.dumps(detail)
+
+
+def test_receiver_markers_stay_local_across_pages_and_are_not_reused(client):
+    def shipment(i, kind, tel="same", label="甲**甲", bound=True):
+        return {
+            "mailNo": f"TEST{i:08}", "type": kind,
+            "featureObj": {"binding": 1, "bindingType": "0"} if bound else {},
+            "receiverName": label, "encryReceiverTel": tel,
+        }
+
+    def page(*rows):
+        return {"data": {"packages": list(rows), "totalPage": 2}}
+
+    client._async_call = AsyncMock(side_effect=[
+        page(shipment(1, 2), shipment(2, 2, label="乙**乙"), shipment(3, 2, tel="other")),
+        page(shipment(4, 3, bound=False), shipment(5, 3, bound=False), shipment(6, 4, bound=False)),
+    ])
+    snap = asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))
+    assert [p.account_scope for p in snap.parcels] == [
+        "direct", "linked", "linked", "direct", "direct", "uncertain"
+    ]
+    assert snap.counts["total"] == 3
+    assert all("same" not in str(p.as_dict()) for p in snap.parcels)
+    client._async_call = AsyncMock(return_value={"data": {"packages": [
+        shipment(1, 2), shipment(7, 2, tel="", label=""), shipment(8, 3, tel="", label="", bound=False),
+    ]}})
+    fresh = asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))
+    assert [p.account_scope for p in fresh.parcels] == ["linked", "linked", "direct"]

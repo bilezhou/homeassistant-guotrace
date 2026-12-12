@@ -540,3 +540,45 @@ test("opening pickup details rechecks even when older traces exist", async () =>
   assert.equal(calls.length,1);
   assert.ok(removed && status.textContent==="已取件" && section.innerHTML.includes("已取件"));
 });
+
+
+test("bound phone tabs request separate snapshots and reset when switching accounts", async () => {
+  for (const display_mode of ["full", "overview"]) {
+    const view = freshCard();
+    view.setConfig({display_mode, show_account:true, show_status_filter:false});
+    const accounts = ["a", "b"].map(entry_id => ({entry_id,platform:"cainiao",account_name:"user"+entry_id}));
+    const calls = [];
+    const row = (entry_id,account_scope) => ({entry_id, account_scope, source:"cainiao",
+      account_name:"user"+entry_id, title:entry_id+"_"+account_scope, canonical_status:"in_transit"});
+    view._hass = {callWS:async message => {
+      calls.push(message);
+      if (!message.entry_ids) return {accounts, packages:[row("a","direct"),row("b","direct")]};
+      const id = message.entry_ids[0], scope = message.account_scope || "direct";
+      return {scope_counts:{direct:1,linked:45,uncertain:1},accounts:accounts.filter(a=>a.entry_id===id),
+        packages:[row(id,scope),row(id,scope==="direct" ? "linked" : "direct")]};
+    }};
+    await view._load();
+    await view._activateAccount("b");
+    const html=()=>view.shadowRoot.innerHTML;
+    assert.ok(html().includes("b_direct") && !html().includes("b_linked") && !html().includes("a_direct"));
+    assert.ok(html().includes("关联号码 <b>45") && html().includes("待确认 <b>1"));
+    assert.ok(!html().includes("仅此账号"));
+    const actions = {};
+    view.shadowRoot.querySelector = () => null;
+    view.shadowRoot.querySelectorAll = sel => sel==="[data-scope]" ?
+      ["direct","linked","uncertain"].map(scope=>({dataset:{scope},addEventListener:(_,fn)=>{actions[scope]=fn;}})) : [];
+    Card.prototype._bindEvents.call(view);
+    await actions.linked();
+    assert.equal(calls.at(-1).account_scope,"linked");
+    assert.ok(html().includes("b_linked") && !html().includes("b_direct"));
+    assert.ok(!html().includes("userb · 多账号可见"));
+    await actions.uncertain();
+    assert.ok(html().includes("b_uncertain") && !html().includes("b_linked"));
+    await view._activateAccount("a");
+    assert.equal(calls.at(-1).account_scope,undefined);
+    assert.ok(html().includes("a_direct") && !html().includes("b_uncertain"));
+    await view._activateAccount("all");
+    assert.equal(view._visiblePackages().length,2);
+    assert.ok(!html().includes("data-scope="));
+  }
+});
