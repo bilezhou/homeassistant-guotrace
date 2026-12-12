@@ -8,10 +8,11 @@ import logging
 from math import ceil
 from time import monotonic
 
+from aiohttp import DummyCookieJar
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -30,6 +31,8 @@ from .const import (
     DOMAIN,
     EVENT_UPDATED,
     NAME,
+    PLATFORM_CAINIAO,
+    PLATFORM_TAOBAO,
     UPDATE_INTERVAL,
 )
 from .models import ParcelSnapshot
@@ -51,9 +54,14 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         )
         self.entry = entry
         self.platform = str(entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM))
-        self.client: ParcelProvider = create_provider_client(
-            async_get_clientsession(hass), self.platform, dict(entry.data)
+        # The provider owns its own cookie state. An HA-wide jar may still hold
+        # a previous account's values even after its config entry was removed.
+        session = (
+            async_create_clientsession(hass, cookie_jar=DummyCookieJar())
+            if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO)
+            else async_get_clientsession(hass)
         )
+        self.client: ParcelProvider = create_provider_client(session, self.platform, dict(entry.data))
         self._revision = 0
         self._manual_lock = asyncio.Lock()
         self._next_manual = 0.0

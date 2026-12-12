@@ -29,6 +29,13 @@ def test_manifest_is_a_config_flow_cloud_service() -> None:
     assert manifest["requirements"] == []
 
 
+def test_taobao_renewal_and_distinct_errors_are_translated() -> None:
+    for path in [COMPONENT / "strings.json", *(COMPONENT / "translations").glob("*.json")]:
+        config = json.loads(path.read_text(encoding="utf-8"))["config"]
+        assert config["step"]["taobao_qr"]["data"]["renew_qr"]
+        assert config["error"]["qr_parcel_auth_failed"] != config["error"]["qr_parcel_response_failed"]
+
+
 def test_hacs_metadata_matches_integration_layout() -> None:
     metadata = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
     assert metadata["name"] == "裹迹 · GuoTrace"

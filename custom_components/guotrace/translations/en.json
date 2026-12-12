@@ -27,9 +27,10 @@
       },
       "taobao_qr": {
         "title": "Scan to sign in to {platform}",
-        "description": "Scan with Mobile Taobao, confirm on the phone, then submit.",
+        "description": "Scan with Mobile Taobao, confirm on your phone, then submit. To start over, select Generate a new QR code and submit. If no code is shown, submit to get one.",
         "data": {
-          "qr_code": "Official sign-in QR code"
+          "qr_code": "Official sign-in QR code",
+          "renew_qr": "Generate a new QR code"
         }
       },
       "fengchao": {
@@ -96,7 +97,8 @@
       "qr_not_confirmed": "The sign-in has not been confirmed on the phone yet",
       "qr_expired": "The QR code expired or was cancelled; a new one was generated",
       "qr_status_failed": "Could not read the scan result. Reopen the QR sign-in dialog and try again.",
-      "qr_parcel_validation_failed": "The scan was confirmed, but the parcel service rejected the session or returned an unrecognized response",
+      "qr_parcel_auth_failed": "Taobao confirmed the scan but Cainiao rejected the session. Check parcels and any verification prompts in the official app, then submit to get a new QR code.",
+      "qr_parcel_response_failed": "Taobao confirmed the scan but the Cainiao parcel list was not recognized. Submit later to get a new QR code. If this persists, report your HA and GuoTrace versions and this message.",
       "unknown": "Unexpected error; check the Home Assistant log",
       "invalid_phones": "Enter linked 11-digit numbers separated by commas",
       "xiaomi_service_failed": "Xiaomi did not issue an assistant session. Verify your account and scan again.",

@@ -158,6 +158,9 @@ class TaobaoQrLogin:
     async def async_start(self) -> QrState:
         """Create a fresh official Taobao QR challenge."""
 
+        self._confirmation = None
+        self._cookies.clear()
+        self._code_content = self._t = self._ck = ""
         login_url = (
             f"{_TAOBAO_LOGIN}/havanaone/login/login.htm"
             f"?bizName=taobao&f=top&redirectURL={quote(_RETURN_URL, safe='')}"

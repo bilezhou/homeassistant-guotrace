@@ -91,3 +91,31 @@ def test_confirmation_stops_for_platform_verification(qr_login):
         assert len(session.requests) == 3
 
     asyncio.run(run())
+
+
+def test_new_challenge_forgets_confirmed_account(qr_login):
+    """Renewing a QR code cannot silently use the already confirmed account."""
+    async def run():
+        session = Session(
+            response(),
+            response({"t": 1, "ck": "first", "codeContent": "https://login.m.taobao.com/first"}),
+            response({"qrCodeStatus": "CONFIRMED"},
+                     cookie="unb=first; Domain=taobao.com; Path=/; Secure"),
+            response(),
+            response({"t": 2, "ck": "second", "codeContent": "https://login.m.taobao.com/second"}),
+            response({"qrCodeStatus": "NEW"}),
+            response({"qrCodeStatus": "CONFIRMED"},
+                     cookie="unb=second; Domain=taobao.com; Path=/; Secure"),
+        )
+        login = qr_login.TaobaoQrLogin(session)
+        await login.async_start()
+        assert (await login.async_check()).status == "CONFIRMED"
+        assert login.cookie_header == "unb=first"
+        assert (await login.async_start()).code_content.endswith("/second")
+        assert not login.cookie_header
+        assert (await login.async_check()).status == "NEW"
+        assert (await login.async_check()).status == "CONFIRMED"
+        assert login.cookie_header == "unb=second"
+        assert all("unb" not in r[2] for r in session.requests[3:])
+
+    asyncio.run(run())

@@ -6,12 +6,13 @@ import logging
 import re
 from typing import Any
 
+from aiohttp import ClientSession, DummyCookieJar
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import AbortFlow
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
     NumberSelector,
@@ -173,12 +174,31 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._reauth_entry: config_entries.ConfigEntry | None = None
         self._qr_login: TaobaoQrLogin | XiaomiQrLogin | None = None
         self._qr_state: QrState | None = None
+        self._taobao_session: ClientSession | None = None
         self._phones = ""
+
+    def _provider_session(self, platform: str) -> ClientSession:
+        """Keep Taobao cookies in the login/client, never in the shared HA jar."""
+        if platform not in (PLATFORM_CAINIAO, PLATFORM_TAOBAO):
+            return async_get_clientsession(self.hass)
+        if self._taobao_session is None:
+            self._taobao_session = async_create_clientsession(
+                self.hass, auto_cleanup=False, cookie_jar=DummyCookieJar()
+            )
+        return self._taobao_session
+
+    def _discard_qr(self) -> None:
+        if isinstance(self._qr_login, XiaomiQrLogin):
+            self._qr_login.close()
+        self._qr_login = None
+        self._qr_state = None
 
     @callback
     def async_remove(self) -> None:
-        if isinstance(self._qr_login, XiaomiQrLogin):
-            self._qr_login.close()
+        self._discard_qr()
+        if self._taobao_session is not None:
+            self._taobao_session.detach()
+            self._taobao_session = None
         super().async_remove()
 
     async def async_step_user(
@@ -206,8 +226,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if method == LOGIN_METHOD_WEB and self._platform in LOGIN_PAGES:
                 return await self.async_step_web_login()
             if method == LOGIN_METHOD_QR and self._platform in _QR_PLATFORMS:
-                self._qr_login = None
-                self._qr_state = None
+                self._discard_qr()
                 if self._platform == PLATFORM_XIAOMI:
                     return await self.async_step_xiaomi_qr()
                 return await self.async_step_taobao_qr()
@@ -273,7 +292,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             fields[vol.Optional(CONF_PHONE_NUMBERS, default=self._phones)] = TextSelector(
                 TextSelectorConfig()
             )
-            fields[vol.Optional("renew_qr", default=False)] = BooleanSelector()
+        fields[vol.Optional("renew_qr", default=False)] = BooleanSelector()
         return vol.Schema(fields)
 
     async def async_step_taobao_qr(
@@ -293,14 +312,14 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Keep each challenge bound to one account, even during reauthentication."""
 
         errors: dict[str, str] = {}
-        if self._qr_login is None:
-            self._qr_login = login_class(async_get_clientsession(self.hass))
         if user_input is not None and self._platform == PLATFORM_XIAOMI:
             self._phones = str(user_input.get(CONF_PHONE_NUMBERS, self._phones)).strip()
-            if user_input.get("renew_qr"):
-                self._qr_state = None
             if self._phones and not re.fullmatch(r"1[0-9]{10}(?:[,，\s]+1[0-9]{10})*", self._phones):
                 errors[CONF_PHONE_NUMBERS] = "invalid_phones"
+        if user_input and user_input.get("renew_qr") and not errors:
+            self._discard_qr()
+        if self._qr_login is None:
+            self._qr_login = login_class(self._provider_session(self._platform))
         if self._qr_state is None:
             try:
                 self._qr_state = await self._qr_login.async_start()
@@ -328,10 +347,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     )
                 if state.status in {"EXPIRED", "CANCELED", "ERROR"}:
                     stage = "renew"
-                    if isinstance(self._qr_login, XiaomiQrLogin):
-                        self._qr_login.close()
-                    self._qr_login = login_class(async_get_clientsession(self.hass))
-                    self._qr_state = None
+                    self._discard_qr()
+                    self._qr_login = login_class(self._provider_session(self._platform))
                     self._qr_state = await self._qr_login.async_start()
                     errors["base"] = "qr_expired"
                 else:
@@ -351,10 +368,15 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 if stage == "parcel validation" and errors["base"] in {
                     "invalid_auth", "invalid_response"
                 }:
-                    errors["base"] = (
-                        "xiaomi_parcel_failed" if self._platform == PLATFORM_XIAOMI
-                        else "qr_parcel_validation_failed"
-                    )
+                    if self._platform == PLATFORM_XIAOMI:
+                        errors["base"] = "xiaomi_parcel_failed"
+                    else:
+                        # Do not keep polling an already confirmed, unusable login.
+                        self._discard_qr()
+                        errors["base"] = (
+                            "qr_parcel_auth_failed" if errors["base"] == "invalid_auth"
+                            else "qr_parcel_response_failed"
+                        )
                 elif stage == "check" and self._platform == PLATFORM_XIAOMI and errors["base"] == "invalid_auth":
                     errors["base"] = "xiaomi_service_failed"
                 elif stage == "check" and errors["base"] == "invalid_response":
@@ -376,7 +398,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         credentials: dict[str, Any],
     ) -> config_entries.ConfigFlowResult:
         validation = await async_validate_provider(
-            async_get_clientsession(self.hass), platform, credentials
+            self._provider_session(platform), platform, credentials
         )
         await self.async_set_unique_id(validation.account_id)
         self._abort_if_unique_id_configured()
@@ -517,7 +539,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if entry is None:
             return self.async_abort(reason="reauth_failed")
         validation = await async_validate_provider(
-            async_get_clientsession(self.hass), self._platform, credentials
+            self._provider_session(self._platform), self._platform, credentials
         )
         original_id = entry.data.get(CONF_ACCOUNT_ID)
         if self._platform in LOGIN_PAGES:
