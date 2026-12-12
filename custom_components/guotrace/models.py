@@ -91,6 +91,17 @@ _PICKUP_CONFIRMATIONS = (
     "已领取",
     "已被领取",
 )
+# A signature explicitly recorded with a collection code differs from a
+# station's handoff followed by instructions to use that code later.
+_CODE_SIGNATURE = re.compile(
+    r"已签收[，,！!。；;]*(?:"
+    r"签收人[：:为]?凭取[件货]码(?=$|[，,。！!；;])"
+    r"|[（(]凭取[件货]码[）)])"
+)
+_CODE_INSTRUCTION = re.compile(
+    r"(?:如|若|假设|请|待|未)[^，,。！!；;]{0,12}已签收"
+    r"|(?:请|待|未|需|应|尽快|前往)[^，,。！!；;]{0,24}(?:取件|领取|取货|自提|取走)"
+)
 _PICKUP_AT_STATION = re.compile(
     r"(?:您|收件人|用户|本人)已在.{0,40}(?:驿站|代收点|自提点|快递柜|自提柜)完成取件"
 )
@@ -215,6 +226,11 @@ def _contains(text: str, terms: Iterable[str]) -> bool:
 
 def confirms_recipient_pickup(text: str) -> bool:
     """Return True only for an unequivocal recipient collection event."""
+
+    if "凭取" in text and "已签收" in text:
+        compact = "".join(text.split())
+        if _CODE_SIGNATURE.search(compact) and not _CODE_INSTRUCTION.search(compact):
+            return True
 
     for clause in re.split(r"[，,。；;！!\n]", text):
         value = clause.strip()
