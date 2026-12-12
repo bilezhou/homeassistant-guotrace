@@ -33,6 +33,7 @@ from .const import (
     NAME,
     PLATFORM_CAINIAO,
     PLATFORM_TAOBAO,
+    PLATFORM_XIAOMI,
     UPDATE_INTERVAL,
 )
 from .models import ParcelSnapshot
@@ -58,7 +59,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         # a previous account's values even after its config entry was removed.
         session = (
             async_create_clientsession(hass, cookie_jar=DummyCookieJar())
-            if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO)
+            if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI)
             else async_get_clientsession(hass)
         )
         self.client: ParcelProvider = create_provider_client(session, self.platform, dict(entry.data))

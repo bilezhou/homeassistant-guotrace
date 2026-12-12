@@ -65,7 +65,13 @@ from .const import (
     PLATFORM_XIAOMI,
     PROVIDERS,
 )
-from .providers import FengchaoChallenge, FengchaoClient, async_validate_provider, web_account_id
+from .providers import (
+    FengchaoChallenge,
+    FengchaoClient,
+    XiaomiSessionRejected,
+    async_validate_provider,
+    web_account_id,
+)
 from .qr_login import QrState, TaobaoQrLogin
 from .web_login import LOGIN_PAGES, SessionImportError, import_session, manual_cookie
 from .xiaomi_qr import XiaomiQrLogin
@@ -137,6 +143,10 @@ def _flow_error(error: Exception) -> str:
         return "wrong_account"
     if isinstance(error, CainiaoVerificationRequired):
         return "verification_required"
+    if isinstance(error, SessionImportError):
+        return error.code
+    if isinstance(error, XiaomiSessionRejected):
+        return "xiaomi_session_rejected"
     if isinstance(error, CainiaoAuthError):
         return "invalid_auth"
     if isinstance(error, CainiaoRateLimitError):
@@ -176,18 +186,18 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._reauth_entry: config_entries.ConfigEntry | None = None
         self._qr_login: TaobaoQrLogin | XiaomiQrLogin | None = None
         self._qr_state: QrState | None = None
-        self._taobao_session: ClientSession | None = None
+        self._isolated_session: ClientSession | None = None
         self._phones = ""
 
     def _provider_session(self, platform: str) -> ClientSession:
-        """Keep Taobao cookies in the login/client, never in the shared HA jar."""
-        if platform not in (PLATFORM_CAINIAO, PLATFORM_TAOBAO):
+        """Keep QR provider cookies in the flow, outside the shared HA cookie jar."""
+        if platform not in _QR_PLATFORMS:
             return async_get_clientsession(self.hass)
-        if self._taobao_session is None:
-            self._taobao_session = async_create_clientsession(
+        if self._isolated_session is None:
+            self._isolated_session = async_create_clientsession(
                 self.hass, auto_cleanup=False, cookie_jar=DummyCookieJar()
             )
-        return self._taobao_session
+        return self._isolated_session
 
     def _discard_qr(self) -> None:
         if isinstance(self._qr_login, XiaomiQrLogin):
@@ -198,9 +208,9 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @callback
     def async_remove(self) -> None:
         self._discard_qr()
-        if self._taobao_session is not None:
-            self._taobao_session.detach()
-            self._taobao_session = None
+        if self._isolated_session is not None:
+            self._isolated_session.detach()
+            self._isolated_session = None
         super().async_remove()
 
     async def async_step_user(
@@ -367,7 +377,15 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     type(err).__name__,
                     errors["base"],
                 )
-                if stage == "parcel validation" and errors["base"] in {
+                if self._platform == PLATFORM_XIAOMI and errors["base"] in {
+                    "invalid_auth", "xiaomi_session_rejected"
+                }:
+                    # A failed waiter or a rejected service session cannot be reused.
+                    self._discard_qr()
+                    errors["base"] = (
+                        "xiaomi_service_failed" if stage == "check" else "xiaomi_session_rejected"
+                    )
+                elif stage == "parcel validation" and errors["base"] in {
                     "invalid_auth", "invalid_response"
                 }:
                     if self._platform == PLATFORM_XIAOMI:
@@ -383,8 +401,6 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             errors["base"] = "qr_parcel_auth_failed"
                         else:
                             errors["base"] = "qr_parcel_response_failed"
-                elif stage == "check" and self._platform == PLATFORM_XIAOMI and errors["base"] == "invalid_auth":
-                    errors["base"] = "xiaomi_service_failed"
                 elif stage == "check" and errors["base"] == "invalid_response":
                     errors["base"] = "qr_status_failed"
         return self.async_show_form(

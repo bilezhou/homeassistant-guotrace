@@ -69,7 +69,7 @@
       },
       "xiaomi_qr": {
         "title": "Xiaomi parcels · {account_name}",
-        "description": "Scan with Xiaomi Account or Xiaomi Home, confirm the assistant sign-in on your phone, then submit. Include linked phone numbers. If the phone reports expiry, enable the refresh switch and submit for a new code.",
+        "description": "Scan with Xiaomi Account or Xiaomi Home and confirm assistant access. Enter only linked numbers if needed. If the code expires, turn on Generate a new QR code and submit. If no code is visible, submit once for a new code.",
         "data": {
           "qr_code": "Xiaomi sign-in code",
           "phone_numbers": "Linked phone numbers (optional)",
@@ -101,15 +101,19 @@
       "qr_parcel_response_failed": "Taobao confirmed the scan but the Cainiao parcel list was not recognized. Submit later to get a new QR code. If this persists, report your HA and GuoTrace versions and this message.",
       "unknown": "Unexpected error; check the Home Assistant log",
       "invalid_phones": "Enter linked 11-digit numbers separated by commas",
-      "xiaomi_service_failed": "Xiaomi did not issue an assistant session. Verify your account and scan again.",
-      "xiaomi_parcel_failed": "The scan succeeded, but Xiaomi Express rejected the session or returned an unrecognized list. Check the linked numbers.",
+      "xiaomi_service_failed": "Xiaomi did not issue an assistant session after confirmation. Check your account in the official app, then submit to get a new code.",
+      "xiaomi_parcel_failed": "Xiaomi confirmed the scan, but the parcel list could not be read. Check the linked numbers and try again later.",
       "web_missing_session": "Paste the Cookie or a single orders page request (up to 65,536 characters).",
       "web_wrong_site": "The request URL does not match this platform. Copy the HTTPS orders page request from the selected site.",
       "web_no_cookie": "No login data found. Check that you can see your orders and copy Cookie from Request Headers on the orders document.",
       "web_jd_incomplete": "Incomplete JD login. Copy the full Cookie from the orders page. This integration requires thor and pin on desktop, or pt_key and pt_pin on mobile.",
       "web_pdd_incomplete": "Incomplete Pinduoduo login. Check that the orders page Cookie includes PDDAccessToken. Never send it to anyone.",
       "qr_parcel_token_failed": "Taobao confirmed the scan but the Cainiao parcel token could not be refreshed. Try again later or use manual import. Keep any working account.",
-      "qr_parcel_session_expired": "Taobao confirmed the scan but Cainiao reported an expired session. Check your account in the official app before submitting for a new code."
+      "qr_parcel_session_expired": "Taobao confirmed the scan but Cainiao reported an expired session. Check your account in the official app before submitting for a new code.",
+      "xiaomi_missing_user": "Missing cUserId. It must come from the same Xiaomi Assistant session as the service token. A numeric userId cannot replace it.",
+      "xiaomi_missing_token": "Missing the Xiaomi Assistant service token. Check for assistant_serviceToken or serviceToken in your own assistant session.",
+      "xiaomi_missing_both": "Missing both cUserId and the Xiaomi Assistant service token. Use assistant sign-in and never share these values.",
+      "xiaomi_session_rejected": "Xiaomi Express rejected the session. Check the account in the official app. For QR sign-in, submit for a fresh code. For manual import, use a current assistant session."
     },
     "abort": {
       "already_configured": "This platform account is already configured",

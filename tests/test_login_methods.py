@@ -144,6 +144,39 @@ def test_xiaomi_actual_numeric_zero_and_encrypted_listing(modules):
         asyncio.run(client._list())
 
 
+@pytest.mark.parametrize(("header", "expected"), [
+    ("assistant_serviceToken=; serviceToken=sample==; cUserId=example", "sample=="),
+    ("serviceToken=other; assistant_serviceToken=assistant; cUserId=example", "assistant"),
+])
+def test_xiaomi_import_keeps_only_service_fields(modules, header, expected):
+    client = modules.providers.XiaomiClient(None, {"cookie": header + "; ignored=discard"})
+    assert client.credential_updates == {
+        "service_token": expected, "user_id": "example", "phone_numbers": []
+    }
+
+
+@pytest.mark.parametrize(("header", "code"), [
+    ("serviceToken=example", "xiaomi_missing_user"),
+    ("cUserId=example", "xiaomi_missing_token"),
+    ("other=example", "xiaomi_missing_both"),
+])
+def test_xiaomi_incomplete_import_is_local_and_redacted(modules, header, code):
+    with pytest.raises(modules.api.CainiaoAuthError) as exc:
+        modules.providers.XiaomiClient(None, {"cookie": header})
+    assert str(exc.value) == code
+
+
+def test_xiaomi_rejected_session_is_distinct_from_incomplete_import(modules):
+    client = modules.providers.XiaomiClient(None, {"cookie": "cUserId=example; serviceToken=demo"})
+    client._request_json = AsyncMock(return_value=({"code": 4001}, {}))
+    with pytest.raises(modules.providers.XiaomiSessionRejected):
+        asyncio.run(client.async_validate())
+    client._request_json.assert_awaited_once()
+    client._list = AsyncMock(side_effect=modules.api.CainiaoVerificationRequired("verification"))
+    with pytest.raises(modules.api.CainiaoVerificationRequired):
+        asyncio.run(client.async_validate())
+
+
 @pytest.mark.parametrize("source", [
     "Cookie: pin=abc; thor=abc==; ignore=no",
     "pin=abc; thor=abc==; ignore=no",
@@ -261,6 +294,9 @@ def test_translations_for_all_login_flows():
                 "web_jd_incomplete", "web_pdd_incomplete")
         assert len({config["error"][key] for key in keys}) == len(keys)
         assert {"invalid_phones", "web_missing_session", "xiaomi_service_failed", "xiaomi_parcel_failed"} <= config["error"].keys()
+        xiaomi_keys = ("xiaomi_missing_user", "xiaomi_missing_token", "xiaomi_missing_both",
+                       "xiaomi_service_failed", "xiaomi_session_rejected", "xiaomi_parcel_failed")
+        assert len({config["error"][key] for key in xiaomi_keys}) == len(xiaomi_keys)
 
 
 def test_xiaomi_early_listener_lives_until_flow_removed(modules):

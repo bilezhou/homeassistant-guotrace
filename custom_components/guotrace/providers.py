@@ -62,7 +62,7 @@ from .const import (
     PROVIDERS,
 )
 from .models import COMPLETED_STATUSES, Parcel, ParcelSnapshot, TrackingEvent
-from .web_login import LOGIN_PAGES
+from .web_login import LOGIN_PAGES, SessionImportError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -668,6 +668,10 @@ class FengchaoClient(BaseProvider):
         )
 
 
+class XiaomiSessionRejected(CainiaoAuthError):
+    """The parcel service rejected an otherwise complete Xiaomi session."""
+
+
 class XiaomiClient(BaseProvider):
     """Xiaomi assistant parcel client."""
 
@@ -679,16 +683,22 @@ class XiaomiClient(BaseProvider):
     def __init__(self, session: ClientSession, data: dict[str, Any]) -> None:
         super().__init__(session)
         cookies = parse_cookie_header(str(data.get(CONF_COOKIE, "")))
-        self._token = str(data.get(CONF_SERVICE_TOKEN, "")).strip() or cookies.get(
-            "assistant_serviceToken", cookies.get("serviceToken", "")
+        self._token = (
+            str(data.get(CONF_SERVICE_TOKEN) or "").strip()
+            or cookies.get("assistant_serviceToken")
+            or cookies.get("serviceToken", "")
         )
-        self._user_id = str(data.get(CONF_USER_ID, "")).strip() or cookies.get("cUserId", "")
+        self._user_id = str(data.get(CONF_USER_ID) or "").strip() or cookies.get("cUserId", "")
         raw_phones = data.get(CONF_PHONE_NUMBERS, [])
         if isinstance(raw_phones, str):
             raw_phones = re.split(r"[,，\s]+", raw_phones)
         self._phones = [str(phone).strip() for phone in raw_phones if _PHONE_RE.fullmatch(str(phone).strip())]
-        if not self._token or not self._user_id:
-            raise CainiaoAuthError("小米 Cookie 中缺少 serviceToken 或 cUserId")
+        if not self._token and not self._user_id:
+            raise SessionImportError("xiaomi_missing_both")
+        if not self._token:
+            raise SessionImportError("xiaomi_missing_token")
+        if not self._user_id:
+            raise SessionImportError("xiaomi_missing_user")
         self.account_id = _opaque_account_id(self.platform, self._user_id)
         self.account_hint = f"小米 {self._user_id[:3]}***{self._user_id[-2:]}"
 
@@ -813,7 +823,12 @@ class XiaomiClient(BaseProvider):
         raise CainiaoResponseError("未识别小米快递包裹列表")
 
     async def async_validate(self) -> ProviderValidation:
-        await self._list()
+        try:
+            await self._list()
+        except CainiaoVerificationRequired:
+            raise
+        except CainiaoAuthError as err:
+            raise XiaomiSessionRejected("小米快递未接受当前会话") from err
         return ProviderValidation(self.account_id, self.account_hint, self.credential_updates)
 
     async def _detail(self, raw: dict[str, Any]) -> list[TrackingEvent]:
