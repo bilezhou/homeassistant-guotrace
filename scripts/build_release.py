@@ -20,6 +20,7 @@ MODULES = (
     "coordinator",
     "courier",
     "diagnostics",
+    "douyin",
     "entity",
     "follows",
     "frontend",
