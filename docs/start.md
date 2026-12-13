@@ -1,6 +1,6 @@
 # 第一次使用裹迹
 
-[返回首页](../README.md) · [我已同步，直接设置通知](automation.md) · [登录与同步排查](troubleshooting.md)
+[返回首页](../README.md) · [手动安装](#手动安装) · [升级裹迹](#升级裹迹) · [登录与同步排查](troubleshooting.md)
 
 跟着这页走一遍，你会在侧边栏看到包裹，还可以把快递卡片放到自己的首页。图中的账号和商品均为虚构示例。已有集成的用户可直接从[检查同步](#检查同步)开始。
 
@@ -8,10 +8,32 @@
 
 <img src="../assets/guides/install.png" width="600" alt="安装顺序示意图，先在 HACS 下载，再重启 HA、添加集成、选择平台并登录">
 
-1. 已安装 HACS 的用户点[添加裹迹仓库](https://my.home-assistant.io/redirect/hacs_repository/?owner=bilezhou&repository=homeassistant-guotrace&category=integration)，确认后在 HACS 搜索 `GuoTrace` 并**下载**。按钮打不开时按[自定义仓库步骤](../README.md#安装)添加。没有 HACS 可按[手动安装](../README.md#手动安装)操作。
+1. 已安装 HACS 的用户点[添加裹迹仓库](https://my.home-assistant.io/redirect/hacs_repository/?owner=bilezhou&repository=homeassistant-guotrace&category=integration)，确认后在 HACS 搜索 `GuoTrace` 并**下载**。首次使用 My Home Assistant 时填写平时访问自己 HA 的地址。按钮打不开或没有安装 HACS 时，见[手动安装](#手动安装)。
 2. 备份配置，在方便短暂停止自动化时重启 Home Assistant。服务恢复后点[添加裹迹集成](https://my.home-assistant.io/redirect/config_flow_start/?domain=guotrace)，也可以在 **设置 → 设备与服务 → 添加集成** 搜索「裹迹」。
 3. 选择平台，给账号起名，例如「日常」。推荐在自己的可信 HA 内导入 Cookie，丰巢使用短信。扫码仅供实验。[按平台查看登录步骤](troubleshooting.md#登录方式怎么选)
 4. 需要第二个账号时再次添加裹迹，使用另一个昵称，例如「家庭」。重新认证已有账号时保持原账号即可。
+
+## 手动安装
+
+以下两种方式任选一种。完成后从[安装并登录](#安装并登录)的第 2 步继续。
+
+**有 HACS，按钮打不开**
+
+1. 打开 HACS，点右上角 **⋮ → 自定义仓库**。
+2. 填入 `https://github.com/bilezhou/homeassistant-guotrace`，类型选 **集成**，点 **添加**。
+3. 搜索并下载 **裹迹 · GuoTrace**。
+
+**没有 HACS**
+
+1. [下载仓库 ZIP](https://github.com/bilezhou/homeassistant-guotrace/archive/refs/heads/main.zip) 并解压。
+2. 把 `custom_components/guotrace` 整个文件夹复制到 HA 配置目录下的 `custom_components/`。
+3. 确认路径类似 `/config/custom_components/guotrace/manifest.json`。卡片已随集成安装，提醒蓝图可按需[单独导入](automation.md#导入和创建自动化)。
+
+## 升级裹迹
+
+1. 查看[更新日志](../CHANGELOG.md)，备份 HA 配置。通过 HACS 更新，或用新版 `guotrace` 文件夹替换原目录。保留已有账号。
+2. 重启 HA，刷新浏览器或重新打开手机应用。页面仍是旧版时[检查卡片资源](dashboard.md#卡片加载失败)。
+3. 使用了蓝图的用户，在 **设置 → 自动化与场景 → 蓝图** 中点对应蓝图右侧 **⋮ → 重新导入蓝图**。手动安装的用户更新原路径下的 YAML。检查既有自动化的账号、提醒范围和通知渠道。
 
 ## 检查同步
 
