@@ -5,13 +5,15 @@ from hashlib import sha256
 from urllib.parse import parse_qs, unquote, urlsplit
 from zipfile import ZipFile
 
+import pytest
 import yaml
 
-from scripts.build_release import COMPONENT, ROOT, build
+from scripts.build_release import COMPONENT, ROOT, build, validate_changelog
 
 
 def test_docs_and_local_links():
-    paths = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", *ROOT.glob("docs/*.md")]
+    paths = [*ROOT.glob("*.md"), *ROOT.glob("docs/*.md")]
+    paths.extend(ROOT / folder / "README.md" for folder in ("assets", "blueprints", "custom_components"))
     for document in paths:
         content = document.read_text(encoding="utf-8")
         assert content.count("```") % 2 == 0, document
@@ -30,7 +32,7 @@ def test_docs_and_local_links():
 
 
 def test_guide_import_buttons_match_shipped_blueprints():
-    for document in (ROOT / "README.md", ROOT / "docs/automation.md"):
+    for document in (ROOT / "README.md", ROOT / "docs/automation.md", ROOT / "blueprints/README.md"):
         page = document.read_text(encoding="utf-8")
         urls = re.findall(r'https://my\.home-assistant\.io/redirect/blueprint_import/\?[^)"\s]+', page)
         targets = {parse_qs(urlsplit(url).query)["blueprint_url"][0] for url in urls}
@@ -39,6 +41,26 @@ def test_guide_import_buttons_match_shipped_blueprints():
             url = f"https://github.com/bilezhou/homeassistant-guotrace/blob/main/{source.relative_to(ROOT).as_posix()}"
             assert source.is_file() and url in targets
             assert f"source_url: {url}" in source.read_text(encoding="utf-8")
+
+
+def test_changelog_entries_are_unique_and_newest_first():
+    log = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    versions = re.findall(r"^## (\d+\.\d+\.\d+) ", log, re.M)
+    numbers = [tuple(map(int, version.split("."))) for version in versions]
+    assert numbers and numbers == sorted(set(numbers), reverse=True)
+    for version in versions:
+        validate_changelog(log[log.index(f"## {version} "):], version)
+
+
+@pytest.mark.parametrize("content", [
+    "## 1.0.1 · 2026-12-13\n- Another version",
+    "## 1.0.0 · 2026-12-13\n\n## 0.9.0 · 2026-12-12\n- Old notes",
+    "## 1.0.0 · 2026-12-13\n- One\n## 1.0.0 · 2026-12-13\n- Two",
+    "## 1.0.0 · 2026-02-30\n- Invalid date",
+])
+def test_reject_incomplete_changelog(content):
+    with pytest.raises(ValueError):
+        validate_changelog(content, "1.0.0")
 
 
 def test_issue_forms():
