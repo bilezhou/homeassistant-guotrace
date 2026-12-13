@@ -4,6 +4,7 @@ import json
 import re
 import tomllib
 from argparse import ArgumentParser
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
@@ -56,6 +57,20 @@ CONTENTS = (
 )
 
 
+def validate_changelog(content: str, version: str) -> None:
+    """Require a dated, nonempty entry for the version being packaged."""
+    expected = f"## {version} "
+    sections = re.split(r"(?=^## )", content, flags=re.MULTILINE)[1:]
+    matches = [section for section in sections if section.startswith(expected)]
+    if len(matches) != 1 or matches[0] != sections[0]:
+        raise ValueError(f"CHANGELOG.md must start with a single entry for {version}")
+    heading, _, notes = matches[0].partition("\n")
+    day = re.match(r"· (\d{4}-\d{2}-\d{2})(?:\s|$)", heading.removeprefix(expected))
+    if not day or not re.search(r"^[-*][ \t]+\S", notes, re.MULTILINE):
+        raise ValueError(f"CHANGELOG.md needs a date and release notes for {version}")
+    date.fromisoformat(day[1])
+
+
 def release_version() -> str:
     """Refuse a mixed frontend/backend build."""
 
@@ -67,12 +82,12 @@ def release_version() -> str:
         raise ValueError("Expected a stable X.Y.Z version")
     if tomllib.loads(read(Path("pyproject.toml")))["project"]["version"] != version:
         raise ValueError("Project version mismatch")
+    validate_changelog(read(Path("CHANGELOG.md")), version)
     for path, fragment in (
         (COMPONENT / "const.py", f'VERSION = "{version}"'),
         (COMPONENT / "frontend/guotrace-card.js", f'const CARD_VERSION = "{version}"'),
         (Path("README.md"), f"guotrace-card.js?v={version}"),
         (Path("docs/dashboard.md"), f"guotrace-card.js?v={version}"),
-        (Path("CHANGELOG.md"), f"## {version} "),
     ):
         if fragment not in read(path):
             raise ValueError(f"Version mismatch in {path}")
