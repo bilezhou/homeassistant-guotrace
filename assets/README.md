@@ -31,5 +31,6 @@
 | 想完成的操作 | 看图操作 |
 | --- | --- |
 | 第一次使用 | [下载安装](../docs/start.md#安装并登录) · [检查同步](../docs/start.md#检查同步) |
+| 出门取件 | [按驿站看取件清单，点击复制取件码](../docs/dashboard.md#在哪里看取件码) |
 | 区分包裹 | [备注或改名](../docs/dashboard.md#我的包裹备注) · [星标关注](../docs/automation.md#在卡片上关注快递) |
 | 自动通知 | [导入蓝图](../docs/automation.md#导入和创建自动化) · [小爱播报](../docs/automation.md#有快递到驿站时让小爱提醒) · [通知与勿扰](../docs/automation.md#选择通知渠道和勿扰时段) |
