@@ -285,6 +285,15 @@ def _parse_datetime(value: str, *, default_tz: timezone = timezone.utc) -> datet
 _CAINIAO_TZ = timezone(timedelta(hours=8))
 _SIGN_DATES = ("signedDate", "signedTime", "signTime", "deliveredTime")
 _SIGN_CODES = {"SIGN", "SIGNED", "TMS_SIGN", "DELIVERED"}
+
+
+def _recipient_signature(text: str) -> bool:
+    """Only full statements, never station signatures or instructions."""
+    return text.strip().rstrip("。.!！").strip() in {
+        "本人签收", "本人已签收", "收件人签收", "收件人已签收",
+    }
+
+
 _STATUS_TEXT = {
     **dict.fromkeys(_SIGN_CODES, "已签收"),
     "CONSIGN": "已发货",
@@ -739,10 +748,16 @@ class CainiaoClient:
         return detail.get("timeline") or []
 
     def confirmed_pickup(self, parcel: Parcel, events: list[TrackingEvent]) -> Parcel | None:
-        """Promote only a dated recipient collection for a currently waiting parcel."""
+        """Reconcile a waiting parcel only with explicit, dated recipient evidence."""
         latest = newest_event(events)
-        if (parcel.canonical_status != ParcelStatus.READY_FOR_PICKUP or not latest
-                or not confirms_recipient_pickup(latest.text)):
+        if parcel.canonical_status != ParcelStatus.READY_FOR_PICKUP or not latest:
+            return None
+        if confirms_recipient_pickup(latest.text):
+            expected = ParcelStatus.PICKED_UP
+        elif _recipient_signature(latest.text):
+            # Generic "已签收" may be a station accepting the parcel, not its recipient.
+            expected = ParcelStatus.DELIVERED
+        else:
             return None
         timestamp = _parse_datetime(latest.time)
         listed = _parse_datetime(parcel.latest_time)
@@ -750,7 +765,7 @@ class CainiaoClient:
             return None
         updated = replace(parcel)
         self._apply_detail(updated, {"timeline": events})
-        if updated.canonical_status != ParcelStatus.PICKED_UP:
+        if updated.canonical_status != expected:
             return None
         key = parcel.tracking_number.upper()
         self._detail_cache[key] = {**self._detail_cache.get(key, {}), "timeline": events}
@@ -821,6 +836,8 @@ class CainiaoClient:
         parcel.image_url = parcel.image_url or str(detail.get("image_url") or "")
         parcel.estimated_delivery = parcel.estimated_delivery or str(detail.get("estimated_delivery") or "")
         timeline = detail.get("timeline")
+        waiting = parcel.canonical_status == ParcelStatus.READY_FOR_PICKUP
+        recipient_time = ""
         if isinstance(timeline, list) and all(isinstance(item, TrackingEvent) for item in timeline):
             newest = newest_event(timeline)
             # A station's signature can precede the recipient's collection by days.
@@ -830,6 +847,16 @@ class CainiaoClient:
             if collected:
                 listed_at = _parse_datetime(parcel.latest_time) or listed_at
             traced_at = _parse_datetime(newest.time) if newest else None
+            if waiting:
+                # A station's signed_time may predate a newer waiting event.
+                listed_at = max(
+                    (dt for dt in (listed_at, _parse_datetime(parcel.latest_time)) if dt),
+                    default=None,
+                )
+                if newest and _recipient_signature(newest.text):
+                    if not traced_at:
+                        return
+                    recipient_time = newest.time
             if collected and (not traced_at or (listed_at and traced_at <= listed_at)):
                 return
             if listed_at and traced_at and traced_at < listed_at:
@@ -837,7 +864,7 @@ class CainiaoClient:
             if cached and parcel.raw_status and not traced_at:
                 return
             parcel.timeline = timeline
-        parcel.signed_time = parcel.signed_time or str(detail.get("signed_time") or "")
+        parcel.signed_time = recipient_time or parcel.signed_time or str(detail.get("signed_time") or "")
         detail_status = str(detail.get("raw_status") or "")
         if detail_status and (not cached or not parcel.raw_status):
             parcel.raw_status = detail_status

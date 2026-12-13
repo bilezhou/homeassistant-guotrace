@@ -189,8 +189,12 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                     parcels = [updated if p is parcel else p for p in self.data.parcels]
                     self._revision += 1
                     self.async_set_updated_data(replace(self.data, parcels=parcels, revision=self._revision))
-                    supplement["pickup_confirmed"] = True
-            if len(events or []) < 2:
+                    if updated.canonical_status == ParcelStatus.PICKED_UP:
+                        supplement["pickup_confirmed"] = True
+                    else:
+                        supplement["completion_status"] = updated.canonical_status.value
+                        supplement["completion_time"] = updated.signed_time
+            if not supplement and len(events or []) < 2:
                 extra = await self.supplement.lookup(parcel)
                 if self._unloaded:
                     return {"state": "missing"}

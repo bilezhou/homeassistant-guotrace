@@ -956,3 +956,39 @@ test("independent content switches and per-list batches do not alter counts", ()
   assert.doesNotMatch(html(),/class="overview-foot"|笔订单未提供运单号/);
   assert.match(html(),/class="sync-notices"/);
 });
+
+test("recipient signatures update the dialog without changing station arrivals", async () => {
+  for (const [response, label] of [
+    [{completion_status:"delivered", completion_time:"2026-12-12T12:00:00+08:00"}, "已签收"],
+    [{pickup_confirmed:true}, "已取件"],
+    [{completion_status:"delivered",timeline_source:"matched"}, "待取"],
+    [{}, "待取"],
+  ]) {
+    const view = freshCard();
+    view.setConfig({});
+    view._activeAccount = "all";
+    let removed = false;
+    const status = {textContent:"待取"};
+    const section = {innerHTML:"", querySelector:() => null};
+    const fields = {
+      ".timeline":section, ".status-label":status,
+      ".latest-time":{},
+      ".pickup":{remove() { removed = true; }},
+    };
+    const dialog = {open:true, querySelector:selector => fields[selector]};
+    view._dialog = dialog;
+    let reloaded = false;
+    view._scheduleLoad = () => { reloaded = true; };
+    view._hass = {callWS:async msg => {
+      assert.equal(msg.type, "guotrace/timeline");
+      return {state:"ready", timeline:[], ...response};
+    }};
+    await view._loadTimeline(dialog, {
+      source:"taobao", canonical_status:"ready_for_pickup", entry_id:"a", parcel_id:"synthetic",
+    });
+    assert.equal(status.textContent, label);
+    assert.equal(removed, label !== "待取");
+    assert.equal(reloaded, removed);
+    if (label === "已签收") assert.equal(fields[".latest-time"].dateTime,"2026-12-12T04:00:00.000Z");
+  }
+});

@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.15";
+const CARD_VERSION = "0.8.16";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -628,8 +628,7 @@ class GuoTraceCard extends HTMLElement {
     this._requestSerial = 0;
     this._onNotesChanged = () => {
       if (!this._notesEnabled) return;
-      if (this._loading) this._reloadNotes = true;
-      else this._scheduleLoad(true);
+      this._reloadSnapshot();
     };
     this._loadTimer = null;
     this._resizeObserver = null;
@@ -957,10 +956,15 @@ class GuoTraceCard extends HTMLElement {
     }, immediate ? 0 : 250);
   }
 
+  _reloadSnapshot() {
+    if (this._loading) this._reloadAfterLoad = true;
+    else this._scheduleLoad(true);
+  }
+
   _resetAccount(id) {
     this._page = 1;
     this._orderPages.clear();
-    this._reloadNotes = false;
+    this._reloadAfterLoad = false;
     // A superseded fetch may still finish, including a previous manual sync.
     ++this._requestSerial;
     clearTimeout(this._loadTimer);
@@ -1181,8 +1185,8 @@ class GuoTraceCard extends HTMLElement {
       if (request === this._requestSerial) {
         this._loading = false;
         this._render(true);
-        if (this._reloadNotes) {
-          this._reloadNotes = false;
+        if (this._reloadAfterLoad) {
+          this._reloadAfterLoad = false;
           this._scheduleLoad(true);
         }
         if (force && this._feedback) {
@@ -2020,11 +2024,26 @@ class GuoTraceCard extends HTMLElement {
       result = {state: "unavailable"};
     }
     if (this._dialog !== dialog || !dialog.open) return;
-    if (result?.pickup_confirmed) {
+    const recipientSigned = result?.completion_status === "delivered";
+    if ((result?.pickup_confirmed || recipientSigned) && result.timeline_source !== "matched") {
       dialog.querySelector(".pickup")?.remove();
       const status = dialog.querySelector(".status-label");
-      if (status) status.textContent = "已取件";
+      if (status) status.textContent = recipientSigned ? "已签收" : "已取件";
+      if (recipientSigned && timestamp(result.completion_time)) {
+        const latest = result.timeline?.find(row => row.time === result.completion_time);
+        const line = dialog.querySelector(".latest-event");
+        if (line && latest?.text) line.textContent = eventText(latest.text);
+        const label = dialog.querySelector(".latest-time");
+        if (label) {
+          label.dateTime = new Date(timestamp(result.completion_time)).toISOString();
+          label.textContent = formatDateTime(result.completion_time);
+          label.title = "签收时间 " + label.textContent;
+        }
+      }
       this._pendingRender = true;
+      // Read the updated HA snapshot even if the account's sensors are disabled.
+      // This does not trigger a provider refresh.
+      this._reloadSnapshot();
     }
     const fetched = Array.isArray(result?.timeline) ? result.timeline : [];
     const state = result?.state || "unavailable";

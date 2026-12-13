@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -854,6 +855,61 @@ async def test_fresh_pickup_from_open_dialog_repairs_stale_count(
     assert coord.data.counts["ready_for_pickup"] == int(not expected)
     assert bool(coord.data.parcels[0].as_dict()["pickup_code"]) != expected
     assert bool(client._detail_cache) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "taobao"])
+@pytest.mark.parametrize(
+    ("event", "when", "delivered"),
+    [
+        ("本人已签收。", "2026-12-12T12:00:00+08:00", True),
+        ("收件人签收", "2026-12-12T12:00:00+08:00", True),
+        ("本人签收！", "2026-12-12T12:00:00+08:00", True),
+        ("收件人已签收", "2026-12-12T12:00:00+08:00", True),
+        ("已签收", "2026-12-12T12:00:00+08:00", False),
+        ("驿站已签收，请凭码取件", "2026-12-12T12:00:00+08:00", False),
+        ("本人签收后请联系", "2026-12-12T12:00:00+08:00", False),
+        ("本人已签收", "2026-12-11T12:00:00+08:00", False),
+        ("本人签收", "2026-12-12T09:30:00+08:00", False),
+        ("本人已签收", "", False),
+    ],
+)
+async def test_detail_confirms_explicit_recipient_signature(runtime, platform, event, when, delivered):
+    entry = SimpleNamespace(
+        title="demo", data={"platform": platform, "cookie": "unb=demo"},
+        options={}, async_on_unload=MagicMock(),
+    )
+    coord = runtime.GuoTraceCoordinator(SimpleNamespace(), entry)
+    coord.data = snapshot(runtime, "current", "ready_for_pickup")
+    coord.async_set_updated_data = MagicMock(
+        side_effect=lambda value: setattr(coord, "data", value)
+    )
+    parcel = coord.data.parcels[0]
+    parcel.source = platform
+    parcel.raw_status = "待取件"
+    parcel.signed_time = "2026-12-12T09:00:00+08:00"
+    parcel.latest_time = "2026-12-12T10:00:00+08:00"
+    parcel.timeline = [runtime.models.TrackingEvent(text="旧记录")] * 2
+    client = getattr(coord.client, "_cainiao", coord.client)
+    client._async_detail = AsyncMock(
+        return_value={"timeline": [runtime.models.TrackingEvent(time=when, text=event)]}
+    )
+
+    result = await coord.async_timeline(parcel.parcel_id)
+
+    assert result.get("completion_status") == ("delivered" if delivered else None)
+    assert result.get("completion_time") == (when if delivered else None)
+    if delivered:
+        assert coord.data.parcels[0].signed_time == when
+        again = replace(parcel)
+        client._apply_detail(again, client._detail_cache[parcel.tracking_number.upper()], cached=True)
+        assert again.signed_time == when and again.canonical_status.value == "delivered"
+        later = replace(parcel, latest_time="2026-12-12T13:00:00+08:00")
+        client._apply_detail(later, client._detail_cache[parcel.tracking_number.upper()], cached=True)
+        assert later.canonical_status.value == "ready_for_pickup"
+    assert coord.data.counts["delivered"] == int(delivered)
+    assert coord.data.counts["ready_for_pickup"] == int(not delivered)
+    assert bool(coord.data.parcels[0].as_dict()["pickup_code"]) != delivered
 
 
 @pytest.mark.asyncio
