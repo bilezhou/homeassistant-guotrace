@@ -10,9 +10,11 @@ import asyncio
 import base64
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from hashlib import md5, sha1, sha256
 from html import unescape
 from html.parser import HTMLParser
+from http.cookies import CookieError, SimpleCookie
 import json
 import logging
 import os
@@ -45,6 +47,7 @@ from .api import (
     _mapping,
     _pickup_code,
     cookie_identity,
+    format_cookie_header,
     parse_cookie_header,
 )
 from .const import (
@@ -1265,9 +1268,6 @@ class WebOrderClient(BaseProvider):
     _urls = {
         PLATFORM_JD: "https://trade.m.jd.com/order/orderlist_jdm.shtml",
     }
-    _domains = {
-        PLATFORM_JD: ("jd.com",),
-    }
 
     def __init__(self, session: ClientSession, platform: str, data: dict[str, Any]) -> None:
         super().__init__(session)
@@ -1284,9 +1284,72 @@ class WebOrderClient(BaseProvider):
     def credential_updates(self) -> dict[str, Any]:
         return {CONF_COOKIE: self._cookie}
 
-    def _allowed_host(self, host: str | None) -> bool:
-        value = (host or "").casefold()
-        return any(value == domain or value.endswith("." + domain) for domain in self._domains[self.platform])
+    def _renewal(self, current: str, headers: Any) -> str:
+        """Stage only JD's own replacement for the existing session cookie.
+
+        The desktop reader uses a .jd.com profile. Mobile requests use both
+        plogin.m.jd.com and trade.m.jd.com. Never widen a cookie's scope or
+        collect unrelated browser state. The caller commits after validation.
+        """
+        if not headers:
+            return current
+        values = parse_cookie_header(current)
+        key, identity = ("pt_key", "pt_pin") if self._mobile else ("thor", "pin")
+        domains = {"jd.com", "m.jd.com"} if self._mobile else {"jd.com"}
+        if hasattr(headers, "getall"):
+            lines = headers.getall("Set-Cookie", [])
+        else:
+            lines = [headers.get("Set-Cookie", "")]
+        replacement = None
+        for line in lines:
+            name = line.partition("=")[0].strip()
+            if name not in {key, "pin", "pt_pin"} or len(line) > 8192:
+                continue
+            parsed = SimpleCookie()
+            try:
+                parsed.load(line)
+            except CookieError:
+                continue
+            item = parsed.get(name)
+            if not item or len(parsed) != 1:
+                continue
+            domain = item["domain"].lower().removeprefix(".")
+            if domain and domain not in domains:
+                continue
+            value = item.value
+            if name != key:
+                if value and unquote(value) != unquote(values[identity]):
+                    raise CainiaoAuthError("京东返回的账号不一致，请使用原账号重新认证")
+                continue
+            # Host-only and path-specific cookies cannot be replayed across
+            # the reader's JD endpoints. Ignore them even if the name matches.
+            if domain not in domains or item["path"] != "/":
+                continue
+            try:
+                if item["max-age"]:
+                    expired = int(item["max-age"]) <= 0
+                elif item["expires"]:
+                    expiry = parsedate_to_datetime(item["expires"])
+                    expired = expiry <= datetime.now(timezone.utc)
+                else:
+                    expired = False
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if expired or not value or value.lower() in {"deleted", "null"}:
+                raise CainiaoAuthError("京东已结束登录，请重新认证")
+            # RFC 6265 cookie-octet. Reject separators, controls and injection.
+            if len(value) > 4096 or not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+", value):
+                continue
+            if replacement is not None and replacement != value:
+                raise CainiaoResponseError("京东返回了冲突的登录更新")
+            replacement = value
+        if not replacement or replacement == values[key]:
+            return current
+        values[key] = replacement
+        updated = format_cookie_header(values)
+        if web_account_id(self.platform, {CONF_COOKIE: updated}) != self.account_id:
+            raise CainiaoAuthError("京东账号已变更，请使用原账号重新认证")
+        return updated
 
     @staticmethod
     def _json_values(scripts: list[str]) -> list[Any]:
@@ -1356,8 +1419,9 @@ class WebOrderClient(BaseProvider):
             stack.extend(list(value.values())[:150])
         return list(parcels.values())
 
-    async def _fetch(self, account_name: str) -> list[Parcel]:
+    async def _fetch(self, account_name: str) -> tuple[list[Parcel], str]:
         url = LOGIN_PAGES[PLATFORM_JD]
+        candidate = self._cookie
         agent = (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -1366,7 +1430,7 @@ class WebOrderClient(BaseProvider):
             url = self._urls[PLATFORM_JD]
             agent = DEFAULT_USER_AGENT
             # The H5 orders shell is served even to logged-out clients.
-            result, _ = await self._request_json(
+            result, login_headers = await self._request_json(
                 "GET", "https://plogin.m.jd.com/cgi-bin/ml/islogin",
                 headers={"Cookie": self._cookie, "User-Agent": agent},
             )
@@ -1374,11 +1438,15 @@ class WebOrderClient(BaseProvider):
                 if "islogin" not in result:
                     raise CainiaoResponseError("无法确认京东登录状态")
                 raise CainiaoAuthError("京东手机会话失效")
+            returned_pin = _first(result, ("pt_pin", "pin"))
+            if returned_pin and unquote(returned_pin) != unquote(parse_cookie_header(candidate)["pt_pin"]):
+                raise CainiaoAuthError("京东返回的账号不一致，请使用原账号重新认证")
+            candidate = self._renewal(candidate, login_headers)
         try:
             async with self._session.get(
                 url,
                 headers={
-                    "Cookie": self._cookie,
+                    "Cookie": candidate,
                     "User-Agent": agent,
                     "Accept": "text/html,application/xhtml+xml,application/json",
                 },
@@ -1391,7 +1459,7 @@ class WebOrderClient(BaseProvider):
                     if target.hostname in {"passport.jd.com", "plogin.m.jd.com"}:
                         raise CainiaoAuthError("京东会话过期")
                     raise CainiaoVerificationRequired("请在京东订单页确认访问")
-                if not self._allowed_host(final.hostname):
+                if final.scheme != "https" or final.hostname != urlparse(url).hostname:
                     raise CainiaoAuthError(f"{provider_name(self.platform)}登录已失效")
                 if response.status == 429:
                     raise CainiaoRateLimitError("京东访问频繁，请稍后再试")
@@ -1420,6 +1488,8 @@ class WebOrderClient(BaseProvider):
         parcels = self._walk_rows(self._json_values(collector.scripts), account_name)
         seen = {item.tracking_number.upper() for item in parcels}
         body_text = " ".join(collector.text)[:250_000]
+        if not parcels and re.search(r"请(?:先|重新)?登录后查看订单|登录(?:状态)?已失效", body_text):
+            raise CainiaoAuthError("京东登录已失效，请重新登录")
         pattern = re.compile(r"(?:物流单号|运单号码?|快递单号|快递号码?|运单编号|配送单号)\s*[:：]?\s*([A-Za-z0-9-]{8,48})")
         for match in pattern.finditer(body_text):
             tracking = match.group(1)
@@ -1435,7 +1505,7 @@ class WebOrderClient(BaseProvider):
             parcel.refresh_status()
             parcels.append(parcel)
             seen.add(tracking.upper())
-        return parcels
+        return parcels, self._renewal(candidate, response.headers)
 
     def _rendered_snapshot(
         self, result: dict[str, Any], account_name: str
@@ -1508,16 +1578,17 @@ class WebOrderClient(BaseProvider):
     ) -> ParcelSnapshot:
         """An empty desktop shell may require the normal JavaScript page."""
         failure = None
+        candidate = self._cookie
         try:
             async with asyncio.timeout(15):
-                parcels = await self._fetch(account_name)
+                parcels, candidate = await self._fetch(account_name)
         except (CainiaoConnectionError, CainiaoResponseError, TimeoutError) as err:
             if self._mobile:
                 raise
             failure = err
             parcels = []
-        if not self._mobile and not parcels and (failure is not None or not validating):
-            rendered = await asyncio.to_thread(_render_jd, parse_cookie_header(self._cookie), detail_limit)
+        if not self._mobile and not parcels and (failure is not None or not validating or candidate != self._cookie):
+            rendered = await asyncio.to_thread(_render_jd, parse_cookie_header(candidate), detail_limit)
             state = rendered.get("state")
             if state == "login":
                 raise CainiaoAuthError("京东登录已失效，请重新登录")
@@ -1528,9 +1599,13 @@ class WebOrderClient(BaseProvider):
                 if rendered.get("details_blocked"):
                     snapshot.partial = True
                     snapshot.warning = "京东订单详情需要验证，请在京东官网确认后刷新。"
+                else:
+                    self._cookie = candidate
                 return snapshot
             if failure is not None:
                 raise CainiaoResponseError("京东订单页暂未加载，请稍后重试") from failure
+        if parcels or self._mobile:
+            self._cookie = candidate
         return _snapshot(
             self.platform,
             self.account_id,

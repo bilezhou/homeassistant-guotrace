@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from aiohttp import SocketTimeoutError
+from multidict import CIMultiDict
 import pytest
 
 
@@ -237,6 +238,114 @@ def test_mobile_jd_needs_login_not_just_http_200(modules):
     with pytest.raises(modules.api.CainiaoAuthError):
         asyncio.run(client.async_validate())
     assert session.calls == []
+
+
+def _jd_response(*cookies, html="我的订单 运单号：SAMPLE123456", status=200):
+    response = MockResponse(html.encode(), status=status)
+    response.headers = CIMultiDict(("Set-Cookie", line) for line in cookies)
+    return response
+
+
+def test_jd_authenticated_rotation_is_account_scoped_and_survives_reload(modules):
+    client_type = modules.providers.WebOrderClient
+    original = {"cookie":"pin=test%2B1; thor=original; preference=saved"}
+    other = client_type(None, "jd", {"cookie":"pin=other; thor=independent"})
+    session = MockSession(_jd_response(
+        "pin=test+1; Domain=.jd.com; Path=/",
+        "thor=updated%2Ftest==; Domain=.jd.com; Path=/; Max-Age=900; Secure; HttpOnly",
+        "preference=ignore; Domain=jd.com; Path=/", "extra=ignore; Domain=jd.com; Path=/",
+    ), _jd_response())
+    first = client_type(session, "jd", original)
+    snapshot = asyncio.run(first.async_fetch_snapshot("test", detail_limit=0))
+    assert len(snapshot.parcels) == 1
+    assert "updated%2Ftest" not in repr(snapshot)
+    assert first.credential_updates == {"cookie":"pin=test%2B1; thor=updated%2Ftest==; preference=saved"}
+    assert other.credential_updates == {"cookie":"pin=other; thor=independent"}
+    restored = client_type(session, "jd", first.credential_updates)
+    validation = asyncio.run(restored.async_validate())
+    assert session.calls[-1][1]["headers"]["Cookie"] == first.credential_updates["cookie"]
+    assert validation.credentials == first.credential_updates and validation.account_id == first.account_id
+
+
+@pytest.mark.parametrize("line", [
+    "thor=other; Domain=invalid.example; Path=/", "thor=other; Path=/",
+    "thor=other; Domain=order.jd.com; Path=/", "thor=other; Domain=jd.com; Path=/center",
+    "thor=other; Domain=jd.com; Path=/; Max-Age=invalid", "pt_key=other; Domain=jd.com; Path=/",
+    'thor="abc;def"; Domain=.jd.com; Path=/', "extra=ignore; Domain=jd.com; Path=/",
+])
+def test_jd_does_not_expand_cookie_scope(modules, line):
+    data = {"cookie":"pin=sample; thor=original"}
+    client = modules.providers.WebOrderClient(MockSession(_jd_response(line)), "jd", data)
+    assert asyncio.run(client.async_validate()).credentials == data
+
+
+@pytest.mark.parametrize("line", [
+    "pin=wrong; Domain=jd.com; Path=/", "thor=deleted; Domain=jd.com; Path=/",
+    "thor=gone; Domain=jd.com; Path=/; Max-Age=0",
+    "thor=gone; Domain=jd.com; Path=/; Expires=Wed, 01 Jan 2020 00:00:00 GMT",
+])
+def test_jd_explicit_logout_and_identity_changes_require_reauth(modules, line):
+    data = {"cookie":"pin=sample; thor=original"}
+    client = modules.providers.WebOrderClient(MockSession(_jd_response(line)), "jd", data)
+    with pytest.raises(modules.api.CainiaoAuthError):
+        asyncio.run(client.async_validate())
+    assert client.credential_updates == data
+
+
+@pytest.mark.parametrize("state", ["empty","orders","login","check","unavailable","blocked"])
+def test_jd_desktop_waits_for_rendered_orders_before_committing(modules, monkeypatch, state):
+    data = {"cookie":"pin=sample; thor=original"}
+    response = _jd_response("thor=renewed; Domain=jd.com; Path=/", html="orderList")
+    client = modules.providers.WebOrderClient(MockSession(response), "jd", data)
+    def render(cookies, _limit):
+        assert cookies == {"pin":"sample","thor":"renewed"}
+        return {"state":"orders" if state == "blocked" else state,
+                "details_blocked":state == "blocked", "rows":[{"title":"example","status":"已完成"}]}
+    monkeypatch.setattr(modules.providers, "_render_jd", render)
+    if state in {"login","check"}:
+        with pytest.raises(modules.api.CainiaoError):
+            asyncio.run(client.async_fetch_snapshot("me",detail_limit=1))
+    else:
+        asyncio.run(client.async_fetch_snapshot("me",detail_limit=1))
+    expected = "renewed" if state in {"empty","orders"} else "original"
+    assert client.credential_updates == {"cookie":"pin=sample; thor=" + expected}
+
+
+@pytest.mark.parametrize("status", [200,401,403,429,503])
+def test_jd_mobile_rotation_is_staged_until_order_response(modules, status):
+    data = {"cookie":"pt_pin=demo; pt_key=initial"}
+    login = CIMultiDict({"Set-Cookie":"pt_key=intermediate; Domain=.m.jd.com; Path=/"})
+    session = MockSession(_jd_response("pt_key=final; Domain=jd.com; Path=/", status=status))
+    client = modules.providers.WebOrderClient(session, "jd", data)
+    client._request_json = AsyncMock(return_value=({"islogin":1, "pin":"demo"},login))
+    if status == 200:
+        assert asyncio.run(client.async_validate()).credentials == {"cookie":"pt_pin=demo; pt_key=final"}
+    else:
+        with pytest.raises(modules.api.CainiaoError):
+            asyncio.run(client.async_validate())
+        assert client.credential_updates == data
+    assert session.calls[0][1]["headers"]["Cookie"] == "pt_pin=demo; pt_key=intermediate"
+
+
+def test_jd_mobile_rejects_different_account(modules):
+    data = {"cookie":"pt_pin=demo; pt_key=initial"}
+    session = MockSession()
+    client = modules.providers.WebOrderClient(session, "jd", data)
+    client._request_json = AsyncMock(return_value=({"islogin":1, "pin":"other"},{}))
+    with pytest.raises(modules.api.CainiaoAuthError):
+        asyncio.run(client.async_validate())
+    assert not session.calls and client.credential_updates == data
+
+
+@pytest.mark.parametrize("html", ["请先登录后查看订单", "请完成验证", "登录状态已失效"])
+def test_jd_login_or_verification_page_cannot_commit_updates(modules, html):
+    data = {"cookie":"pt_pin=demo; pt_key=initial"}
+    session = MockSession(_jd_response("pt_key=wrong; Domain=jd.com; Path=/", html=html))
+    client = modules.providers.WebOrderClient(session, "jd", data)
+    client._request_json = AsyncMock(return_value=({"islogin":1},{}))
+    with pytest.raises(modules.api.CainiaoAuthError):
+        asyncio.run(client.async_validate())
+    assert client.credential_updates == data
 
 
 def test_windows_curl_escaping(modules):

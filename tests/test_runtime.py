@@ -998,6 +998,20 @@ async def test_history_is_background_distinct_and_per_account(runtime, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_jd_late_renewal_cannot_overwrite_manual_reauth(runtime):
+    entry = SimpleNamespace(
+        entry_id="id", title="demo", data={"platform":"jd","cookie":"pin=demo; thor=initial"},
+        options={}, async_on_unload=MagicMock(),
+    )
+    hass = SimpleNamespace(config_entries=MagicMock())
+    coord = runtime.coordinator.GuoTraceCoordinator(hass, entry)
+    entry.data = {**entry.data, "cookie":"pin=demo; thor=manual"}
+    coord.client._cookie = "pin=demo; thor=late"
+    coord._save_credentials()
+    hass.config_entries.async_update_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_jd_transient_preserves_time_but_never_extends_or_hides_reauth(runtime, monkeypatch):
     coord = order_coord(runtime, "jd")
     success = runtime.providers._snapshot("jd", "test", "sample", [])

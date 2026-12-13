@@ -27,6 +27,7 @@ from .api import (
 )
 from .const import (
     CONF_ACCOUNT_NAME,
+    CONF_COOKIE,
     CONF_DETAIL_LIMIT,
     CONF_PLATFORM,
     DEFAULT_DETAIL_LIMIT,
@@ -62,6 +63,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         )
         self.entry = entry
         self.platform = str(entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM))
+        self._jd_saved_cookie = entry.data.get(CONF_COOKIE) if self.platform == PLATFORM_JD else None
         # The provider owns its own cookie state. An HA-wide jar may still hold
         # a previous account's values even after its config entry was removed.
         if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI, PLATFORM_PDD, PLATFORM_JD):
@@ -283,13 +285,14 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         except CainiaoError as err:
             raise UpdateFailed(str(err)) from err
 
+        # A verified mobile login may rotate even when no waybills are readable.
+        self._save_credentials()
         if self.platform == PLATFORM_JD:
             if snapshot.partial and not snapshot.parcels and not snapshot.order_summary:
                 if cached := self._previous_jd():
                     return cached
             else:
                 self._jd_valid_until = monotonic() + 3600
-        self._save_credentials()
         limit = int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT))
         await self.supplement.enrich(snapshot, limit)
         if isinstance(self.client, PinduoduoClient):
@@ -305,6 +308,9 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
     def _save_credentials(self) -> None:
         if self._unloaded:
             return
+        if self.platform == PLATFORM_JD and self.entry.data.get(CONF_COOKIE) != self._jd_saved_cookie:
+            # Reauthentication finished while the old coordinator was fetching.
+            return
         credential_updates = {
             key: value
             for key, value in self.client.credential_updates.items()
@@ -315,3 +321,5 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 self.entry,
                 data={**self.entry.data, **credential_updates},
             )
+            if self.platform == PLATFORM_JD:
+                self._jd_saved_cookie = self.entry.data.get(CONF_COOKIE)
