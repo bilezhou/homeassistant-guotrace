@@ -40,6 +40,10 @@ python -m scripts.check_ha
 
 ## 提交与发布
 
+GitHub 的文件列表显示最近一次提交的标题。按用途拆分提交，标题用简短的用途说明，例如「快递同步与仪表盘卡片」或「安装与账号配置指南」。技术原因和验证结果写入提交正文。
+
+每次发布在[更新日志](CHANGELOG.md)顶部单独加一节，标题格式为 `## X.Y.Z · YYYY-MM-DD`。用以 `- ` 开头的列表写清新增能力、修复的问题或需要用户操作的步骤。只调整文档时，记在「文档与维护」即可。首页保留当前用法和日志入口。
+
 1. 关联 Issue，描述预期行为、变更范围、测试结果和仍未覆盖的情况。保持旧卡片配置可用。
 2. 版本变更需同步 `manifest.json`、`const.py`、`pyproject.toml`、卡片版本、首页和[卡片资源地址](docs/dashboard.md#卡片加载失败)，补充 [CHANGELOG.md](CHANGELOG.md)。
 3. 构建脚本在 `dist/` 生成包含集成、蓝图、许可证及来源声明的 ZIP 和 SHA-256 文件。只将 `custom_components/guotrace/` 复制到 HA 对应目录。蓝图按需[单独导入](docs/automation.md)。
