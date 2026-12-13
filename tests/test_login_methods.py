@@ -405,6 +405,19 @@ def test_jd_order_is_not_a_waybill(modules):
     assert client._rendered_snapshot({"state":"orders","rows":rows}, "jd").partial
 
 
+@pytest.mark.parametrize("prompt", ["退款成功", "换货/补寄成功", "交易成功"])
+def test_pdd_history_keeps_order_time_separate_from_shipment_events(modules, prompt):
+    client = modules.providers.PinduoduoClient(None, {"cookie":"PDDAccessToken=example; pdd_user_id=123"})
+    data = {"order_sn":"demo-order", "order_time":1797100000, "order_status_prompt":prompt}
+    order = next(iter(client._index_orders([data], "demo").values()))
+    shipment = next(iter(client._index_orders([{**data, "tracking_number":"TEST0000098"}], "demo").values()))
+    info = shipment.as_dict()
+    assert info["order_time"] == order["date"] and order["date"]
+    assert not info["signed_time"] and not info["latest_time"]
+    assert "demo-order" not in json.dumps(info)
+    assert order["status"] == prompt
+
+
 def test_pdd_paid_orders_without_waybills_are_shown_once_per_account(modules):
     def order(sn, prompt="拼单成功，待发货", **fields):
         return {"orderSn":sn, "trackingNumber":"", "orderStatusPrompt":prompt,

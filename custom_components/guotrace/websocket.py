@@ -91,7 +91,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             preserved_links = target["linked_accounts"]
             preserved_names = target["linked_account_names"]
             replacement = dict(source)
-            for field in ("image_url", "carrier", "carrier_code", "signed_time"):
+            for field in ("image_url", "carrier", "carrier_code", "signed_time", "order_time"):
                 if not replacement.get(field) and target.get(field):
                     replacement[field] = target[field]
             replacement["linked_accounts"] = preserved_links

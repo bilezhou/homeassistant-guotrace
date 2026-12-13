@@ -421,6 +421,8 @@ class Parcel:
     timeline_source: str = ""
     # Only the scope, never the recipient name or encrypted phone identifier.
     account_scope: str = ""
+    # Order creation is a fallback for display retention, never a delivery event.
+    order_time: str = ""
 
     @property
     def parcel_id(self) -> str:
@@ -460,6 +462,7 @@ class Parcel:
             "latest_time": self.latest_time,
             "estimated_delivery": self.estimated_delivery,
             "signed_time": self.signed_time,
+            **({"order_time": self.order_time} if self.order_time else {}),
             "pickup_code": (
                 self.pickup_code if include_sensitive and self.canonical_status not in COMPLETED_STATUSES else ""
             ),

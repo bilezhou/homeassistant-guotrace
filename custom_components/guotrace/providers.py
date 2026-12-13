@@ -359,7 +359,8 @@ class PinduoduoClient(BaseProvider):
                 product = goods[0] if goods else {}
                 prompt = _first(row, ("orderStatusPrompt", "order_status_prompt", "statusDesc"))
                 status = next((s for s in (
-                    "已取消", "交易关闭", "已关闭", "退款成功", "已退款", "退款中", "退款", "待付款",
+                    "已取消", "交易关闭", "已关闭", "换货/补寄成功", "换货／补寄成功", "换货成功", "补寄成功",
+                    "退款成功", "已退款", "退款中", "退款", "待付款",
                     "待支付", "拼单中", "交易成功", "已完成", "已评价", "待评价", "已收货", "待收货",
                 ) if s in prompt), "暂无运单号")
                 result[key] = {
@@ -522,6 +523,9 @@ class PinduoduoClient(BaseProvider):
             goods = _list(row.get("orderGoods")) or _list(row.get("order_goods"))
             product = goods[0] if goods else {}
             item.order_key = item.order_key or self._order_key(row)
+            item.order_time = item.order_time or _cainiao_time(
+                row, ("orderTime", "order_time", "createTime", "create_time")
+            )
             item.title = item.title or _first(product, ("goodsName", "goods_name"))
             item.image_url = item.image_url or _find_image(product)
             item.carrier = item.carrier or _first(row, ("shippingName", "shipping_name"))

@@ -658,8 +658,8 @@ test("retention filters closed orders before search, grouping and account counts
   view.setConfig({completed_days:7});
   const html = () => view.shadowRoot.innerHTML;
   assert.ok(!html().includes("archived") && !html().includes(url));
-  assert.ok(html().includes("3 笔订单未提供运单号") && html().includes("4 笔无运单号"));
-  assert.ok(html().includes("recent") && html().includes("pending") && html().includes("no date"));
+  assert.ok(html().includes("2 笔订单未提供运单号") && html().includes("3 笔无运单号"));
+  assert.ok(html().includes("recent") && html().includes("pending") && !html().includes("no date"));
   assert.ok(html().includes("processing") && html().includes("待发货 · 1 笔"));
   assert.equal(view._statusCounts().all,0);
   view._query="archived";
@@ -671,6 +671,7 @@ test("retention filters closed orders before search, grouping and account counts
   assert.ok(html().includes("processing") && html().includes("pending"));
   history._render();
   assert.ok(history.shadowRoot.innerHTML.includes("archived0"));
+  assert.ok(history.shadowRoot.innerHTML.includes("no date"));
   assert.equal(payload.accounts[0].untracked_orders.length,11);
 });
 
@@ -728,4 +729,45 @@ test("a panel open across the 14-day cutoff drops only finished records", () => 
   } finally {
     Date.now = now;
   }
+});
+
+test("legacy PDD after-sales with waybills but no dates cannot bypass a 14-day limit", () => {
+  const view = freshCard();
+  const rows = Array.from({length:44},(_,i) => {
+    const label = i % 2 ? "退款成功" : "换货/补寄成功";
+    return {entry_id:"p", source:"pdd",tracking_number:"SAMPLE"+i, title:"past"+i,
+      canonical_status:"unknown", raw_status:i%3 ? label : "", latest_event:label,
+      latest_time:"", signed_time:"", first_seen_at:ago(1), last_seen_at:ago(0)};
+  });
+  const active = ["退款中","待商家确认","换货/补寄中","物流状态待确认"]
+    .map(raw_status=>({entry_id:"p",source:"pdd",canonical_status:"unknown",raw_status,order_time:ago(30)}));
+  view._payload = {accounts:[{entry_id:"p",platform:"pdd"}],packages:[...rows,...active]};
+  view.setConfig({completed_days:14});
+  assert.equal(view._statusCounts().unknown,4);
+  assert.ok(!view.shadowRoot.innerHTML.includes("past"));
+  view._query="past";
+  assert.equal(view._accountFilteredPackages().length,0);
+  view.setConfig({completed_days:0});
+  assert.equal(view._statusCounts().unknown,48);
+  view.setConfig({show_completed:false});
+  assert.equal(view._statusCounts().unknown,4);
+});
+
+test("order time is a fallback for closed PDD shipments and never an invented delivery date", () => {
+  const view = freshCard();
+  const base={entry_id:"p",source:"pdd",canonical_status:"unknown",raw_status:"退款成功",
+    latest_event:"退款成功", order_time:ago(40),last_seen_at:ago(1)};
+  view._payload={accounts:[{entry_id:"p", platform:"pdd"}],packages:[
+    {...base,title:"old"},
+    {...base,title:"old replacement",raw_status:"换货／补寄成功",latest_event:""},
+    {...base,title:"new",order_time:ago(1)},
+    {...base,title:"just refunded",refunded_at:ago(1)},
+    {...base,title:"in transit",canonical_status:"in_transit"},
+    {...base,title:"to collect",canonical_status:"ready_for_pickup",pickup_code:"demo"},
+    {...base,title:"undated completion",canonical_status:"delivered",raw_status:"交易成功",order_time:""},
+    {...base,title:"new completion",canonical_status:"delivered",signed_time:ago(1)}
+  ]};
+  view.setConfig({completed_days:14});
+  assert.deepEqual(view._basePackages().map(p=>p.title),["new","just refunded","in transit","to collect","new completion"]);
+  assert.ok(!view._renderParcel(view._basePackages()[0]).includes("签收时间"));
 });
