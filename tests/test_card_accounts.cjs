@@ -639,3 +639,93 @@ test("pickup code needs a platform value and a visible pickup section", () => {
   view.setConfig({show_pickup:false});
   assert.ok(!view._renderParcel(waiting).includes("SAMPLE_CODE"));
 });
+
+test("retention filters closed orders before search, grouping and account counts", () => {
+  const rows = [
+    ...["退款成功", "已退款", "交易关闭", "已取消", "已完成", "待评价", "交易成功"].map(
+      (status, i) => ({title:"archived"+i, status, kind:"order", date:ago(120), image_url:url})
+    ),
+    {title:"recent", kind:"order", status:"退款成功", date:ago(1)},
+    {title:"pending", kind:"pending_shipment", status:"待发货", date:ago(90)},
+    {title:"processing", kind:"order", status:"退款中", date:ago(120)},
+    {title:"no date", kind:"order", status:"已取消", date:"", updated_at:ago(120)}
+  ];
+  const payload = {accounts:[{entry_id:"a",platform:"pdd",untracked_orders:rows,
+    order_summary:{without_tracking:rows.length}}],packages:[]};
+  const view = freshCard(), history = freshCard();
+  view._payload = history._payload = payload;
+  history.setConfig({completed_days:0});
+  view.setConfig({completed_days:7});
+  const html = () => view.shadowRoot.innerHTML;
+  assert.ok(!html().includes("archived") && !html().includes(url));
+  assert.ok(html().includes("3 笔订单未提供运单号") && html().includes("4 笔无运单号"));
+  assert.ok(html().includes("recent") && html().includes("pending") && html().includes("no date"));
+  assert.ok(html().includes("processing") && html().includes("待发货 · 1 笔"));
+  assert.equal(view._statusCounts().all,0);
+  view._query="archived";
+  view._render();
+  assert.ok(!html().includes('class="order-item"'));
+  view._query="";
+  view.setConfig({show_completed:false,display_mode:"overview"});
+  assert.ok(!html().includes("archived") && !html().includes("recent") && !html().includes("no date"));
+  assert.ok(html().includes("processing") && html().includes("pending"));
+  history._render();
+  assert.ok(history.shadowRoot.innerHTML.includes("archived0"));
+  assert.equal(payload.accounts[0].untracked_orders.length,11);
+});
+
+test("expiry uses the real order date and removes empty groups and JD fallback counts", () => {
+  const view = freshCard();
+  const closed = {title:"expired", status:"已完成", date:ago(90)};
+  view._payload = {accounts:[{entry_id:"j",platform:"jd",order_summary:{without_tracking:1},
+    untracked_orders:[closed]}],packages:[]};
+  view.setConfig({completed_days:7});
+  const html=()=>view.shadowRoot.innerHTML;
+  assert.ok(!html().includes("expired") && !html().includes("无运单号") && !html().includes('class="order-note"'));
+  view._payload.accounts[0].untracked_orders=[
+    {...closed, title:"late refund",status:"退款成功",completed_at:ago(1)},
+    {...closed, title:"seconds",date:Math.floor(Date.now()/1000)-60},
+    {...closed, title:"millis",date:String(Date.now()-60_000)},
+    {...closed, title:"ambiguous",date:"12/06 09:35"},
+    {...closed, title:"old",date:"2020年05月01日 12:31"},
+    {...closed, title:"fallback",date:"下单时间：2020-01-02 00:45:00"}
+  ];
+  view._render();
+  assert.ok(html().includes("late refund") && html().includes("seconds") && html().includes("millis"));
+  assert.ok(html().includes("ambiguous"));
+  assert.ok(!html().includes(">old<") && !html().includes(">fallback<"));
+});
+
+test("a panel open across the 14-day cutoff drops only finished records", () => {
+  const now = Date.now;
+  let cursor = Date.parse("2026-12-13T09:00:00+08:00");
+  Date.now = () => cursor;
+  try {
+    const view = freshCard();
+    view._payload = {
+      accounts:[{entry_id:"p", platform:"pdd",untracked_orders:[
+        {kind:"order", title:"boundary", status:"退款成功", date:ago(14)},
+        {kind:"order", title:"current", status:"退款中", date:ago(100)},
+        {kind:"pending_shipment", title:"waiting", status:"待发货", date:ago(60)}
+      ]}],
+      packages:[
+        {entry_id:"p",canonical_status:"delivered",signed_time:ago(14)},
+        {entry_id:"p",canonical_status:"cancelled",latest_time:ago(30)},
+        {entry_id:"p",canonical_status:"unknown",raw_status:"退款成功",latest_time:ago(90)},
+        ...["in_transit","out_for_delivery","ready_for_pickup","exception"].map(
+          canonical_status => ({entry_id:"p",canonical_status,latest_time:ago(50)}))
+      ]
+    };
+    view.setConfig({completed_days:14});
+    assert.equal(view._statusCounts().all,5);
+    assert.ok(view.shadowRoot.innerHTML.includes("boundary"));
+    cursor += 60000;
+    view._updateLabel();
+    assert.equal(view._statusCounts().all,4);
+    assert.equal(view._statusCounts().exception,1);
+    assert.ok(!view.shadowRoot.innerHTML.includes("boundary"));
+    assert.ok(view.shadowRoot.innerHTML.includes("current") && view.shadowRoot.innerHTML.includes("waiting"));
+  } finally {
+    Date.now = now;
+  }
+});

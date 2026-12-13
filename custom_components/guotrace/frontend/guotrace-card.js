@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.10";
+const CARD_VERSION = "0.8.11";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -233,6 +233,30 @@ function parcelTime(parcel) {
   return timeline.reduce((max, event) => Math.max(max, timestamp(event.time)), 0);
 }
 
+// Use explicit outcomes. A refund request or an ongoing return is still active.
+const COMPLETED_ORDERS = new Set([
+  "已完成", "已签收", "已取件", "已收货", "已送达", "交易成功", "交易完成", "已评价", "待评价",
+]);
+const CLOSED_ORDERS = new Set([
+  "已取消", "订单取消", "订单已取消", "取消成功", "交易关闭", "交易已关闭", "已关闭", "订单关闭",
+  "订单已关闭", "退款成功", "已退款", "退款完成", "已全额退款", "退货退款成功", "已退回", "已退货",
+  "cancelled", "canceled", "closed", "refunded",
+]);
+
+function orderTime(value) {
+  // A yearless month/day can otherwise be interpreted as 2001 by Date.parse.
+  const raw = normalizedText(value);
+  if (/^\d{10}(?:\.\d+)?$|^\d{13}$/.test(raw)) return timestamp(raw);
+  const match = raw.match(/^(?:下单时间[：:]?\s*)?(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?(.*)$/);
+  if (!match) return 0;
+  const [, year, month, day, suffix] = match;
+  const date = [year, month.padStart(2,"0"), day.padStart(2,"0")].join("-");
+  const time = suffix.trim().replace(/^T/, "") || "00:00";
+  // The shopping sites supply China local time when there is no explicit offset.
+  const zone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(time) ? "" : "+08:00";
+  return timestamp(`${date}T${time}${zone}`);
+}
+
 function eventText(value) {
   const text = normalizedText(value);
   if (/^(SIGN|SIGNED|TMS_SIGN|DELIVERED)$/i.test(text)) return "已签收";
@@ -450,7 +474,7 @@ class GuoTraceCard extends HTMLElement {
         group_by: "分组方式",
         sort_by: "排序方式",
         max_items: "最多显示件数（0 为不限）",
-        completed_days: "已完成包裹保留天数（0 为不限）",
+        completed_days: "已结束订单和包裹保留天数（0 为不限）",
         density: "信息密度",
         display_mode: "卡片模式",
         show_details: "点击包裹查看详情和轨迹",
@@ -483,7 +507,7 @@ class GuoTraceCard extends HTMLElement {
         show_location: "显示最新位置",
         show_pickup: "显示驿站与取件码",
         show_group_heading: "显示分组标题与时间线",
-        show_completed: "显示已完成包裹",
+        show_completed: "显示已结束订单和包裹（含退款成功、已取消）",
         show_untracked_orders: "单独显示待发货和暂无运单号的订单",
         accent_color: "强调色",
         card_background: "卡片背景色",
@@ -521,7 +545,13 @@ class GuoTraceCard extends HTMLElement {
     this._query = "";
     this._carrier = "";
     this._feedback = "";
+    this._nextExpiry = Infinity;
     this._updateLabel = () => {
+      // An always-on dashboard may cross the cutoff without a new HA revision.
+      if (Date.now() > this._nextExpiry) {
+        this._render(true);
+        return;
+      }
       const label = this.shadowRoot.querySelector?.(".sync-label");
       if (label) label.textContent = this._feedback || this._updatedLabel();
     };
@@ -1034,12 +1064,37 @@ class GuoTraceCard extends HTMLElement {
       .sort((a, b) => accountId(a).localeCompare(accountId(b)));
   }
 
+  _keepFinished(time) {
+    const { show_completed, completed_days } = this._config;
+    if (!show_completed) return false;
+    if (!completed_days || !time) return true;
+    const expiry = time + completed_days * 86400000;
+    if (expiry < Date.now()) return false;
+    this._nextExpiry = Math.min(this._nextExpiry, expiry);
+    return true;
+  }
+
+  _retainedOrders(account) {
+    const orders = account.untracked_orders;
+    if (!Array.isArray(orders) || !orders.length) return account;
+    const retained = orders.filter(row => {
+      if (row.kind === "pending_shipment") return true;
+      const status = normalizedText(row.status).toLowerCase();
+      if (!COMPLETED_ORDERS.has(status) && !CLOSED_ORDERS.has(status)) return true;
+      // No tracking number: platforms often expose only the order creation date.
+      const time = orderTime(row.completed_at) || orderTime(row.closed_at) ||
+        orderTime(row.refunded_at) || orderTime(row.date);
+      return this._keepFinished(time);
+    });
+    return {
+      ...account, untracked_orders: retained,
+      order_summary: { ...account.order_summary, without_tracking: retained.length },
+    };
+  }
+
   _basePackages() {
     const configuredStatuses = new Set(this._config.statuses);
     const selectedEntryIds = new Set(this._config.entry_ids);
-    const cutoff = this._config.completed_days > 0
-      ? Date.now() - this._config.completed_days * 24 * 60 * 60 * 1000
-      : 0;
     return (this._payload?.packages || []).filter((parcel) => {
       const entryId = normalizedText(parcel.entry_id || parcel.account_id);
       if (selectedEntryIds.size && !selectedEntryIds.has(entryId)) return false;
@@ -1048,10 +1103,10 @@ class GuoTraceCard extends HTMLElement {
       const status = canonicalStatus(parcel);
       const rawStatus = normalizedText(parcel.canonical_status || parcel.status).toLowerCase();
       if (configuredStatuses.size && !configuredStatuses.has(status) && !configuredStatuses.has(rawStatus)) return false;
-      if (!this._config.show_completed && status === "delivered") return false;
-      if (status === "delivered" && cutoff) {
-        const completedAt = parcelTime(parcel);
-        if (completedAt && completedAt < cutoff) return false;
+      if (status === "delivered") return this._keepFinished(parcelTime(parcel));
+      if ((status === "exception" || status === "unknown") &&
+          (CLOSED_ORDERS.has(rawStatus) || CLOSED_ORDERS.has(normalizedText(parcel.raw_status)))) {
+        return this._keepFinished(orderTime(parcel.completed_at) || parcelTime(parcel) || orderTime(parcel.date));
       }
       return true;
     });
@@ -1312,6 +1367,7 @@ class GuoTraceCard extends HTMLElement {
 
   _render(preserve = false) {
     if (!this.shadowRoot) return;
+    this._nextExpiry = Infinity;
     if (this._config.display_mode === "summary") return this._renderSummary();
     if (this._dialog?.open) {
       this._pendingRender = true;
@@ -1326,7 +1382,9 @@ class GuoTraceCard extends HTMLElement {
     const keepHealth = preserve && root.querySelector?.(".health")?.open;
     this._applyVisualConfig();
     const accounts = this._menuAccounts();
-    const selectedAccounts = this._accounts().filter(a => this._activeAccount === "all" || this._activeAccount === accountId(a));
+    const selectedAccounts = this._accounts()
+      .filter(a => this._activeAccount === "all" || this._activeAccount === accountId(a))
+      .map(a => this._retainedOrders(a));
     const notices = selectedAccounts.filter(a => a.warning || a.partial || a.stale);
     const unreadable = notices.some(account =>
       account.unavailable || (account.platform === "jd" && account.partial && !account.counts?.total)
@@ -1447,9 +1505,8 @@ class GuoTraceCard extends HTMLElement {
         if (this._query && !normalizedText(row.title).toLowerCase().includes(this._query.trim().toLowerCase())) return false;
         if (row.kind === "pending_shipment") return !this._config.statuses.length || this._config.statuses.includes("pending_shipment");
         if (this._activeStatus !== "all") return false;
-        const complete = ["已完成", "已签收", "已收货", "交易成功", "已评价", "待评价"].includes(row.status);
-        if (!this._config.show_completed && (complete || /取消|关闭|退款/.test(row.status))) return false;
         if (!this._config.statuses.length) return true;
+        const complete = COMPLETED_ORDERS.has(normalizedText(row.status));
         return this._config.statuses.includes(complete ? "delivered" : "unknown");
       });
       if (!rows.length) return "";

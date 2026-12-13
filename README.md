@@ -10,7 +10,7 @@
   <p><a href="#安装">安装</a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/automation.md">取件提醒</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 </div>
 
-**v0.8.10** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
+**v0.8.11** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
 
 > [!IMPORTANT]
 > **优先使用 Cookie 登录，扫码仅为实验功能。** 菜鸟、淘宝、京东、拼多多和小米快递默认进入 Cookie 导入页。丰巢使用短信登录。扫码可能反复提示过期，遇到问题请直接切回 Cookie。登录信息只填在自己的可信 HA 中。[查看各平台登录步骤](docs/troubleshooting.md#登录方式怎么选)
@@ -64,7 +64,7 @@
 
 **补查物流**　各账号都没有轨迹时，可选用[快递100或快递鸟](docs/dashboard.md#第三方物流查询)。第三方服务默认关闭，需自备接口凭据。
 
-**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.10`。回退前可将 `summary` 卡片改回 `overview`。
+**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.11`。回退前可将 `summary` 卡片改回 `overview`。
 
 ## 添加账号
 
@@ -84,7 +84,7 @@
 | 丰巢 | 手机号和短信验证码 | 柜机待取包裹及取件信息 |
 | 小米快递 | Cookie 优先，小米账号扫码仅供实验 | 建议填写已绑定的收件手机号，查件范围由小米服务决定 |
 
-平台返回的包裹范围、图片和物流详情可能不同。裹迹每 15 分钟自动同步，每个账号每分钟可手动同步一次。默认展示平台本次返回的所有包裹，卡片可单独设置已完成包裹的显示天数。[如何区分多个账号的包裹](docs/dashboard.md#如何区分多个账号的包裹) · [扫码与同步排查](docs/troubleshooting.md)
+平台返回的包裹范围、图片和物流详情可能不同。裹迹每 15 分钟自动同步，每个账号每分钟可手动同步一次。默认展示平台本次返回的所有包裹，每张卡片都可设置已结束订单和包裹的保留天数。已取消、退款成功等无运单号订单也按此设置过滤。[如何区分多个账号的包裹](docs/dashboard.md#如何区分多个账号的包裹) · [扫码与同步排查](docs/troubleshooting.md)
 
 ## 查看物流与清理包裹
 
