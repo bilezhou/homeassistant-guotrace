@@ -9,6 +9,12 @@ authors = [
   { name = "GuoTrace contributors" }
 ]
 
+[project.urls]
+Homepage = "https://github.com/bilezhou/homeassistant-guotrace"
+Documentation = "https://github.com/bilezhou/homeassistant-guotrace/blob/main/docs/start.md"
+Changelog = "https://github.com/bilezhou/homeassistant-guotrace/blob/main/CHANGELOG.md"
+Issues = "https://github.com/bilezhou/homeassistant-guotrace/issues"
+
 [project.optional-dependencies]
 test = [
   "aiohttp>=3.12,<4",
