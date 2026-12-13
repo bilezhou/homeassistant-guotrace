@@ -511,6 +511,35 @@ async def websocket_follow(
         hass.bus.async_fire(EVENT_FOLLOWS)
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/douyin_import",
+    vol.Required("entry_id"): str,
+    vol.Optional("text", default=""): vol.All(str, vol.Length(max=6000)),
+    vol.Optional("parcel_id"): vol.Match(r"^[a-f0-9]{24}$"),
+    vol.Optional("clear", default=False): bool,
+})
+@websocket_api.async_response
+async def websocket_douyin_import(hass, connection, msg):
+    """Import one notice into the selected Douyin inbox, never a sibling account."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "需要管理员权限")
+        return
+    coord = hass.data[DOMAIN][DATA_COORDINATORS].get(msg["entry_id"])
+    actions = sum(bool(msg.get(key)) for key in ("clear", "text", "parcel_id"))
+    if not coord or coord.platform != "douyin" or actions != 1:
+        connection.send_error(msg["id"], "invalid", "请检查抖音账号和导入内容")
+        return
+    try:
+        count = await coord.async_receive_douyin(msg, manual=True)
+    except ValueError:
+        connection.send_error(msg["id"], "invalid", "请检查取件码、运单号、物流状态及重复记录")
+        return
+    except (OSError, HomeAssistantError):
+        connection.send_error(msg["id"], "storage", "写入失败，请检查 HA 存储")
+        return
+    connection.send_result(msg["id"], {"total": count})
+
+
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the command exactly once per Home Assistant process."""
 
@@ -519,3 +548,4 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_visibility)
     websocket_api.async_register_command(hass, websocket_set_note)
     websocket_api.async_register_command(hass, websocket_follow)
+    websocket_api.async_register_command(hass, websocket_douyin_import)

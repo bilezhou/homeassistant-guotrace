@@ -18,6 +18,7 @@ from .const import (
     DATA_WEBSOCKET_REGISTERED,
     DEFAULT_PLATFORM,
     DOMAIN,
+    PLATFORM_DOUYIN,
     PLATFORMS,
     UPDATE_INTERVAL,
 )
@@ -70,6 +71,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
     coordinator.parcel_changes.compare(coordinator.data, baseline=True)
     entry.runtime_data = coordinator
+    if coordinator.platform == PLATFORM_DOUYIN and entry.data.get("douyin_entity"):
+        from .douyin import register_receiver
+
+        register_receiver(hass, coordinator)
     hass.data.setdefault(DOMAIN, {}).setdefault(DATA_COORDINATORS, {})[entry.entry_id] = coordinator
     if not hasattr(config_entries, "OptionsFlowWithReload"):
         # Older HA passes both token renewals and settings changes to this listener.
@@ -106,3 +111,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unloaded:
         hass.data.get(DOMAIN, {}).get(DATA_COORDINATORS, {}).pop(entry.entry_id, None)
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Forget the private inbox when its account is removed."""
+    if entry.data.get(CONF_PLATFORM) == PLATFORM_DOUYIN:
+        from .douyin import inbox_store
+
+        await inbox_store(hass, entry.entry_id).async_remove()

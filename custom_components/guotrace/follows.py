@@ -18,6 +18,8 @@ EVENT_FOLLOWS = f"{DOMAIN}_follows_changed"
 def can_follow(parcel: Parcel) -> bool:
     """Only follow direct, identifiable shipments that can emit changes."""
     number = parcel.tracking_number or ""
+    if not number and parcel.has_identity:
+        return parcel.account_scope in ("", "direct")
     return bool(
         parcel.account_scope in ("", "direct")
         and re.fullmatch(r"[A-Za-z0-9 -]+", number)

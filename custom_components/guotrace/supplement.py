@@ -1,4 +1,4 @@
-"""Optional, per-Pinduoduo-account logistics lookup using a paired Cainiao session."""
+"""Optional, account-specific logistics lookup using a paired Cainiao session."""
 
 from __future__ import annotations
 
@@ -15,9 +15,10 @@ from .const import (
     DOMAIN,
     PLATFORM_CAINIAO,
     PLATFORM_PDD,
+    PLATFORM_DOUYIN,
     PLATFORM_TAOBAO,
 )
-from .models import COMPLETED_STATUSES, Parcel, ParcelSnapshot, newest_event
+from .models import COMPLETED_STATUSES, Parcel, ParcelSnapshot, ParcelStatus, newest_event, normalize_status
 from .visibility import DATA_VISIBILITY, shipment_key
 
 if TYPE_CHECKING:
@@ -32,7 +33,7 @@ class PddSupplement:
     def __init__(self, owner: GuoTraceCoordinator) -> None:
         self.owner = owner
         self.entry_id = (
-            owner.entry.options.get(CONF_CAINIAO_ENTRY) if owner.platform == PLATFORM_PDD else None
+            owner.entry.options.get(CONF_CAINIAO_ENTRY) if owner.platform in (PLATFORM_PDD, PLATFORM_DOUYIN) else None
         )
         self.cache: dict[str, tuple[float, dict]] = {}
         self._source = None
@@ -60,7 +61,7 @@ class PddSupplement:
         return source
 
     def _eligible(self, parcel: Parcel) -> bool:
-        if parcel.source != PLATFORM_PDD or len(parcel.timeline) >= 2:
+        if parcel.source not in (PLATFORM_PDD, PLATFORM_DOUYIN) or len(parcel.timeline) >= 2:
             return False
         number = parcel.tracking_number
         if not re.fullmatch(r"[A-Za-z0-9-]{8,48}", number) or not any(c.isdigit() for c in number):
@@ -147,7 +148,20 @@ class PddSupplement:
             parcel.timeline = list(events)
             parcel.timeline_source = "cainiao"
             latest = newest_event(events)
-            if latest and parcel.latest_event in {
+            if latest and parcel.source == PLATFORM_DOUYIN:
+                parcel.latest_event = latest.text or parcel.latest_event
+                parcel.latest_time = latest.time or parcel.latest_time
+                parcel.latest_location = latest.location or parcel.latest_location
+                inferred = normalize_status(latest.status_code, latest.text)
+                if (inferred != ParcelStatus.UNKNOWN and parcel.canonical_status not in COMPLETED_STATUSES
+                        and (parcel.canonical_status != ParcelStatus.READY_FOR_PICKUP
+                             or inferred in COMPLETED_STATUSES)):
+                    parcel.canonical_status = inferred
+                    if inferred in COMPLETED_STATUSES:
+                        parcel.pickup_code = ""
+                        parcel.pickup_station = ""
+                        parcel.signed_time = latest.time
+            elif latest and parcel.latest_event in {
                 "",
                 "待评价",
                 "已评价",

@@ -21,6 +21,8 @@ NOTE_MODES = ("below", "replace")
 def _key(user_id: str, parcel: Parcel) -> str:
     """Match duplicate, unmasked waybills across accounts for one HA user."""
     tracking = parcel.tracking_number or ""
+    if user_id and not tracking and parcel.has_identity:
+        return sha256(f"{user_id}:{shipment_key(parcel)}".encode()).hexdigest()
     if not user_id or not re.fullmatch(r"[A-Za-z0-9 -]+", tracking) or not re.search(r"\d", tracking):
         return ""
     return sha256(f"{user_id}:{shipment_key(parcel)}".encode()).hexdigest()
