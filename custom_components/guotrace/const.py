@@ -9,7 +9,7 @@ from datetime import timedelta
 
 DOMAIN = "guotrace"
 NAME = "裹迹 · GuoTrace"
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 
 PLATFORMS = ["sensor"]
 
@@ -32,7 +32,6 @@ PLATFORM_CAINIAO = "cainiao"
 PLATFORM_TAOBAO = "taobao"
 PLATFORM_JD = "jd"
 PLATFORM_PDD = "pdd"
-PLATFORM_DOUYIN = "douyin"
 PLATFORM_FENGCHAO = "fengchao"
 PLATFORM_XIAOMI = "xiaomi"
 
@@ -57,11 +56,6 @@ PROVIDERS: dict[str, dict[str, str]] = {
         "name": "拼多多",
         "default_account": "我的拼多多",
         "configuration_url": "https://m.pinduoduo.net/mdkd/package?tab=ID_CODE",
-    },
-    PLATFORM_DOUYIN: {
-        "name": "抖音商城",
-        "default_account": "我的抖音",
-        "configuration_url": "https://github.com/bilezhou/homeassistant-guotrace/blob/main/docs/douyin.md",
     },
     PLATFORM_FENGCHAO: {
         "name": "丰巢",

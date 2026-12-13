@@ -425,15 +425,8 @@ class Parcel:
     order_time: str = ""
 
     @property
-    def has_identity(self) -> bool:
-        return bool(self.tracking_number or (self.source == "douyin" and self.order_key))
-
-    @property
     def parcel_id(self) -> str:
-        identity = self.tracking_number.upper()
-        if not identity and self.source == "douyin" and self.order_key:
-            identity = f"order:{self.order_key}"
-        value = f"{self.account_id}:{identity}".encode()
+        value = f"{self.account_id}:{self.tracking_number.upper()}".encode()
         return hashlib.sha256(value).hexdigest()[:24]
 
     def refresh_status(self) -> None:

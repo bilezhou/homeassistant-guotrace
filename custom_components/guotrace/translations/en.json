@@ -4,17 +4,10 @@
     "step": {
       "user": {
         "title": "Add a parcel platform account",
-        "description": "Choose a platform and label. Cookie import is the default. QR sign-in is experimental and off by default. Fengchao uses SMS. Douyin uses notification entities or manual import.",
+        "description": "Choose a platform and label. Cookie import is the default. QR sign-in is experimental and off by default. Fengchao uses SMS.",
         "data": {
           "platform": "Platform",
           "account_name": "Account label"
-        }
-      },
-      "douyin": {
-        "title": "Douyin · {account}",
-        "description": "Import logistics text from the full card. Optionally select an existing delivery notification sensor or dedicated text helper. Listens for new changes only. No Douyin sign-in or order scraping. One source per account.",
-        "data": {
-          "douyin_entity": "Dedicated notification entity (optional)"
         }
       },
       "credentials": {
@@ -104,8 +97,6 @@
       }
     },
     "error": {
-      "douyin_invalid_entity": "Only sensor and input_text are supported",
-      "douyin_entity_used": "This entity is already paired to another account",
       "cannot_connect": "Cannot connect to the platform",
       "invalid_auth": "The credentials are invalid, expired, or incomplete",
       "verification_required": "Complete the security check in the official app or site",
@@ -142,7 +133,6 @@
       "cookie_required": "Paste a Cookie or explicitly select the alternative sign-in method."
     },
     "abort": {
-      "douyin_configured": "Douyin receiver updated",
       "already_configured": "This platform account is already configured",
       "reauth_successful": "Sign-in refreshed",
       "reauth_failed": "The entry was not found"
@@ -155,7 +145,7 @@
         "data": {
           "account_name": "Account label",
           "detail_limit": "Tracking details per update",
-          "cainiao_entry_id": "Cainiao account for missing tracking",
+          "cainiao_entry_id": "Cainiao account for missing Pinduoduo tracking",
           "configure_courier": "Configure shared tracking API"
         },
         "data_description": {

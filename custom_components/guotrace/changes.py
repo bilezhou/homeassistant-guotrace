@@ -52,7 +52,7 @@ class ParcelChanges:
             return []
         changes = {}
         for parcel in snapshot.parcels:
-            if not parcel.has_identity or parcel.account_scope not in ("", "direct"):
+            if not parcel.tracking_number or parcel.account_scope not in ("", "direct"):
                 continue
             key = "gt_" + parcel.parcel_id
             status = parcel.canonical_status

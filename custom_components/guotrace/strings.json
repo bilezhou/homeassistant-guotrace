@@ -4,21 +4,14 @@
     "step": {
       "user": {
         "title": "添加包裹平台账号",
-        "description": "请选择平台并填写昵称，每个账号单独添加。优先使用 Cookie 登录。扫码仅为实验功能，默认关闭。丰巢使用短信登录，抖音使用通知实体或手动导入。",
+        "description": "请选择平台并填写昵称，每个账号单独添加。优先使用 Cookie 登录。扫码仅为实验功能，默认关闭。丰巢使用短信登录。",
         "data": {
           "platform": "平台",
           "account_name": "账号昵称"
         },
         "data_description": {
-          "platform": "支持菜鸟、淘宝订单、京东订单、拼多多、抖音商城、丰巢和小米快递",
+          "platform": "支持菜鸟、淘宝订单、京东订单、拼多多、丰巢和小米快递",
           "account_name": "例如：我的淘宝、家人京东、公司丰巢"
-        }
-      },
-      "douyin": {
-        "title": "抖音商城 · {account}",
-        "description": "无需登录抖音。留空提交后，可在裹迹完整卡片点「导入抖音」，粘贴取件通知或运单。\n\n也可绑定已有的抖音物流通知传感器或专用文本助手，自动识别之后的新消息。请为每个账号选择独立来源。仅导入可识别的物流信息，无法读取抖音全部订单。",
-        "data": {
-          "douyin_entity": "通知传感器或文本助手（可选）"
         }
       },
       "credentials": {
@@ -110,8 +103,6 @@
       }
     },
     "error": {
-      "douyin_invalid_entity": "请选择传感器或文本助手",
-      "douyin_entity_used": "该实体已被另一个账号绑定，请另选或留空",
       "cannot_connect": "无法连接平台服务，请稍后重试",
       "invalid_auth": "登录凭据无效、已过期或缺少必要字段",
       "verification_required": "官方平台要求安全验证，请先在官方 App 或网页完成验证",
@@ -148,7 +139,6 @@
       "cookie_required": "请填写 Cookie，或打开下方的其他登录方式后再提交。"
     },
     "abort": {
-      "douyin_configured": "抖音接收方式已更新",
       "already_configured": "该平台账号已经添加",
       "reauth_successful": "重新登录成功",
       "reauth_failed": "找不到需要重新登录的配置"
@@ -161,7 +151,7 @@
         "data": {
           "account_name": "账号昵称",
           "detail_limit": "每次补充轨迹的包裹数",
-          "cainiao_entry_id": "缺少轨迹时，用哪个账号补查",
+          "cainiao_entry_id": "拼多多缺少轨迹时，用哪个账号补查",
           "configure_courier": "配置第三方物流查询（所有账号共用）"
         },
         "data_description": {

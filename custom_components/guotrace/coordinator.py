@@ -39,7 +39,6 @@ from .const import (
     EVENT_UPDATED,
     NAME,
     PLATFORM_CAINIAO,
-    PLATFORM_DOUYIN,
     PLATFORM_JD,
     PLATFORM_PDD,
     PLATFORM_TAOBAO,
@@ -73,19 +72,16 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self._jd_saved_cookie = entry.data.get(CONF_COOKIE) if self.platform == PLATFORM_JD else None
         # The provider owns its own cookie state. An HA-wide jar may still hold
         # a previous account's values even after its config entry was removed.
-        if self.platform == PLATFORM_DOUYIN:
-            from .douyin import DouyinInbox, inbox_store
-
-            self.client = DouyinInbox(entry.data["account_id"], inbox_store(hass, entry.entry_id))
-        elif self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI, PLATFORM_PDD, PLATFORM_JD):
+        if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI, PLATFORM_PDD, PLATFORM_JD):
             session = async_create_clientsession(
                 hass, cookie_jar=DummyCookieJar(), auto_cleanup=False
             )
             entry.async_on_unload(session.detach)
         else:
             session = async_get_clientsession(hass)
-        if self.platform != PLATFORM_DOUYIN:
-            self.client: ParcelProvider = create_provider_client(session, self.platform, dict(entry.data))
+        self.client: ParcelProvider = create_provider_client(
+            session, self.platform, dict(entry.data)
+        )
         self._revision = 0
         self._manual_lock = asyncio.Lock()
         self._provider_lock = asyncio.Lock()
@@ -171,15 +167,6 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             parcel = next((p for p in self.data.parcels if p.parcel_id == parcel_id), None)
             if parcel is None:
                 return {"state": "missing"}
-            if self.platform == PLATFORM_DOUYIN:
-                if not parcel.timeline and parcel.tracking_number:
-                    await self.supplement.lookup(parcel)
-                    if not self._unloaded and await self.supplement.enrich(self.data, 0):
-                        self._revision += 1
-                        self.async_set_updated_data(replace(self.data, revision=self._revision))
-                return {"state": "ready" if parcel.timeline else "empty",
-                        "timeline": [e.as_dict() for e in parcel.timeline],
-                        "timeline_source": parcel.timeline_source, "carrier": parcel.carrier}
             recheck_pickup = (
                 self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO)
                 and parcel.canonical_status == ParcelStatus.READY_FOR_PICKUP
@@ -260,34 +247,9 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 self._timeline_cache.clear()
                 self.async_set_updated_data(replace(copy, revision=self._revision))
 
-    async def _enrich_douyin(self, snapshot: ParcelSnapshot) -> None:
-        limit = int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT))
-        await self.supplement.enrich(snapshot, limit)
-
-    async def async_receive_douyin(self, payload: dict, *, manual: bool = False) -> int:
-        """Serialize imports and refreshes. Never replay old entity states."""
-        async with self._provider_lock:
-            if self.platform != PLATFORM_DOUYIN or self._unloaded:
-                raise ValueError("account")
-            initial = not self.data or not self.data.updated_at
-            snapshot = await self.client.receive(payload, self.account_name, manual=manual)
-            await self.supplement.enrich(snapshot, 0)
-            if self._unloaded:
-                raise ValueError("account")
-            self._revision += 1
-            if initial and manual:
-                self.parcel_changes.compare(snapshot, baseline=True)
-            self.async_set_updated_data(replace(snapshot, revision=self._revision))
-            return len(snapshot.parcels)
-
     async def _async_update_data(self) -> ParcelSnapshot:
         # Provider requests can rotate credentials. Serialize them per account.
         async with self._provider_lock:
-            if self.platform == PLATFORM_DOUYIN:
-                self._revision += 1
-                snapshot = await self.client.read(self.account_name)
-                await self._enrich_douyin(snapshot)
-                return replace(snapshot, revision=self._revision)
             return await self._fetch_snapshot()
 
     def _schedule_history(self, client: PinduoduoClient) -> None:

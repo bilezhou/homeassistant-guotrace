@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.0";
+const CARD_VERSION = "0.9.1";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -22,7 +22,6 @@ const PLATFORM_NAMES = Object.freeze({
   pdd: "拼多多",
   fengchao: "丰巢",
   xiaomi: "小米",
-  douyin: "抖音商城",
 });
 
 const STATUS_META = Object.freeze({
@@ -93,6 +92,7 @@ const DEFAULT_CONFIG = Object.freeze({
   show_event: true,
   show_location: true,
   show_pickup: true,
+  show_pickup_list: true,
   show_group_heading: true,
   show_completed: true,
   show_untracked_orders: true,
@@ -507,6 +507,7 @@ class GuoTraceCard extends HTMLElement {
         { name: "show_event", selector: { boolean: {} } },
         { name: "show_location", selector: { boolean: {} } },
         { name: "show_pickup", selector: { boolean: {} } },
+        { name: "show_pickup_list", selector: { boolean: {} } },
         { name: "show_group_heading", selector: { boolean: {} } },
         { name: "show_completed", selector: { boolean: {} } },
         { name: "show_closed_orders", selector: { boolean: {} } },
@@ -596,6 +597,7 @@ class GuoTraceCard extends HTMLElement {
         show_event: "显示物流摘要",
         show_location: "显示最新位置",
         show_pickup: "显示驿站与取件码",
+        show_pickup_list: "有待取包裹时显示取件清单",
         show_group_heading: "显示分组标题与时间线",
         show_completed: "显示已结束订单和包裹（含退款成功、已取消）",
         show_untracked_orders: "显示无运单号订单（含待发货）",
@@ -768,6 +770,7 @@ class GuoTraceCard extends HTMLElement {
       show_event: boolValue(config.show_event, DEFAULT_CONFIG.show_event),
       show_location: boolValue(config.show_location, DEFAULT_CONFIG.show_location),
       show_pickup: boolValue(config.show_pickup, DEFAULT_CONFIG.show_pickup),
+      show_pickup_list: boolValue(config.show_pickup_list, DEFAULT_CONFIG.show_pickup_list),
       show_group_heading: boolValue(config.show_group_heading, DEFAULT_CONFIG.show_group_heading),
       show_completed: boolValue(config.show_completed, includeHistory),
       show_untracked_orders: boolValue(config.show_untracked_orders, DEFAULT_CONFIG.show_untracked_orders),
@@ -1080,11 +1083,9 @@ class GuoTraceCard extends HTMLElement {
     const wait = Math.max(0, ...delayed.map(a => a.retry_after));
     const failed = accounts.filter(a => !a.retry_after && a.stale).length;
     const check = accounts.filter(a => !a.retry_after && !a.stale && (a.partial || a.warning)).length;
-    const local = accounts.filter(a => a.platform === "douyin" && !a.retry_after && !a.stale && !a.partial && !a.warning).length;
-    const done = accounts.length - delayed.length - failed - check - local;
+    const done = accounts.length - delayed.length - failed - check;
     return [
       done ? `已刷新 ${done} 个账号` : "",
-      local ? "抖音已读取本地记录" : "",
       check ? `${check} 个需核对` : "",
       failed ? `${failed} 个同步失败` : "",
       missing ? `${missing} 个不可用` : "",
@@ -1712,7 +1713,7 @@ class GuoTraceCard extends HTMLElement {
         <div class="card-shell" ${this._shellAttributes()}>
           ${header}
           ${this._tools(selectedAccounts)}
-          ${this._managementBar()}
+          ${this._managementBar(visible)}
           ${this._visibilityFilter()}
           ${statusNavigation}
           ${this._warnings(notices, accounts)}
@@ -1922,17 +1923,20 @@ class GuoTraceCard extends HTMLElement {
     this._dialog = null;
   }
 
-  _managementBar() {
-    if (!this._hass?.user?.is_admin || this._overview || !this._loaded) return "";
+  _managementBar(visible) {
+    if (!this._loaded || this._config.display_mode === "summary") return "";
+    const count = this._pickupItems(visible).length;
+    const list = count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "";
+    if (!this._hass?.user?.is_admin || this._overview)
+      return list ? `<div class="manage-bar">${list}</div>` : "";
     const hidden = this._payload.hidden_items?.length || 0;
-    const visible = this._accountFilteredPackages().filter(p => p.visibility_id);
-    const issues = visible.filter(p => canonicalStatus(p) === "exception").length;
-    const canSelect = visible.some(p => this._activeStatus === "all" || canonicalStatus(p) === this._activeStatus);
+    const manageable = this._accountFilteredPackages().filter(p => p.visibility_id);
+    const issues = manageable.filter(p => canonicalStatus(p) === "exception").length;
+    const canSelect = manageable.some(p => this._activeStatus === "all" || canonicalStatus(p) === this._activeStatus);
     const follows = this._followOnly || this._accounts().some(a => typeof a.follow_all === "boolean");
-    const douyin = this._douyinAccounts().length;
-    if (!canSelect && !issues && !hidden && !follows && !douyin) return "";
+    if (!canSelect && !issues && !hidden && !follows && !list) return "";
     return `<div class="manage-bar">
-      ${douyin ? '<button type="button" class="douyin-import">导入抖音</button>' : ""}
+      ${list}
       ${follows ? `<button type="button" class="filter-followed" aria-pressed="${this._followOnly}">★ 只看已关注</button>
         <button type="button" class="follow-settings">关注设置</button>` : ""}
       ${canSelect ? '<button type="button" data-manage="hide">管理包裹</button>' : ""}
@@ -1941,55 +1945,48 @@ class GuoTraceCard extends HTMLElement {
     </div>`;
   }
 
-  _douyinAccounts() {
-    return this._accounts().filter(a => a.platform === "douyin" &&
-      (this._activeAccount === "all" || accountId(a) === this._activeAccount));
+  _pickupItems(visible) {
+    if (!this._config.show_pickup_list || !this._config.show_pickup || this._config.display_mode === "summary")
+      return [];
+    return (visible || this._visiblePackages()).filter(p => canonicalStatus(p) === "ready_for_pickup");
   }
 
-  _openDouyinImport() {
-    const accounts = this._douyinAccounts();
-    const user = this._hass?.user;
-    if (!user?.is_admin || !accounts.length || this._overview) return;
-    const choices = accounts.map((a,i) =>
-      `<option value="${i}">${escapeHTML(this._accountLabel(a, accounts, true))}</option>`).join("");
-    const dialog = this._showDialog("抖音商城 · 导入物流", `<div class="douyin-form">
-      <label>接收账号<select>${accounts.length > 1 ? '<option value="">请选择抖音账号</option>' : ""}${choices}</select></label>
-      <label>取件通知或物流信息<textarea maxlength="6000" rows="6" placeholder="商品：运动鞋&#10;取件码：1-2-3456&#10;驿站：北门驿站"></textarea></label>
-      <small>可粘贴通知或分行填写「运单号：…」「状态：运输中」。多件用空行分隔，最多 20 件。相同运单号再次导入会更新。请勿粘贴登录信息。</small>
-      <small><a href="snssdk1128://mall/xtab">打开抖音商城</a> · <a href="https://www.douyin.com/" target="_blank" rel="noopener noreferrer">抖音官网</a> · 在 HA 重新配置此账号可绑定通知实体。</small>
-      <span role="status" aria-live="polite"></span>
-      <div class="manage-bar"><button type="button" data-import>导入</button>
-      <button type="button" data-clear>清空本账号手动记录</button></div></div>`);
-    const select = dialog.querySelector("select");
-    const input = dialog.querySelector("textarea");
-    const status = dialog.querySelector("[role=status]");
-    const submit = async clear => {
-      const target = select.value === "" ? null : accounts[Number(select.value)];
-      if (!target) { status.textContent = "请先选择接收账号"; return; }
-      if (!clear && !input.value.trim()) { input.focus(); return; }
-      if (clear && !window.confirm("确认清空所选账号的全部手动记录？通知实体导入的记录会保留。")) return;
-      if (!this._hass?.user?.is_admin || user.id !== this._hass.user.id) return;
-      const controls = dialog.querySelectorAll(".douyin-form button,select,textarea");
-      controls.forEach(el => { el.disabled = true; });
-      status.textContent = "正在保存…";
-      try {
-        const result = await this._hass.callWS({type:"guotrace/douyin_import",
-          entry_id:accountId(target), ...(clear ? {clear:true} : {text:input.value.trim()})});
-        if (!Number.isInteger(result?.total)) throw new Error();
-        input.value = "";
-        status.textContent = `${clear ? "已清空手动记录" : "已导入"} · 账号共 ${result.total} 件`;
-        this._pendingRender = true;
-        await this._load();
-      } catch (err) {
-        status.textContent = err?.code === "invalid"
-          ? "请检查取件码或运单号、状态及重复记录，多件用空行分隔。本次未导入。"
-          : "未能确认保存，请检查连接与管理员权限。";
-      } finally {
-        controls.forEach(el => { el.disabled = false; });
-      }
-    };
-    dialog.querySelector("[data-import]").onclick = () => submit(false);
-    dialog.querySelector("[data-clear]").onclick = () => submit(true);
+  _pickupSheet(items) {
+    const stations = new Map();
+    const accounts = this._menuAccounts();
+    items.forEach((p, index) => {
+      const station = normalizedText(p.pickup_station || p.station);
+      const code = normalizedText(p.pickup_code || p.code);
+      const id = normalizedText(p.entry_id || p.account_id);
+      const shared = linkedIds(p).size > 1;
+      const entry = accounts.find(a => accountId(a) === id);
+      const alias = normalizedText(entry?.name || entry?.account_name || p.account_name);
+      const label = this._config.show_platform
+        ? this._accountLabel(entry || {entry_id:id,account_name:alias,platform:p.source}, accounts)
+        : alias;
+      const account = this._config.show_account ? (shared ? "多个账号可见" : label) : "";
+      if (!stations.has(station)) stations.set(station, {rows:new Map(),count:0});
+      const group = stations.get(station);
+      group.count++;
+      const canCombine = code && station && id && !shared && (!p.account_scope || p.account_scope === "direct");
+      const key = canCombine ? JSON.stringify([id,code]) : index;
+      if (!group.rows.has(key)) group.rows.set(key,{account,code,count:0});
+      group.rows.get(key).count++;
+    });
+    return [...stations].map(([station,group]) => `<section class="pickup-station">
+      <h4>${escapeHTML(station || "未提供驿站")}<small>${group.count} 件</small></h4>
+      ${[...group.rows.values()].map(row => `<div class="pickup-ticket">
+        <span>${row.account ? escapeHTML(row.account) + " · " : ""}${row.count} 件</span>
+        ${row.code ? `<button type="button" class="copy-pickup" title="复制取件码" aria-label="取件码 ${escapeHTML(row.code)}"><strong>${escapeHTML(row.code)}</strong></button>` : "<small>未提供取件码</small>"}
+      </div>`).join("")}
+    </section>`).join("");
+  }
+
+  _openPickupSheet() {
+    const items = this._pickupItems();
+    if (this._dialog || !items.length) return;
+    this._showDialog(`取件清单 · ${items.length} 件`, this._pickupSheet(items) +
+      '<p class="pickup-tip">点击取件码复制 · 仅列出当前筛选范围内的待取件</p>');
   }
 
   _bindPickupCopy(root) {
@@ -2000,18 +1997,31 @@ class GuoTraceCard extends HTMLElement {
         if (!strong || button.disabled) return;
         const code = strong.textContent;
         button.disabled = true;
+        let copied = false;
         try {
-          await navigator.clipboard.writeText(code);
-          strong.textContent = "已复制";
-          setTimeout(() => { strong.textContent = code; button.disabled = false; }, 1200);
-        } catch {
-          button.disabled = false;
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(code);
+            copied = true;
+          }
+        } catch { /* Some WebViews only allow selection-based copying. */ }
+        if (!copied && button.isConnected) {
           const range = document.createRange();
           range.selectNodeContents(strong);
           const selection = window.getSelection();
           selection?.removeAllRanges();
           selection?.addRange(range);
-          button.title = "浏览器不允许复制，请长按或手动复制";
+          try { copied = !!selection && selection.toString() === code && document.execCommand("copy"); }
+          catch { /* Keep the selected code available for manual copying. */ }
+          if (copied) selection.removeAllRanges();
+        }
+        if (copied) {
+          strong.textContent = "已复制";
+          setTimeout(() => { strong.textContent = code; button.disabled = false; }, 1200);
+        } else {
+          button.disabled = false;
+          button.title = "请长按或手动复制";
+          const tip = root.querySelector(".pickup-tip");
+          if (tip) tip.textContent = "当前浏览器限制复制，请长按取件码或手动复制。";
         }
       };
     });
@@ -2464,7 +2474,7 @@ class GuoTraceCard extends HTMLElement {
 
   _automationId(parcel) {
     if (!this._hass?.user?.is_admin || !/^[a-f0-9]{24}$/.test(parcel.parcel_id) ||
-        (!parcel.tracking_number && parcel.source !== "douyin") || (parcel.account_scope && parcel.account_scope !== "direct")) return "";
+        !parcel.tracking_number || (parcel.account_scope && parcel.account_scope !== "direct")) return "";
     if (this._activeAccount === "all" && linkedIds(parcel).size > 1) {
       return '<details class="watch-id"><summary>自动化 · 跟踪这件快递</summary>请先在顶部选择要跟踪的账号，再打开这个包裹。</details>';
     }
@@ -2486,7 +2496,6 @@ class GuoTraceCard extends HTMLElement {
       ${this._noteEditor(parcel)}
       ${this._followPanel(links)}
       ${this._automationId(parcel)}
-      ${canHide && parcel.source === "douyin" && canonicalStatus(parcel) === "ready_for_pickup" && parcel.entry_id ? '<button class="hide-one douyin-pick" type="button">标记已取 · 仅此抖音账号</button>' : ""}
       ${canHide ? '<button class="hide-one" type="button">隐藏此包裹</button>' : ""}
       ${showTrace ? '<section class="timeline" aria-label="物流轨迹"></section>' : ""}`);
     this._bindNoteEditor(dialog, parcel);
@@ -2503,17 +2512,7 @@ class GuoTraceCard extends HTMLElement {
         status.textContent = "已选中，请手动复制";
       }
     });
-    dialog.querySelector(".hide-one:not(.douyin-pick)")?.addEventListener("click", () => this._manage("hide", parcel));
-    dialog.querySelector(".douyin-pick")?.addEventListener("click", async e => {
-      const btn = e.currentTarget;
-      if (!window.confirm("在裹迹中标记已取并收起取件码？不会在抖音确认收货。")) return;
-      btn.disabled = true;
-      try {
-        await this._hass.callWS({type:"guotrace/douyin_import",entry_id:parcel.entry_id,parcel_id:parcel.parcel_id});
-        if (dialog === this._dialog) this._closeDetails();
-        await this._load();
-      } catch { btn.textContent = "未能确认，请刷新后重试"; btn.disabled = false; }
-    });
+    dialog.querySelector(".hide-one")?.addEventListener("click", () => this._manage("hide", parcel));
     if (showTrace) this._loadTimeline(dialog, parcel);
   }
 
@@ -2591,7 +2590,7 @@ class GuoTraceCard extends HTMLElement {
       this._render();
     });
     root.querySelector(".follow-settings")?.addEventListener("click", () => this._openFollowSettings());
-    root.querySelector(".douyin-import")?.addEventListener("click", () => this._openDouyinImport());
+    root.querySelector(".pickup-list-open")?.addEventListener("click", () => this._openPickupSheet());
     this._bindPickupCopy(root);
     root.querySelector(".filter-followed")?.addEventListener("click", () => {
       this._followOnly = !this._followOnly;
@@ -2796,12 +2795,15 @@ class GuoTraceCard extends HTMLElement {
       .pickup strong { margin-left: auto; color: var(--gt-accent); font-size: 16px; letter-spacing: .08em; white-space: nowrap; }
       .copy-pickup { position:relative;z-index:2;cursor:pointer;border:0;background:none;margin-left:auto;padding:3px;user-select:text;max-width:100%; }
       .copy-pickup strong { white-space:normal;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text; }
-      .douyin-form { display:grid; gap:14px; padding:18px; color:var(--primary-text-color); }
-      .douyin-form label { display:grid; gap:6px; font-weight:600; }
-      .douyin-form select,.douyin-form textarea { box-sizing:border-box; width:100%; min-width:0; padding:10px; font:inherit; font-weight:400; font-size:16px; background:var(--card-background-color);color:inherit;border:1px solid var(--divider-color);border-radius:12px; }
-      .douyin-form small { color:var(--secondary-text-color);line-height:1.6; }
-      .douyin-form [role=status] { color:var(--primary-color); }
-      .douyin-form button[data-import] { background:var(--primary-color);color:var(--text-primary-color,#fff);padding:8px 18px; }
+      .manage-bar .pickup-list-open { background:var(--gt-accent-soft); font-weight:650; }
+      .pickup-station { border:1px solid var(--gt-border); border-radius:15px; overflow:hidden; margin:10px 0; }
+      .pickup-station h4,.pickup-ticket { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 14px; margin:0; overflow-wrap:anywhere; }
+      .pickup-station h4 { background:var(--gt-accent-soft); font-size:16px; }
+      .pickup-station small { flex:none; font-weight:500; }
+      .pickup-ticket { flex-wrap:wrap; font-size:13px; color:var(--secondary-text-color); }
+      .pickup-ticket + .pickup-ticket { border-top:1px dashed var(--gt-border); }
+      .pickup-ticket .copy-pickup { color:var(--gt-accent); min-height:42px; font-size:22px; letter-spacing:.05em; font-variant-numeric:tabular-nums; }
+      .pickup-tip { text-align:center; font-size:12px; color:var(--secondary-text-color); }
       .timeline-open { position:relative; z-index:2; display:flex; align-items:center; gap:6px; width:100%; margin-top:8px;
         padding:8px 0 0; min-height:38px; background:none; color:var(--gt-accent); cursor:pointer; font-size:13px;
         border:0; border-top:1px dashed var(--gt-border); text-align:left; }

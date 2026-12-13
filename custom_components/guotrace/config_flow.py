@@ -5,7 +5,6 @@ from __future__ import annotations
 from hashlib import sha256
 import logging
 import re
-import secrets
 from typing import Any
 
 from aiohttp import ClientSession, DummyCookieJar
@@ -17,8 +16,6 @@ from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
-    EntitySelector,
-    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -60,7 +57,6 @@ from .const import (
     MAX_DETAIL_LIMIT,
     MIN_DETAIL_LIMIT,
     PLATFORM_FENGCHAO,
-    PLATFORM_DOUYIN,
     PLATFORM_CAINIAO,
     PLATFORM_JD,
     PLATFORM_PDD,
@@ -214,51 +210,10 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             default_name = PROVIDERS[self._platform]["default_account"]
             name = str(user_input[CONF_ACCOUNT_NAME]).strip()
             self._account_name = default_name if not name or name == DEFAULT_ACCOUNT_NAME else name
-            if self._platform == PLATFORM_DOUYIN:
-                return await self.async_step_douyin()
             if self._platform == PLATFORM_FENGCHAO:
                 return await self.async_step_fengchao()
             return await self.async_step_credentials()
         return self.async_show_form(step_id="user", data_schema=_platform_schema())
-
-    async def async_step_douyin(self, user_input=None):
-        """Bind one dedicated HA notification entity or use just the local card."""
-        entry = self._reauth_entry
-        current = entry.data.get("douyin_entity") if entry else ""
-        errors = {}
-        if user_input is not None:
-            entity = user_input.get("douyin_entity") or ""
-            if entity and not re.fullmatch(r"(sensor|input_text)\.[a-z0-9_]+", entity):
-                errors["base"] = "douyin_invalid_entity"
-            elif entity and any(
-                other is not entry and other.data.get("douyin_entity") == entity
-                for other in self._async_current_entries()
-            ):
-                errors["base"] = "douyin_entity_used"
-            elif entry:
-                return self.async_update_reload_and_abort(
-                    entry, data_updates={"douyin_entity": entity},
-                    reason="douyin_configured",
-                )
-            else:
-                identity = "douyin_" + secrets.token_hex(16)
-                await self.async_set_unique_id(identity)
-                return self.async_create_entry(title=self._account_name, data={
-                    CONF_PLATFORM: PLATFORM_DOUYIN, CONF_ACCOUNT_NAME: self._account_name,
-                    CONF_ACCOUNT_ID: identity, "douyin_entity": entity,
-                })
-        schema = vol.Schema({
-            vol.Optional("douyin_entity"): EntitySelector(
-                EntitySelectorConfig(domain=["sensor", "input_text"])
-            )
-        })
-        return self.async_show_form(
-            step_id="douyin", errors=errors,
-            data_schema=self.add_suggested_values_to_schema(
-                schema, {"douyin_entity": current} if current else {}
-            ),
-            description_placeholders={"account": self._account_name},
-        )
 
     async def async_step_web_login(
         self, user_input: dict[str, Any] | None = None
@@ -613,8 +568,6 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._reauth_entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM)
         )
         self._account_name = self._reauth_entry.title
-        if self._platform == PLATFORM_DOUYIN:
-            return await self.async_step_douyin()
         if self._platform == PLATFORM_FENGCHAO:
             return await self.async_step_reauth_fengchao()
         if self._platform == PLATFORM_XIAOMI:
@@ -722,9 +675,9 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
     """Options shared by all configured provider accounts."""
 
     def _lookup_options(self) -> dict[Any, Any]:
-        if self.config_entry.data.get(CONF_PLATFORM) not in (PLATFORM_PDD, PLATFORM_DOUYIN):
+        if self.config_entry.data.get(CONF_PLATFORM) != PLATFORM_PDD:
             return {}
-        choices = [{"value": "off", "label": "关闭 · 仅使用本平台"}]
+        choices = [{"value": "off", "label": "关闭 · 仅使用拼多多"}]
         for entry in sorted(self.hass.config_entries.async_entries(DOMAIN), key=lambda e: e.entry_id):
             platform = entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM)
             if entry.disabled_by or platform not in (PLATFORM_CAINIAO, PLATFORM_TAOBAO):
