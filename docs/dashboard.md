@@ -220,7 +220,7 @@ title: 我家的包裹
 2. 查找 `/guotrace/guotrace-card.js`。如果缺少，点击 **添加资源**，类型选择 **JavaScript 模块**，网址填入下方地址。如果同一路径已有旧版本，编辑原记录即可，避免重复加载。
 
    ```text
-   /guotrace/guotrace-card.js?v=0.8.17
+   /guotrace/guotrace-card.js?v=0.8.18
    ```
 
 3. 保存后强制刷新页面，重新打开卡片。升级集成后，手动维护的地址请把 `v=` 后的版本号改为已安装的版本。
@@ -231,7 +231,7 @@ title: 我家的包裹
 如果已用 YAML 管理前端资源，将以下条目合并到现有的 `lovelace.resources` 列表，保留其他资源。保存后从仪表盘右上角菜单选择「重新加载资源」，再刷新页面。
 
 ```yaml
-- url: /guotrace/guotrace-card.js?v=0.8.17
+- url: /guotrace/guotrace-card.js?v=0.8.18
   type: module
 ```
 

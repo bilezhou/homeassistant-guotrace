@@ -185,6 +185,7 @@ def test_taobao_station_collection_counts_with_stale_codes(qr_login, monkeypatch
     messages = [
         "您已取件", "菜鸟驿站取件完成", "包裹已被取走",
         "[自提点]已签收，签收人凭取货码", "包裹已签收！（凭取件码）",
+        "[自提点]已签收，签收人凭取货码签收。",
         "驿站代签收，请取件",
     ]
     rows = [{
@@ -199,7 +200,7 @@ def test_taobao_station_collection_counts_with_stale_codes(qr_login, monkeypatch
     monkeypatch.setattr(tb._cainiao, "_async_call", fake_list)
     snapshot = asyncio.run(tb.async_fetch_snapshot("demo", detail_limit=0))
     assert snapshot.counts["ready_for_pickup"] == 1
-    assert snapshot.counts["picked_up"] == snapshot.counts["completed"] == 5
+    assert snapshot.counts["picked_up"] == snapshot.counts["completed"] == 6
     assert snapshot.parcels[-1].canonical_status.value == "ready_for_pickup"
     assert snapshot.parcels[-1].as_dict()["pickup_code"] == "EXAMPLE"
     assert all(not p.as_dict()["pickup_code"] for p in snapshot.parcels[:-1])

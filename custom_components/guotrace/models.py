@@ -95,7 +95,7 @@ _PICKUP_CONFIRMATIONS = (
 # station's handoff followed by instructions to use that code later.
 _CODE_SIGNATURE = re.compile(
     r"已签收[，,！!。；;]*(?:"
-    r"签收人[：:为]?凭取[件货]码(?=$|[，,。！!；;])"
+    r"签收人[：:为]?凭取[件货]码(?:签收)?(?=$|[，,。！!；;])"
     r"|[（(]凭取[件货]码[）)])"
 )
 _CODE_INSTRUCTION = re.compile(
