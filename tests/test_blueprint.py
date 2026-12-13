@@ -1,5 +1,6 @@
 """Check blueprint inputs and render its templates with synthetic HA states."""
 
+from datetime import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,7 +26,31 @@ def test_inputs_and_source():
     trigger = BLUEPRINT["triggers"][0]
     assert trigger["entity_id"] in definition["input"]
     assert "to" in trigger and trigger["to"] is None
-    assert BLUEPRINT["actions"] in definition["input"]
+    assert BLUEPRINT["actions"][-1]["sequence"] in definition["input"]
+
+
+@pytest.mark.parametrize("filename", ["pickup_reminder.yaml", "parcel_updates.yaml"])
+@pytest.mark.parametrize(("begin", "end", "at", "allowed"), [
+    ("22:00", "07:00", "21:59", True),
+    ("22:00", "07:00", "22:00", False),
+    ("22:00", "07:00", "00:00", False),
+    ("22:00", "07:00", "06:59", False),
+    ("22:00", "07:00", "07:00", True),
+    ("12:00", "13:00", "12:30", False),
+    ("12:00", "13:00", "13:00", True),
+    ("13:00", "13:00", "13:00", True),
+])
+def test_quiet_hours_at_trigger_and_dequeue(filename, begin, end, at, allowed):
+    doc = yaml.load(FILE.with_name(filename).read_text(encoding="utf-8"), Loader=BlueprintLoader)
+    assert doc["blueprint"]["input"]["quiet_hours"]["input"]["quiet_enabled"]["default"] is False
+    condition = doc["conditions"][-1]
+    assert condition in doc["actions"][:2]
+    env = Environment(undefined=StrictUndefined)
+    check = env.from_string(condition["value_template"])
+    settings = dict(now=lambda: time.fromisoformat(at), today_at=time.fromisoformat,
+                    quiet_start=begin, quiet_end=end)
+    assert check.render(**settings, quiet_enabled=True).strip() == str(allowed)
+    assert check.render(**settings, quiet_enabled=False).strip() == "True"
 
 
 @pytest.mark.parametrize(

@@ -418,6 +418,39 @@ test("late timeline results cannot update a different dialog or query another ac
   assert.match(section.innerHTML,/NEWER/);
 });
 
+test("follow settings isolate account defaults, explicit choices and merged parcels", async () => {
+  const view=freshCard(), calls=[];
+  view.setConfig({display_mode:"full"});
+  view._loaded=true;
+  const account={entry_id:"a",account_name:"daily",follow_all:false};
+  const a={entry_id:"a",parcel_id:"1",followed:false,override:false};
+  const b={entry_id:"b",parcel_id:"2",followed:false,override:false};
+  const manual={entry_id:"a",parcel_id:"3",followed:false,override:true};
+  const row={entry_id:"a",linked_accounts:[a,b],canonical_status:"in_transit"};
+  view._payload={accounts:[account],packages:[row,{...row,linked_accounts:[manual]}]};
+  view._hass={user:{id:"demo",is_admin:true},callWS:async message=>{
+    calls.push(message);
+    if(message.scope==="account") return {follow_all:true};
+    return {followed:true,override:true,parcel_id:message.parcel_id};
+  }};
+  assert.match(view._followStar(row),/按账号设置关注/);
+  assert.match(view._managementBar(),/只看已关注/);
+  view._followOnly=true;
+  assert.equal(view._matchingPackages().length,0);
+  await view._changeFollow(account,"follow",{},()=>{});
+  assert.equal(a.followed,true);
+  assert.equal(b.followed,false);
+  assert.equal(manual.followed,false);
+  assert.deepEqual(view._matchingPackages(),[row]);
+  await view._changeFollow(b,"follow",{},()=>{});
+  assert.deepEqual(calls[1],{type:"guotrace/follow",entry_id:"b",scope:"parcel",parcel_id:"2",action:"follow"});
+  assert.equal(b.followed,true);
+  view._hass.user.is_admin=false;
+  assert.equal(view._followStar(row),"");
+  await view._changeFollow(b,"unfollow",{},()=>{});
+  assert.equal(calls.length,2);
+});
+
 test("management controls require an administrator and respect account filters", () => {
   const view=freshCard();
   view.setConfig({display_mode:"full"});
@@ -847,6 +880,31 @@ test("legacy servers can display parcels and failed refreshes never repeat on ti
   assert.ok(calls[3].refresh && calls[3].include_notes && view._error);
 });
 
+test("note title replaces the displayed name without losing search or leaking the original", async () => {
+  const card = freshCard();
+  const row = {entry_id:"a",parcel_id:"p",title:"商品原名",note:"礼物 <A>",note_mode:"replace",
+    note_revision:"test",canonical_status:"in_transit"};
+  card._hass={user:{id:"u"}};
+  card._payload.packages=[row];
+  assert.match(card._noteEditor(row),/替换包裹名称/);
+  assert.doesNotMatch(card._noteEditor({...row,note_mode:undefined}),/替换包裹名称/);
+  for (const detail of [false,true]) {
+    const html=card._renderParcel(row,detail);
+    assert.match(html,/<h4>礼物 &lt;A&gt;<\/h4>/);
+    assert.doesNotMatch(html,/商品原名|parcel-note|<A>/);
+  }
+  for (const query of ["商品原名","礼物"]) {
+    card._query=query;
+    assert.equal(card._matchingPackages().length,1);
+  }
+  assert.equal(card._parcelTitle(row),"礼物 <A>");
+  assert.equal(card._parcelTitle({...row,note:""}),"商品原名");
+  assert.equal(row.title,"商品原名");
+  card._config.show_notes=false;
+  assert.equal(card._parcelTitle(row),"商品原名");
+  assert.doesNotMatch(card._renderParcel(row),/礼物/);
+});
+
 test("note edits require explicit save and use the last known revision", async t => {
   const view = freshCard();
   const row = {entry_id:"a",parcel_id:"b",note:"first",note_revision:"v1"};
@@ -858,10 +916,10 @@ test("note edits require explicit save and use the last known revision", async t
   view._hass = {user:{id:"u"},callWS:async msg=>{
     requests.push(msg);
     if (msg.note === "conflict") throw {code:"note_conflict", message:"sensitive"};
-    return {note:msg.note,note_revision:msg.note ? "v2" : ""};
+    return {note:msg.note,note_revision:msg.note ? "v2" : "",note_mode:msg.note_mode};
   }};
   const field = {focus(){}};
-  const nodes = {input:field,".note-edit":{focus(){}},".note-read":{},p:{},
+  const nodes = {'input[type="text"]':field,".note-edit":{focus(){}},".note-read":{},p:{},strong:{},
     ".note-status":{},".note-clear":{},".note-cancel":{},".note-save":{},".note-fields":{}};
   const find = key => nodes[key];
   nodes[".note-fields"].querySelector = nodes[".note-read"].querySelector = find;
@@ -909,7 +967,33 @@ test("note edits require explicit save and use the last known revision", async t
   assert.equal(requests[2].note_revision,"v2");
   assert.equal(row.note,"");
   assert.equal(mayClose(),true);
-  edit();
+  const heading=nodes[".parcel-content h4"]={};
+  const replacement=nodes['[value="replace"]']={};
+  nodes['[value="below"]']={};
+  nodes[".note-mode"]={querySelector:find};
+  Object.assign(row,{title:"原名",note:"礼物",note_mode:"below"});
+  view._dialog=Object.assign(new EventTarget(),{open:true,querySelector:find});
+  view._bindNoteEditor(view._dialog,row);
+  nodes[".note-edit"].onclick();
+  replacement.checked=true;
+  assert.equal(mayClose(),false);
+  nodes[".note-cancel"].onclick();
+  assert.equal(heading.textContent,"原名");
+  nodes[".note-edit"].onclick();
+  assert.equal(replacement.checked,false);
+  replacement.checked=true;
+  await save();
+  assert.equal(requests.at(-1).note_mode,"replace");
+  assert.equal(heading.textContent,"礼物");
+  assert.equal(nodes.p.textContent,"");
+  assert.equal(row.title,"原名");
+  nodes[".note-edit"].onclick();
+  assert.equal(replacement.checked,true);
+  nodes[".note-clear"].onclick();
+  await save();
+  assert.equal(requests.at(-1).note_mode,"below");
+  assert.equal(heading.textContent,"原名");
+  nodes[".note-edit"].onclick();
   field.value="retry";
   view._hass.callWS=async()=>{throw {code:"save_failed"};};
   await save();

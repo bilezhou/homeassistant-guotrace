@@ -23,6 +23,7 @@ from .const import (
 )
 from .coordinator import GuoTraceCoordinator
 from .courier import CourierFallback
+from .follows import DATA_FOLLOWS, ParcelFollows
 from .frontend import async_register_frontend
 from .notes import DATA_NOTES, ParcelNotes
 from .visibility import DATA_VISIBILITY, Visibility
@@ -34,6 +35,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
     domain_data = hass.data.setdefault(DOMAIN, {})
     domain_data.setdefault(DATA_COORDINATORS, {})
+    if DATA_FOLLOWS not in domain_data:
+        follows = ParcelFollows(hass)
+        await follows.async_load()
+        domain_data[DATA_FOLLOWS] = follows
     if DATA_VISIBILITY not in domain_data:
         visibility = Visibility(hass)
         await visibility.async_load()

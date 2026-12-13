@@ -1,9 +1,9 @@
 blueprint:
   name: 裹迹 · 包裹动态提醒
   description: >
-    需要裹迹 v0.8.17 或更高版本。选择一个账号，按需填写一件或多件的跟踪标识。
-    默认只在新增待取件时通知。选择「每次物流更新」也能跟踪运输中的新节点。
-    首次同步建立基准，不回放历史。一次同步合并成一条提醒。默认使用 HA 通知。
+    选一个账号。裹迹 v0.8.20 起，选「只提醒已关注」可直接用卡片上的星标管理包裹，无需填写标识。
+    默认保留原来的全部或手填标识模式。按需选择多个通知渠道，并展开下方设置填写设备或动作。
+    首次同步不回放历史。一次同步合并一条提醒。勿扰期间跳过所有渠道。
   domain: automation
   source_url: https://github.com/bilezhou/homeassistant-guotrace/blob/main/blueprints/automation/guotrace/parcel_updates.yaml
   homeassistant:
@@ -14,8 +14,17 @@ blueprint:
       selector:
         config_entry:
           integration: guotrace
+    watch_scope:
+      name: 跟踪范围
+      description: 选择只提醒已关注时，忽略下方手填标识。没关注任何包裹就保持安静。
+      default: manual
+      selector:
+        select:
+          options:
+            - {value: manual, label: 账号全部或手填标识}
+            - {value: followed, label: 只提醒已关注（卡片管理）}
     watch_ids:
-      name: 包裹跟踪标识（留空跟踪此账号全部包裹）
+      name: 包裹跟踪标识（仅手填模式使用，留空跟踪此账号全部包裹）
       description: 从包裹详情的「自动化」复制 gt_ 开头的标识。多个用逗号、空格或换行分隔。请勿填运单号。
       default: ""
       selector:
@@ -31,6 +40,43 @@ blueprint:
             - {value: delivery, label: 开始派送}
             - {value: status, label: 新包裹或状态变化}
             - {value: progress, label: 每次物流更新（含运输中的新节点）}
+            - {value: exception, label: 仅异常或退回}
+            - {value: completed, label: 仅签收或取件完成}
+    channels:
+      name: 通知渠道（可多选）
+      description: 选好后在下方指定接收设备或动作。默认使用 HA 通知，选了小爱设备也会播报。
+      default: [xiaomi, other]
+      selector:
+        select:
+          multiple: true
+          mode: list
+          options:
+            - {value: xiaomi, label: 小爱音箱}
+            - {value: tts, label: 通用 TTS 音箱}
+            - {value: mobile, label: 手机推送}
+            - {value: mail, label: 邮件通知}
+            - {value: other, label: HA 通知或其他提醒动作}
+    quiet_hours:
+      name: 勿扰时段
+      icon: mdi:weather-night
+      collapsed: true
+      input:
+        quiet_enabled:
+          name: 开启勿扰
+          description: 按 HA 本地时间暂停所有提醒，不补发。可跨午夜。起止相同则不静默。
+          default: false
+          selector:
+            boolean: {}
+        quiet_start:
+          name: 开始勿扰
+          default: "22:00:00"
+          selector:
+            time: {}
+        quiet_end:
+          name: 恢复提醒
+          default: "07:00:00"
+          selector:
+            time: {}
     speakers:
       name: 小爱音箱（可选，需要 Xiaomi Miot Auto）
       description: 仅选择支持 xiaomi_miot.intelligent_speaker 的音箱。使用其他音箱请留空并在下方设置播报动作。
@@ -41,6 +87,49 @@ blueprint:
           filter:
             - integration: xiaomi_miot
               domain: media_player
+    destinations:
+      name: 通用 TTS、手机与邮件设置
+      icon: mdi:bell-outline
+      collapsed: true
+      input:
+        tts_engine:
+          name: TTS 语音服务
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: tts
+        tts_players:
+          name: TTS 播放设备
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: media_player
+        mobile_actions:
+          name: 手机通知动作
+          description: 从 HA 工具的动作页面复制 notify.mobile_app_ 开头的名称。多个动作每行一个。
+          default: ""
+          selector:
+            text:
+              multiline: true
+        mail_entities:
+          name: 邮箱通知实体
+          description: 选择已在 HA 配置好收件人的 SMTP 通知实体。只有旧式通知动作的用户请改填下一项。
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: notify
+        mail_actions:
+          name: 旧版邮件通知动作（可选）
+          description: 例如 notify.family_mail，使用 HA 已配置的默认收件人。每行一个，同一邮箱只选一种方式。
+          default: ""
+          selector:
+            text:
+              multiline: true
     reminder_action:
       name: 其他提醒动作
       description: 可改为手机通知或通用 TTS。消息填 {{ parcel_message }}。只需音箱播报时可删除默认动作。
@@ -58,6 +147,16 @@ triggers:
     event_data:
       entry_id: !input account
 variables:
+  quiet_enabled: !input quiet_enabled
+  quiet_start: !input quiet_start
+  quiet_end: !input quiet_end
+  watch_scope: !input watch_scope
+  channels: !input channels
+  tts_engine: !input tts_engine
+  tts_players: !input tts_players
+  mobile_actions: !input mobile_actions
+  mail_entities: !input mail_entities
+  mail_actions: !input mail_actions
   watch_ids: !input watch_ids
   watch_mode: !input watch_mode
   speakers: !input speakers
@@ -66,9 +165,12 @@ variables:
     {% set ns = namespace(items=[]) %}
     {% if trigger is defined and trigger.event is defined %}
       {% for item in trigger.event.data.changes | default([]) %}
-        {% if (not (watch_ids | trim) or item.id in ids)
+        {% if ((watch_scope == 'followed' and item.followed | default(false) == true)
+           or (watch_scope == 'manual' and (not (watch_ids | trim) or item.id in ids)))
            and (watch_mode == 'progress' or (item.change in ['new', 'status'] and
              (watch_mode == 'status' or (watch_mode == 'pickup' and item.status == 'ready_for_pickup')
+              or (watch_mode == 'completed' and item.status in ['delivered', 'picked_up'])
+              or (watch_mode == 'exception' and item.status in ['exception', 'returned'])
               or (watch_mode == 'delivery' and item.status == 'out_for_delivery')))) %}
           {% set ns.items = ns.items + [item.milestone] %}
         {% endif %}
@@ -91,9 +193,29 @@ variables:
 conditions:
   - condition: template
     value_template: "{{ matches | count > 0 }}"
+  - condition: template
+    alias: 勿扰期间跳过，不补发
+    value_template: >-
+      {% set start = today_at(quiet_start) %}
+      {% set end = today_at(quiet_end) %}
+      {% set t = now() %}
+      {{ not quiet_enabled or start == end or
+         (start < end and not (start <= t < end)) or
+         (start > end and end <= t < start) }}
 actions:
+  - condition: template
+    value_template: "{{ matches | count > 0 }}"
+  - condition: template
+    alias: 勿扰期间跳过，不补发
+    value_template: >-
+      {% set start = today_at(quiet_start) %}
+      {% set end = today_at(quiet_end) %}
+      {% set t = now() %}
+      {{ not quiet_enabled or start == end or
+         (start < end and not (start <= t < end)) or
+         (start > end and end <= t < start) }}
   - repeat:
-      for_each: "{{ speakers }}"
+      for_each: "{{ speakers if 'xiaomi' in channels else [] }}"
       sequence:
         - action: xiaomi_miot.intelligent_speaker
           continue_on_error: true
@@ -101,7 +223,39 @@ actions:
             entity_id: "{{ repeat.item }}"
             text: "{{ parcel_message }}"
             execute: false
-  - if: "{{ matches | count > 0 }}"
+  - repeat:
+      for_each: "{{ tts_players if 'tts' in channels and tts_engine else [] }}"
+      sequence:
+        - action: tts.speak
+          continue_on_error: true
+          target:
+            entity_id: "{{ tts_engine }}"
+          data:
+            media_player_entity_id: "{{ repeat.item }}"
+            message: "{{ parcel_message }}"
+            cache: false
+  - repeat:
+      for_each: >-
+        {% set phones = mobile_actions.split() | select('match', '^notify[.]mobile_app_[a-z0-9_]+$') | list if 'mobile' in channels else [] %}
+        {% set mail = mail_actions.split() | select('match', '^notify[.][a-z0-9_]+$') | list if 'mail' in channels else [] %}
+        {{ (phones + mail) | unique | list }}
+      sequence:
+        - action: "{{ repeat.item }}"
+          continue_on_error: true
+          data:
+            title: 裹迹 · 物流更新
+            message: "{{ parcel_message }}"
+  - repeat:
+      for_each: "{{ mail_entities if 'mail' in channels else [] }}"
+      sequence:
+        - action: notify.send_message
+          continue_on_error: true
+          target:
+            entity_id: "{{ repeat.item }}"
+          data:
+            title: 裹迹 · 物流更新
+            message: "{{ parcel_message }}"
+  - if: "{{ 'other' in channels }}"
     then: !input reminder_action
 mode: queued
 max: 10

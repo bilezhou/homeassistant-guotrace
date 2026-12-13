@@ -45,6 +45,7 @@ from .const import (
     PLATFORM_XIAOMI,
     UPDATE_INTERVAL,
 )
+from .follows import DATA_FOLLOWS, can_follow
 from .models import ParcelSnapshot, ParcelStatus
 from .providers import ParcelProvider, PinduoduoClient, create_provider_client
 from .supplement import PddSupplement
@@ -139,7 +140,12 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         hidden = visibility.hidden if visibility else frozenset()
         if hidden:
             hidden = hidden.union(hidden_orders(domain.get(DATA_COORDINATORS, {}), hidden))
-        changes = self.parcel_changes.compare(self.data, hidden)
+        follows = domain.get(DATA_FOLLOWS)
+        changes = self.parcel_changes.compare(
+            self.data, hidden,
+            followed=(lambda p: can_follow(p) and follows.enabled(self.entry.entry_id, p.parcel_id))
+            if follows else None,
+        )
         if changes:
             self.hass.bus.async_fire(
                 EVENT_PARCELS_CHANGED, {"entry_id": self.entry.entry_id, "changes": changes}

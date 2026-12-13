@@ -20,6 +20,7 @@ MODULES = (
     "courier",
     "diagnostics",
     "entity",
+    "follows",
     "frontend",
     "browser",
     "jd_render",

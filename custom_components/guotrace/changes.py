@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -44,8 +45,9 @@ class ParcelChanges:
         self._initialized = False
 
     def compare(
-        self, snapshot: ParcelSnapshot, hidden: frozenset[str] = frozenset(), *, baseline: bool = False
-    ) -> list[dict[str, str]]:
+        self, snapshot: ParcelSnapshot, hidden: frozenset[str] = frozenset(), *,
+        baseline: bool = False, followed: Callable[[Parcel], bool] | None = None,
+    ) -> list[dict[str, str | bool]]:
         if snapshot.stale:
             return []
         changes = {}
@@ -82,6 +84,7 @@ class ParcelChanges:
                 continue
             changes[key] = {
                 "id": key, "status": status.value, "change": kind, "milestone": _milestone(parcel),
+                **({"followed": followed(parcel)} if followed else {}),
             }
         # Retain missing records across partial responses and short provider outages.
         if len(self._seen) > max(5000, len(snapshot.parcels) * 2):

@@ -14,8 +14,9 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
+from .follows import DATA_FOLLOWS, EVENT_FOLLOWS, can_follow
 from .models import PROBLEM_STATUSES, count_statuses, mask_tracking_number
-from .notes import DATA_NOTES, NOTE_LIMIT
+from .notes import DATA_NOTES, NOTE_LIMIT, NOTE_MODES
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 from .visibility import hidden_orders as _hidden_orders
 
@@ -65,6 +66,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "account_id": source.get("account_id", ""),
             "account_name": source.get("account_name", ""),
             "platform": source.get("source", ""),
+            **source.pop("_follow", {}),
         }
         if key not in merged:
             target = dict(source)
@@ -136,6 +138,7 @@ async def websocket_packages(
     visibility = hass.data.get(DOMAIN, {}).get(DATA_VISIBILITY)
     hidden = visibility.hidden if visibility else frozenset()
     manage = bool(visibility and connection.user.is_admin and not msg.get("summary_only"))
+    follows = hass.data[DOMAIN].get(DATA_FOLLOWS) if manage else None
     hidden_items = {}
     hidden_orders = _hidden_orders(coordinators, hidden)
     shipped = {
@@ -247,6 +250,7 @@ async def websocket_packages(
             {
                 **health,
                 "entry_id": entry_id,
+                **({"follow_all": follows.enabled(entry_id)} if follows else {}),
                 "account_id": snapshot.account_id,
                 "account_name": snapshot.account_name,
                 "platform": snapshot.platform,
@@ -279,6 +283,8 @@ async def websocket_packages(
                     row["carrier"] = row["carrier"] or extra["carrier"]
             if manage:
                 row["visibility_id"] = shipment_key(parcel)
+            if follows and can_follow(parcel):
+                row["_follow"] = follows.fields(entry_id, parcel.parcel_id)
             row["_entry_id"] = entry_id
             package_rows.append(row)
     package_rows = _deduplicate(package_rows)
@@ -325,6 +331,7 @@ async def websocket_packages(
         vol.Required("parcel_id"): str,
         vol.Required("note"): vol.All(str, vol.Length(max=NOTE_LIMIT)),
         vol.Required("note_revision"): vol.All(str, vol.Length(max=64)),
+        vol.Optional("note_mode"): vol.In(NOTE_MODES),
     }
 )
 @websocket_api.async_response
@@ -346,7 +353,7 @@ async def websocket_set_note(
         return
     try:
         fields = await domain[DATA_NOTES].async_set(
-            connection.user.id, parcel, msg["note"], msg["note_revision"]
+            connection.user.id, parcel, msg["note"], msg["note_revision"], msg.get("note_mode")
         )
     except ValueError:
         connection.send_error(msg["id"], "invalid_note", "请检查运单或备注内容")
@@ -456,6 +463,54 @@ async def websocket_visibility(
         hass.bus.async_fire(EVENT_VISIBILITY)
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/follow",
+        vol.Required("entry_id"): str,
+        vol.Required("scope"): vol.In(("account", "parcel")),
+        vol.Optional("parcel_id"): vol.Match(r"^[a-f0-9]{24}$"),
+        vol.Required("action"): vol.In(("follow", "unfollow", "reset")),
+    }
+)
+@websocket_api.async_response
+async def websocket_follow(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Change the shared follow list without triggering a shipment notification."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "需要管理员权限")
+        return
+    domain = hass.data[DOMAIN]
+    coordinators = domain[DATA_COORDINATORS]
+    entry_id = msg["entry_id"]
+    parcel_id = msg.get("parcel_id", "")
+    coord = coordinators.get(entry_id)
+    if coord is None or not coord.data:
+        connection.send_error(msg["id"], "missing", "请刷新账号后重试")
+        return
+    if msg["scope"] == "parcel":
+        parcel = next((p for p in coord.data.parcels if p.parcel_id == parcel_id), None)
+        hidden = domain[DATA_VISIBILITY].hidden
+        if (not parcel or not can_follow(parcel) or shipment_key(parcel) in hidden
+                or shipment_key(parcel) in _hidden_orders(coordinators, hidden)):
+            connection.send_error(msg["id"], "missing", "包裹已变更，请刷新列表")
+            return
+    elif parcel_id or msg["action"] == "reset":
+        connection.send_error(msg["id"], "invalid_format", "请确认关注范围")
+        return
+    follows = domain[DATA_FOLLOWS]
+    value = {"follow": True, "unfollow": False, "reset": None}[msg["action"]]
+    try:
+        changed = await follows.async_change(entry_id, parcel_id, value)
+    except (OSError, HomeAssistantError):
+        connection.send_error(msg["id"], "save_failed", "无法保存关注设置")
+        return
+    result = follows.fields(entry_id, parcel_id) if parcel_id else {"follow_all": follows.enabled(entry_id)}
+    connection.send_result(msg["id"], result)
+    if changed:
+        hass.bus.async_fire(EVENT_FOLLOWS)
+
+
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the command exactly once per Home Assistant process."""
 
@@ -463,3 +518,4 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_timeline)
     websocket_api.async_register_command(hass, websocket_visibility)
     websocket_api.async_register_command(hass, websocket_set_note)
+    websocket_api.async_register_command(hass, websocket_follow)

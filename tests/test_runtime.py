@@ -306,6 +306,94 @@ async def test_equal_pickup_totals_emit_one_account_batch(runtime):
 
 
 @pytest.mark.asyncio
+async def test_follow_scopes_survive_reload_and_filter_by_admin_entry_and_visibility(runtime):
+    model = runtime.models
+    domain = {runtime.DATA_COORDINATORS: {}}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain}, bus=MagicMock())
+    ws = runtime.websocket
+    hidden = domain[runtime.DATA_VISIBILITY] = SimpleNamespace(hidden=frozenset())
+    follows = domain[runtime.DATA_FOLLOWS] = runtime.ParcelFollows(hass)
+    store = follows._store
+    store.async_save = AsyncMock()
+    store.async_load = AsyncMock(side_effect=lambda: store.async_save.call_args.args[0])
+    conn = MagicMock()
+    conn.user.is_admin = True
+    for entry in ("first", "second"):
+        coord = runtime.GuoTraceCoordinator(hass, SimpleNamespace(
+            title="demo", entry_id=entry, data={"platform":"cainiao","cookie":"unb=demo"},
+            options={}, async_on_unload=MagicMock(),
+        ))
+        coord.data = snapshot(runtime, entry)
+        domain[runtime.DATA_COORDINATORS][entry] = coord
+    coord = domain[runtime.DATA_COORDINATORS]["first"]
+    parcel = coord.data.parcels[0]
+    coord._emit_update_event()
+    other = domain[runtime.DATA_COORDINATORS]["second"].data.parcels[0]
+    request = dict(id=1,entry_id="first",scope="parcel",parcel_id=parcel.parcel_id,action="follow")
+
+    async def send(message, error=None):
+        conn.reset_mock()
+        await ws.websocket_follow(hass, conn, message)
+        if error:
+            assert conn.send_error.call_args.args[1] == error
+            conn.send_result.assert_not_called()
+            return None
+        conn.send_error.assert_not_called()
+        return conn.send_result.call_args.args[1]
+
+    async def packages(**kwargs):
+        await ws.websocket_packages(hass, conn, {"id": 1, **kwargs})
+        return conn.send_result.call_args.args[1]
+
+    account = dict(id=1,entry_id="first",scope="account",action="follow")
+    conn.user.is_admin = False
+    await send(request, "unauthorized")
+    await send(account, "unauthorized")
+    assert "follow" not in str(await packages())
+    conn.user.is_admin = True
+    assert "follow" not in str(await packages(summary_only=True))
+    await send({**account, "parcel_id":parcel.parcel_id}, "invalid_format")
+    await send({**request, "entry_id":"second"}, "missing")
+    await send({**request, "parcel_id":""}, "missing")
+    assert not follows.enabled("first")
+    for scope in ("linked", "uncertain"):
+        parcel.account_scope = scope
+        await send(request, "missing")
+    parcel.account_scope = "direct"
+    hidden.hidden = frozenset([runtime.visibility.shipment_key(parcel)])
+    await send(request, "missing")
+    hidden.hidden = frozenset()
+    store.async_save.assert_not_called()
+    assert (await send(request))["followed"]
+    assert (await send(request))["override"]
+    store.async_save.assert_awaited_once()
+    assert "private" not in str(store.async_save.call_args)
+    assert not follows.enabled("second",other.parcel_id)
+    links = (await packages())["packages"][0]["linked_accounts"]
+    assert {link["entry_id"]:link["followed"] for link in links} == {"first":True,"second":False}
+    assert not (await send({**request, "action":"unfollow"}))["followed"]
+    assert (await send(account))["follow_all"]
+    restored = domain[runtime.DATA_FOLLOWS] = runtime.ParcelFollows(hass)
+    await restored.async_load()
+    assert not restored.enabled("first",parcel.parcel_id)
+    assert restored.enabled("first","new-shipment")
+    assert not restored.enabled("second","new-shipment")
+    assert all(c.args[0] != "guotrace_parcels_changed" for c in hass.bus.async_fire.call_args_list)
+    next_parcel = replace(parcel,tracking_number="DEMO123456")
+    coord.data = replace(coord.data, parcels=[
+        replace(parcel,canonical_status=model.ParcelStatus.OUT_FOR_DELIVERY),next_parcel])
+    coord._emit_update_event()
+    changes = hass.bus.async_fire.call_args.args[1]["changes"]
+    assert [row["followed"] for row in changes] == [False,True]
+    assert "DEMO" not in str(changes)
+    assert (await send({**request,"action":"reset"})) == {
+        "followed":True,"parcel_id":parcel.parcel_id,"override":False}
+    store.async_load = AsyncMock(return_value=None)
+    await send({**account,"action":"unfollow"}, "save_failed")
+    assert restored.enabled("first")
+
+
+@pytest.mark.asyncio
 async def test_private_notes_follow_the_waybill_but_never_the_shared_snapshot(runtime):
     coordinators = {
         entry: SimpleNamespace(data=snapshot(runtime, entry), last_update_success=True)
@@ -358,9 +446,47 @@ async def test_private_notes_follow_the_waybill_but_never_the_shared_snapshot(ru
     assert conn.send_error.call_args.args[1] == "note_conflict"
     assert (await packages(include_notes=True))["packages"][0]["note"] == "new"
     await ws.websocket_set_note(hass, conn, {**msg, **edited, "note": " "})
-    assert conn.send_result.call_args.args[1] == {"note": "", "note_revision": ""}
+    assert conn.send_result.call_args.args[1] == {"note": "", "note_revision": "", "note_mode": "below"}
     assert list(store.async_save.call_args.args[0]["notes"].values()) == ["second"]
     hass.bus.async_fire.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_note_title_mode_legacy_storage_conflict_and_privacy(runtime):
+    parcel = snapshot(runtime, "one").parcels[0]
+    duplicate = snapshot(runtime, "other").parcels[0]
+    notes = runtime.ParcelNotes(SimpleNamespace())
+    store = notes._store
+    store.async_save = AsyncMock()
+    store.async_load = AsyncMock(side_effect=lambda: store.async_save.call_args.args[0])
+    initial = await notes.async_set("u", parcel, "生日礼物", "")
+    # Feed the original string-only v0.8.19 layout into a fresh instance.
+    legacy = {"notes": store.async_save.call_args.args[0]["notes"]}
+    restored = runtime.ParcelNotes(SimpleNamespace())
+    restored._store = MagicMock()
+    restored._store.async_load = AsyncMock(return_value=legacy)
+    await restored.async_load()
+    assert restored.fields("u", parcel) == initial
+    assert initial["note_mode"] == "below"
+    restored._store = store
+    new = await restored.async_set("u", parcel, initial["note"], initial["note_revision"], "replace")
+    assert new["note_revision"] != initial["note_revision"]
+    assert new["note_mode"] == "replace"
+    assert await restored.async_set("u", parcel, "stale", initial["note_revision"], "below") is None
+    await notes.async_load()
+    assert notes.fields("u", duplicate) == new
+    assert notes.fields("v", parcel)["note_mode"] == "below"
+    assert notes.fields("u", replace(parcel, tracking_number="other-987"))["note_mode"] == "below"
+    assert parcel.title == "private product"
+    # Old clients can still edit without unexpectedly reverting the display.
+    old_client = await notes.async_set("u", parcel, "改名", new["note_revision"])
+    assert old_client["note_mode"] == "replace"
+    restored_title = await notes.async_set("u", parcel, "改名", old_client["note_revision"], "below")
+    assert restored_title["note_mode"] == "below" and restored_title["note"] == "改名"
+    changed = await notes.async_set("u", parcel, "改名", restored_title["note_revision"], "replace")
+    cleared = await notes.async_set("u", parcel, " ", changed["note_revision"], "replace")
+    assert cleared == {"note": "", "note_revision": "", "note_mode": "below"}
+    assert store.async_save.call_args.args[0] == {"notes": {}, "titles": []}
 
 
 @pytest.mark.asyncio
@@ -389,6 +515,7 @@ async def test_note_guards_and_write_failures(runtime):
     await rejected("missing", parcel_id="not-real")
     await rejected("invalid_note", note="a" * 121)
     await rejected("invalid_note", note="a\x00b")
+    await rejected("invalid_note", note_mode="not-a-mode")
     for tracking in ("", "123***456"):
         assert notes.fields("u", runtime.models.Parcel("a", "a", tracking)) == {}
     domain[runtime.DATA_VISIBILITY] = SimpleNamespace(hidden={runtime.visibility.shipment_key(parcel)})

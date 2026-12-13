@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.19";
+const CARD_VERSION = "0.8.20";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -626,6 +626,7 @@ class GuoTraceCard extends HTMLElement {
     this._directory = [];
     this._comparison = null;
     this._visibility = "all";
+    this._followOnly = false;
     this._accountScope = "direct";
     this._stateSignature = "";
     this._requestSerial = 0;
@@ -664,6 +665,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   setConfig(config) {
+    this._followOnly = false;
     if (!config || typeof config !== "object") throw new Error("GuoTrace 卡片配置无效");
     const density = ["comfortable", "compact"].includes(config.density)
       ? config.density
@@ -825,12 +827,19 @@ class GuoTraceCard extends HTMLElement {
     if (!this.isConnected || !connection?.subscribeEvents || this._watchConnection === connection) return;
     this._unwatchVisibility();
     this._watchConnection = connection;
+    this._followPromise = connection.subscribeEvents(() => {
+      if (this.isConnected && connection === this._watchConnection && this._hass?.user?.is_admin) {
+        this._reloadSnapshot();
+      }
+    }, "guotrace_follows_changed").catch(() => null);
     this._watchPromise = connection.subscribeEvents(() => {
       if (this.isConnected && connection === this._watchConnection) this._reloadVisibility();
     }, "guotrace_visibility_changed").catch(() => null);
   }
 
   _unwatchVisibility() {
+    this._followPromise?.then(remove => remove?.()).catch(() => {});
+    this._followPromise = null;
     this._watchConnection = null;
     this._watchPromise?.then(remove => remove?.()).catch(() => {});
     this._watchPromise = null;
@@ -978,6 +987,7 @@ class GuoTraceCard extends HTMLElement {
     this._loading = this._loaded = false;
     this._error = this._feedback = this._query = this._carrier = "";
     this._activeStatus = this._visibility = "all";
+    this._followOnly = false;
     this._accountScope = "direct";
     this._activeAccount = id;
     this._payload = { accounts: [], packages: [], counts: {} };
@@ -1334,6 +1344,7 @@ class GuoTraceCard extends HTMLElement {
   _matchingPackages() {
     const query = this._query.trim().toLowerCase();
     return this._basePackages().filter(p => {
+      if (this._followOnly && !this._followLinks(p).some(link => link.followed)) return false;
       if (this._carrier && normalizedText(p.carrier || p.company) !== this._carrier) return false;
       if (!query) return true;
       const fields = [p.title, p.carrier, p.company];
@@ -1626,7 +1637,7 @@ class GuoTraceCard extends HTMLElement {
     const groups = this._groups(parcels);
     const title = escapeHTML(this._config.title || "裹迹");
     // Orders without waybills have their own unit and do not inflate parcel counts.
-    const pendingOrders = this._visibility === "all" && this._config.show_untracked_orders &&
+    const pendingOrders = !this._followOnly && this._visibility === "all" && this._config.show_untracked_orders &&
       !this._carrier && (!this._config.statuses.length || this._config.statuses.includes("pending_shipment"))
       ? selectedAccounts.reduce((n, a) => n + (a.untracked_orders || []).filter(row =>
         row.kind === "pending_shipment" && (!this._query ||
@@ -1656,8 +1667,8 @@ class GuoTraceCard extends HTMLElement {
       : accounts.length === 1 && this._config.show_account
         ? `<span class="single-account">${escapeHTML(accountName(accounts[0]))}</span>`
         : "";
-    const orders = this._visibility === "all" ? this._renderUntrackedOrders(selectedAccounts) : "";
-    const noWaybill = this._visibility === "all" && selectedAccounts.length === 1 && Number(selectedAccounts[0].order_summary?.without_tracking);
+    const orders = !this._followOnly && this._visibility === "all" ? this._renderUntrackedOrders(selectedAccounts) : "";
+    const noWaybill = !this._followOnly && this._visibility === "all" && selectedAccounts.length === 1 && Number(selectedAccounts[0].order_summary?.without_tracking);
     const noParcel = !counts.all && !this._query && !this._carrier && noWaybill && !orders &&
       this._activeStatus === "all" && !this._config.statuses.length && selectedAccounts[0].platform === "jd"
       ? `<div class="quiet">京东已同步 ${noWaybill} 笔无运单号订单，未计入包裹。</div>` : "";
@@ -1788,10 +1799,19 @@ class GuoTraceCard extends HTMLElement {
     </section>`;
   }
 
+  _usesNoteTitle(parcel) {
+    return this._notesEnabled && parcel.note_mode === "replace" && !!normalizedText(parcel.note);
+  }
+
+  _parcelTitle(parcel) {
+    if (this._usesNoteTitle(parcel)) return normalizedText(parcel.note);
+    return normalizedText(parcel.title || parcel.item_title || parcel.goods_name) || "快递包裹";
+  }
+
   _renderParcel(parcel, detail = false) {
     const status = canonicalStatus(parcel);
     const meta = STATUS_META[status] || STATUS_META.unknown;
-    const title = normalizedText(parcel.title || parcel.item_title || parcel.goods_name) || "快递包裹";
+    const title = this._parcelTitle(parcel);
     const carrier = normalizedText(parcel.carrier || parcel.company || parcel.company_name);
     const latest = eventText(parcel.latest_event || parcel.latest || parcel.raw_status) || "等待物流更新";
     const location = normalizedText(parcel.latest_location || parcel.location);
@@ -1853,9 +1873,9 @@ class GuoTraceCard extends HTMLElement {
       ${canOpen ? `<button type="button" class="parcel-open" aria-haspopup="dialog" aria-label="查看详情${this._config.show_title ? " · " + escapeHTML(title) : ""}"></button>` : ""}
       ${imageBlock}
       <div class="parcel-content">
-        <div class="parcel-title-row">${this._config.show_parcel_status ? `<span class="status-label"><i aria-hidden="true">${meta.icon}</i>${statusLabel}</span>` : ""}${etaLine}${latestTimeBlock}</div>
+        <div class="parcel-title-row">${this._config.show_parcel_status ? `<span class="status-label"><i aria-hidden="true">${meta.icon}</i>${statusLabel}</span>` : ""}${etaLine}${latestTimeBlock}${detail ? "" : this._followStar(parcel)}</div>
         ${this._config.show_title ? `<h4>${escapeHTML(title)}</h4>` : ""}
-        ${!detail && this._notesEnabled && parcel.note
+        ${!detail && this._notesEnabled && parcel.note && !this._usesNoteTitle(parcel)
           ? `<p class="parcel-note"><b>备注</b>${escapeHTML(parcel.note)}</p>` : ""}
         ${metaRow}
         ${latestEvent}
@@ -1875,6 +1895,7 @@ class GuoTraceCard extends HTMLElement {
       return '<div class="quiet">当前账号暂无可用数据，请检查账号状态或切换账号。</div>';
     }
     if (this._query || this._carrier) return '<div class="quiet">没有匹配的包裹，请更换关键词或快递公司。</div>';
+    if (this._followOnly) return '<div class="quiet">当前筛选下没有已关注的包裹。再点「只看已关注」退出筛选，可点 ☆ 关注快递。</div>';
     if (this._overview) return `<div class="quiet">${escapeHTML(this._config.empty_text)}</div>`;
     return `<section class="message-state empty-state"><div aria-hidden="true">📦</div><h3>${escapeHTML(this._config.empty_text)}</h3><p>可以切换状态或账号筛选，也可以手动刷新。</p></section>`;
   }
@@ -1896,12 +1917,105 @@ class GuoTraceCard extends HTMLElement {
     const visible = this._accountFilteredPackages().filter(p => p.visibility_id);
     const issues = visible.filter(p => canonicalStatus(p) === "exception").length;
     const canSelect = visible.some(p => this._activeStatus === "all" || canonicalStatus(p) === this._activeStatus);
-    if (!canSelect && !issues && !hidden) return "";
+    const follows = this._followOnly || this._accounts().some(a => typeof a.follow_all === "boolean");
+    if (!canSelect && !issues && !hidden && !follows) return "";
     return `<div class="manage-bar">
+      ${follows ? `<button type="button" class="filter-followed" aria-pressed="${this._followOnly}">★ 只看已关注</button>
+        <button type="button" class="follow-settings">关注设置</button>` : ""}
       ${canSelect ? '<button type="button" data-manage="hide">管理包裹</button>' : ""}
       ${issues ? `<button type="button" data-manage="hide_exceptions">清理异常 · ${issues}</button>` : ""}
       ${hidden ? `<button type="button" data-manage="restore">已隐藏 · ${hidden}</button>` : ""}
     </div>`;
+  }
+
+  _followLinks(parcel) {
+    if (!this._hass?.user?.is_admin || this._config.display_mode === "summary") return [];
+    return (parcel?.linked_accounts || []).filter(a => a.entry_id && a.parcel_id && typeof a.followed === "boolean");
+  }
+
+  _followStar(parcel) {
+    if (!this._config.show_details && !this._config.show_timeline) return "";
+    const links = this._followLinks(parcel);
+    if (!links.length) return "";
+    const on = links.some(a => a.followed);
+    const label = links.length > 1 ? "按账号设置关注" : on ? "取消关注" : "关注快递";
+    return `<button type="button" class="follow-star" aria-pressed="${on}" title="${label}" aria-label="${label}">${on ? "★" : "☆"}</button>`;
+  }
+
+  async _changeFollow(target, action, button, feedback) {
+    const account = !target.parcel_id;
+    const user = this._hass?.user;
+    if (!user?.is_admin || button.disabled) return;
+    button.disabled = true;
+    const message = {type:"guotrace/follow", entry_id:target.entry_id,
+      scope:account ? "account" : "parcel", action};
+    if (!account) message.parcel_id = target.parcel_id;
+    try {
+      const result = await this._hass.callWS(message);
+      if (user.id !== this._hass?.user?.id || !this._hass?.user?.is_admin) return;
+      if (typeof result?.[account ? "follow_all" : "followed"] !== "boolean") throw new Error();
+      Object.assign(target, result);
+      if (account) {
+        for (const p of this._payload.packages) {
+          for (const link of this._followLinks(p)) {
+            if (link.entry_id === target.entry_id && !link.override) link.followed = target.follow_all;
+          }
+        }
+      }
+      feedback(account ? "已更新账号默认设置" : result.followed ? "已关注" : "已取消关注");
+      this._render(true);
+    } catch {
+      feedback("关注设置未确认，请刷新后重试", true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  _followPanel(links, account = false) {
+    if (!links.length) return "";
+    const items = links.map((a,i) => {
+      const on = account ? a.follow_all : a.followed;
+      const list = this._menuAccounts();
+      const label = this._accountLabel(list.find(item => accountId(item) === a.entry_id) || a, list, true);
+      return `<div class="follow-row" data-follow-index="${i}">
+        <span>${escapeHTML(label)}${!account && a.override ? " · 单独设置" : ""}</span>
+        ${!account && a.override ? '<button type="button" data-follow="reset">恢复默认</button>' : ""}
+        <button type="button" aria-pressed="${on}" data-follow="${on ? "unfollow" : "follow"}">${account
+          ? (on ? "全部关注 · 开" : "全部关注 · 关") : (on ? "★ 取消关注" : "☆ 关注")}</button></div>`;
+    }).join("");
+    return `<section class="follow-panel"><strong>${account ? "自动关注全部快递" : "物流关注"}</strong>
+      ${items}<small>${account ? "适用于当前及后续包裹，单独设置优先。管理员共享关注设置。" : "在「裹迹 · 包裹动态提醒」蓝图里选择「只提醒已关注」，保存并启用自动化。"}</small>
+      <div role="status"></div></section>`;
+  }
+
+  _bindFollowPanel(dialog, links, account = false) {
+    const panel = dialog.querySelector(".follow-panel");
+    if (!panel) return;
+    panel.onclick = event => {
+      const button = event.target.closest("button[data-follow]");
+      if (!button) return;
+      const row = button.closest(".follow-row");
+      const target = links[Number(row.dataset.followIndex)];
+      if (!target || row.getAttribute("aria-busy") === "true") return;
+      row.setAttribute("aria-busy","true");
+      this._changeFollow(target, button.dataset.follow, button, (message, failed) => {
+        if (this._dialog !== dialog) return;
+        if (!failed) {
+          const next = document.createElement("template");
+          next.innerHTML = this._followPanel(links, account);
+          row.replaceWith(next.content.querySelectorAll(".follow-row")[Number(row.dataset.followIndex)]);
+        }
+        row.removeAttribute("aria-busy");
+        panel.querySelector("[role=status]").textContent = message;
+      });
+    };
+  }
+
+  _openFollowSettings() {
+    const accounts = this._accounts().filter(a => typeof a.follow_all === "boolean");
+    const dialog = this._showDialog("关注设置", this._followPanel(accounts, true) +
+      '<p class="follow-tip">要接收通知，请为相应账号启用「包裹动态提醒」自动化，跟踪范围选「只提醒已关注」。</p>');
+    this._bindFollowPanel(dialog, accounts, true);
   }
 
   _manage(action, single = null) {
@@ -1927,7 +2041,7 @@ class GuoTraceCard extends HTMLElement {
           const source = this._config.show_platform ? PLATFORM_NAMES[p.source] || "" : "";
           const suffix = this._config.show_tracking ? p.masked_tracking_number || maskTracking(p.tracking_number) : "";
           const label = restore ? [source,suffix].filter(Boolean).join(" · ") || `包裹 ${i+1}` :
-            normalizedText(p.title) || "快递包裹";
+            this._parcelTitle(p);
           return `<label><input type="checkbox" value="${i}" ${single ? "checked" : ""}>
             <span>${escapeHTML(label)}${!restore ? `<small>${escapeHTML([source, suffix].filter(Boolean).join(" · "))}</small>` : ""}</span></label>`;
         }).join("")}</div>
@@ -2097,6 +2211,12 @@ class GuoTraceCard extends HTMLElement {
   _noteEditor(parcel) {
     if (!this._notesEnabled || !parcel.entry_id || !parcel.parcel_id ||
         typeof parcel.note_revision !== "string") return "";
+    const modes = ["below", "replace"].includes(parcel.note_mode)
+      ? `<fieldset class="note-mode">
+          <legend>显示方式</legend>
+          <label><input type="radio" name="note-mode" value="below"><span>名称下方显示</span></label>
+          <label><input type="radio" name="note-mode" value="replace"><span>替换包裹名称</span></label>
+        </fieldset>` : "";
     return `<section class="note-box" aria-label="我的备注">
       <div class="note-read">
         <div><strong>我的备注</strong><small>仅当前 HA 用户可见</small></div>
@@ -2105,6 +2225,7 @@ class GuoTraceCard extends HTMLElement {
       </div>
       <div class="note-fields" role="group" aria-label="编辑备注" hidden>
         <label>我的备注<input type="text" maxlength="120" enterkeyhint="done" placeholder="例如，生日礼物，先别拆" autocomplete="off" spellcheck="false"></label>
+        ${modes}
         <div class="note-actions">
           <button type="button" class="note-clear">清空</button>
           <button type="button" class="note-cancel">取消</button>
@@ -2121,7 +2242,12 @@ class GuoTraceCard extends HTMLElement {
     const read = box.querySelector(".note-read");
     const edit = box.querySelector(".note-edit");
     const fields = box.querySelector(".note-fields");
-    const input = fields.querySelector("input");
+    const input = fields.querySelector('input[type="text"]');
+    const modes = fields.querySelector(".note-mode");
+    const below = modes?.querySelector('[value="below"]');
+    const replace = modes?.querySelector('[value="replace"]');
+    const selectedMode = () => replace?.checked ? "replace" : "below";
+    const heading = dialog.querySelector(".parcel-content h4");
     const saveButton = fields.querySelector(".note-save");
     const clear = fields.querySelector(".note-clear");
     const cancel = fields.querySelector(".note-cancel");
@@ -2129,13 +2255,21 @@ class GuoTraceCard extends HTMLElement {
     const status = box.querySelector(".note-status");
     const user = this._hass.user.id;
     let note = parcel.note || "";
+    let mode = parcel.note_mode || "below";
     let revision = parcel.note_revision;
     let saving = false;
     const show = (editing, hint = "") => {
       read.hidden = editing;
       fields.hidden = !editing;
       if (hide) hide.disabled = editing;
-      read.querySelector("p").textContent = note;
+      const asTitle = mode === "replace" && !!note;
+      read.querySelector("p").textContent = asTitle && heading ? "" : note;
+      read.querySelector("strong").textContent = asTitle ? "已用备注替换名称" : "我的备注";
+      if (heading) heading.textContent = this._parcelTitle({...parcel, note, note_mode:mode});
+      if (modes) {
+        below.checked = !asTitle;
+        replace.checked = asTitle;
+      }
       edit.textContent = note ? "修改备注" : "添加备注";
       input.value = note;
       status.textContent = hint;
@@ -2144,7 +2278,7 @@ class GuoTraceCard extends HTMLElement {
     show(false);
     // A touch outside after the software keyboard moves must not discard a draft.
     dialog.addEventListener("cancel", event => {
-      if (fields.hidden || (!saving && input.value === note)) return;
+      if (fields.hidden || (!saving && input.value === note && selectedMode() === mode)) return;
       event.preventDefault();
       if (!saving) status.textContent = "备注尚未保存，请点保存或取消编辑。";
     });
@@ -2152,7 +2286,8 @@ class GuoTraceCard extends HTMLElement {
     edit.onclick = () => show(true);
     clear.onclick = () => {
       input.value = "";
-      status.textContent = "点击保存后清空备注";
+      if (below) below.checked = true;
+      status.textContent = "保存后清空备注，恢复原名称";
       input.focus();
     };
     input.oninput = () => { status.textContent = ""; };
@@ -2169,7 +2304,9 @@ class GuoTraceCard extends HTMLElement {
         return;
       }
       const text = input.value.trim();
+      const requestedMode = text ? selectedMode() : "below";
       saving = true;
+      if (modes) modes.disabled = true;
       for (const field of [input, clear, cancel, saveButton]) field.disabled = true;
       saveButton.textContent = "保存中…";
       status.textContent = "正在保存…";
@@ -2179,6 +2316,7 @@ class GuoTraceCard extends HTMLElement {
           this._hass.callWS({
             type: "guotrace/set_note", entry_id: parcel.entry_id, parcel_id: parcel.parcel_id,
             note: text, note_revision: revision,
+            ...(modes ? {note_mode: requestedMode} : {}),
           }),
           new Promise((_, reject) => {
             timer = setTimeout(() => reject({code:"timeout"}), 15000);
@@ -2187,13 +2325,13 @@ class GuoTraceCard extends HTMLElement {
         if (user !== this._hass?.user?.id || !this._notesEnabled) return;
         if (typeof result?.note !== "string" || typeof result.note_revision !== "string") throw new Error();
         note = result.note;
+        mode = result.note_mode === "replace" && note ? "replace" : "below";
         revision = result.note_revision;
+        const changes = {note, note_revision: revision, ...(modes ? {note_mode:mode} : {})};
+        Object.assign(parcel, changes);
         const current = this._payload.packages.find(p =>
           p.entry_id === parcel.entry_id && p.parcel_id === parcel.parcel_id);
-        if (current) {
-          current.note = note;
-          current.note_revision = revision;
-        }
+        if (current && current !== parcel) Object.assign(current, changes);
         if (this._dialog === dialog) {
           show(false, note ? "已保存" : "已清空");
           edit.focus();
@@ -2221,6 +2359,7 @@ class GuoTraceCard extends HTMLElement {
       } finally {
         clearTimeout(timer);
         saving = false;
+        if (modes) modes.disabled = false;
         for (const field of [input, clear, cancel, saveButton]) field.disabled = false;
         saveButton.textContent = "保存";
       }
@@ -2252,13 +2391,16 @@ class GuoTraceCard extends HTMLElement {
     if (!parcel || this._dialog) return;
     const showTrace = this._config.show_timeline || this._config.show_event;
     const canHide = this._hass?.user?.is_admin && parcel.visibility_id;
+    const links = this._followLinks(parcel);
     const dialog = this._showDialog("包裹详情", `
       ${this._renderParcel(parcel, true)}
       ${this._noteEditor(parcel)}
+      ${this._followPanel(links)}
       ${this._automationId(parcel)}
       ${canHide ? '<button class="hide-one" type="button">隐藏此包裹</button>' : ""}
       ${showTrace ? '<section class="timeline" aria-label="物流轨迹"></section>' : ""}`);
     this._bindNoteEditor(dialog, parcel);
+    this._bindFollowPanel(dialog, links);
     dialog.querySelector(".copy-watch-id")?.addEventListener("click", async () => {
       const input = dialog.querySelector(".watch-id input");
       const status = dialog.querySelector(".watch-id [role=status]");
@@ -2347,7 +2489,29 @@ class GuoTraceCard extends HTMLElement {
       this._activeStatus = "delivered";
       this._render();
     });
+    root.querySelector(".follow-settings")?.addEventListener("click", () => this._openFollowSettings());
+    root.querySelector(".filter-followed")?.addEventListener("click", () => {
+      this._followOnly = !this._followOnly;
+      this._activeStatus = "all";
+      this._render();
+    });
     root.querySelectorAll(".parcel").forEach((row, i) => {
+      row.querySelector(".follow-star")?.addEventListener("click", event => {
+        event.stopPropagation();
+        const links = this._followLinks(parcels[i]);
+        if (links.length !== 1) {
+          const dialog = this._showDialog("选择要关注的账号", this._followPanel(links));
+          this._bindFollowPanel(dialog, links);
+          return;
+        }
+        const target = links[0];
+        this._changeFollow(target, target.followed ? "unfollow" : "follow", event.currentTarget, (text, failed) => {
+          this._feedback = text;
+          if (failed) this._render(true);
+          clearTimeout(this._feedbackTimer);
+          this._feedbackTimer = setTimeout(() => { this._feedback = ""; this._updateLabel(); }, 3500);
+        });
+      });
       row.querySelectorAll(".parcel-open, .timeline-open").forEach(button => {
         button.addEventListener("click", () => this._openDetails(parcels[i]));
       });
@@ -2673,13 +2837,33 @@ class GuoTraceCard extends HTMLElement {
       .note-read div { flex:1 1 110px; }
       .note-read p { margin:0; flex-basis:100%; line-height:1.55; overflow-wrap:anywhere; }
       .note-box small { display:block; font-size:12px; margin-top:4px; color:var(--gt-muted); }
-      .note-box input { display:block; width:100%; min-width:0; margin:8px 0; padding:10px; font:inherit; font-size:16px;
+      .note-box input[type="text"] { display:block; width:100%; min-width:0; margin:8px 0; padding:10px; font:inherit; font-size:16px;
         background:var(--gt-surface); color:inherit; border:1px solid var(--gt-border); border-radius:8px; }
+      .note-mode { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(112px,100%),1fr)); gap:6px;
+        margin:12px 0; border:0; padding:0; min-width:0; }
+      .note-mode legend { padding:0; margin-bottom:6px; }
+      .note-mode label { display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer;
+        background:var(--gt-surface); border:1px solid var(--gt-border); font-size:13px; min-height:42px; border-radius:9px; }
+      .note-mode input { margin:0; width:15px; height:15px; accent-color:var(--gt-accent); }
+      .note-mode label:has(:checked) { border-color:var(--gt-accent); font-weight:600; }
+      .note-mode label:focus-within { outline:2px solid var(--gt-accent); outline-offset:1px; }
       .note-actions { justify-content:flex-end; gap:6px; }
       .note-actions button { padding-inline:10px; }
       .note-actions .note-clear { margin-right:auto; color:var(--error-color,#d64c48); }
       .note-actions .note-save { color:var(--primary-text-color); font-weight:600; background:var(--gt-surface); }
       .note-box button:disabled { opacity:.55; cursor:wait; }
+      .follow-star { flex:none; position:relative; z-index:2; padding:0; width:32px; height:32px; border:0;
+        border-radius:50%; background:transparent; color:var(--gt-muted); font-size:22px; cursor:pointer; }
+      .follow-star[aria-pressed=true] { color:#c48108; background:rgba(240,168,40,.14); }
+      .follow-panel { margin:14px 0 4px; font-size:14px; padding:12px; border:1px solid var(--gt-border); border-radius:12px; }
+      .follow-panel small,.follow-tip { color:var(--gt-muted); font-size:12px; line-height:1.6; }
+      .follow-panel [role=status] { color:var(--gt-accent); font-size:13px; }
+      .follow-row { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:8px 0; }
+      .follow-row span { flex:1 1 105px; overflow-wrap:anywhere; }
+      .follow-row button { min-height:38px; background:transparent; color:var(--gt-accent); border:1px solid var(--gt-border);
+        padding:6px 10px; border-radius:10px; cursor:pointer; font:inherit; font-size:13px; }
+      .follow-row button[aria-pressed=true],.manage-bar .filter-followed[aria-pressed=true] { background:var(--gt-accent-soft); border-color:var(--gt-accent); }
+      .follow-row[aria-busy=true],.follow-star:disabled { opacity:.55; pointer-events:none; }
       .manage-body { font-size:14px; overflow-wrap:anywhere; }
       .manage-body p { margin:4px 0 12px; color:var(--gt-muted); line-height:1.6; }
       .manage-body label { display:flex; gap:10px; align-items:center; padding:12px 0; border-bottom:1px solid var(--gt-border); cursor:pointer; }

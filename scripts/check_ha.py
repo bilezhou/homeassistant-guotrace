@@ -91,8 +91,8 @@ async def main(directory: str) -> None:
     one, two, other = ("gt_" + letter * 24 for letter in "abc")
     changes = [
         {"id": one, "change": "status", "status": "ready_for_pickup", "milestone": "station"},
-        {"id": two, "change": "progress", "status": "in_transit", "milestone": "arrived"},
-        {"id": other, "change": "new", "status": "ready_for_pickup", "milestone": "station"},
+        {"id": two, "change": "progress", "status": "in_transit", "milestone": "arrived", "followed": True},
+        {"id": other, "change": "new", "status": "ready_for_pickup", "milestone": "station", "followed": False},
     ]
     for overrides, expected in (
         ({}, ["station", "station"]),
@@ -102,6 +102,11 @@ async def main(directory: str) -> None:
         ({"watch_ids": two, "watch_mode": "progress", "reminder_action": []}, ["arrived"]),
         ({"watch_ids": "invalid"}, []),
         ({"watch_mode": "delivery"}, []),
+        ({"watch_scope": "followed"}, []),
+        ({"watch_scope": "followed", "watch_mode": "progress", "watch_ids": one,
+          "channels": ["tts", "mobile", "mail"], "tts_engine": "tts.test",
+          "tts_players": ["media_player.test"], "mobile_actions": "notify.mobile_app_demo",
+          "mail_entities": ["notify.test"], "quiet_enabled": True}, ["arrived"]),
     ):
         inputs = BlueprintInputs(blueprint, {"use_blueprint": {
             "path": "guotrace/parcel_updates.yaml", "input": {"account": "test-account", **overrides}
@@ -114,6 +119,16 @@ async def main(directory: str) -> None:
         assert one not in values["parcel_message"]
         if not overrides:
             assert values["parcel_message"] == "2件快递到驿站了，请记得取件。"
+    for mode, status in (("exception", "returned"), ("completed", "picked_up")):
+        inputs = BlueprintInputs(blueprint, {"use_blueprint": {
+            "path": "guotrace/parcel_updates.yaml",
+            "input": {"account": "demo", "watch_scope": "followed", "watch_mode": mode},
+        }})
+        inputs.validate()
+        cfg = PLATFORM_SCHEMA(inputs.async_substitute())
+        batch = changes + [dict(changes[1], status=status, change="status", milestone=status)]
+        values = cfg["variables"].async_render(hass, {"trigger": {"event": {"data": {"changes": batch}}}})
+        assert values["matches"] == [status]
     guide = await asyncio.to_thread(Path("docs/automation.md").read_text, encoding="utf-8")
     examples = [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", guide, re.S)]
     assert len(examples) >= 4
