@@ -687,20 +687,27 @@ test("station groups keep same-code parcels distinct and honor privacy", () => {
   assert.ok(!view._renderParcel(a).includes("copy-pickup"));
 });
 
-test("Douyin import is scoped to the active account, admin and full card", () => {
+test("pickup list only combines unambiguous codes for the same account and station", () => {
   const view = freshCard();
-  view._hass = {user:{is_admin:true}};
-  view._payload = {accounts:[{entry_id:"a",platform:"douyin"}, {entry_id:"b",platform:"pdd"}],packages:[]};
-  view.setConfig({display_mode:"full"});
-  assert.ok(view._managementBar().includes("douyin-import"));
+  view.setConfig({show_platform:false});
+  const p = {canonical_status:"ready_for_pickup", pickup_station:"<北门>", pickup_code:"A-123",entry_id:"a"};
+  view._payload = {accounts:[{entry_id:"a",account_name:"甲",platform:"jd"},{entry_id:"b",account_name:"乙"}],
+    packages:[p, {...p}, {...p,entry_id:"b"}, {...p,account_scope:"linked"}, {...p,pickup_code:""},
+      {...p,pickup_station:"南门"},{...p,canonical_status:"delivered"}]};
+  assert.equal(view._pickupItems().length,6);
+  const html = view._pickupSheet(view._pickupItems());
+  assert.equal((html.match(/class="pickup-ticket"/g)||[]).length,5);
+  assert.ok(html.includes("甲 · 2 件") && html.includes("乙 · 1 件"));
+  assert.ok(html.includes("未提供取件码") && html.includes("&lt;北门&gt;") && !html.includes("京东"));
   view._activeAccount = "b";
-  assert.ok(!view._managementBar().includes("douyin-import"));
-  view._activeAccount = "a";
-  view._hass.user.is_admin = false;
-  assert.ok(!view._managementBar().includes("douyin-import"));
-  view._hass.user.is_admin = true;
-  view.setConfig({display_mode:"overview"});
-  assert.ok(!view._managementBar().includes("douyin-import"));
+  assert.equal(view._pickupItems().length,1);
+  view.setConfig({show_account:false});
+  assert.ok(!view._pickupSheet(view._pickupItems()).includes("乙"));
+  for (const config of [{show_pickup:false},{display_mode:"summary"},{show_pickup_list:false}]) {
+    view.setConfig(config);
+    assert.equal(view._pickupItems().length,0);
+    assert.ok(!view._managementBar().includes("pickup-list-open"));
+  }
 });
 
 test("retention filters closed orders before search, grouping and account counts", () => {
