@@ -628,3 +628,14 @@ test("PDD history is separate, searchable and collapsed without hiding pending o
   view._activeStatus="pending_shipment";
   assert.equal(view._renderUntrackedOrders(view._payload.accounts),"");
 });
+
+
+test("pickup code needs a platform value and a visible pickup section", () => {
+  const view = freshCard();
+  const waiting = {canonical_status:"ready_for_pickup",pickup_code:"SAMPLE_CODE",pickup_station:"示例驿站"};
+  view.setConfig({});
+  assert.ok(view._renderParcel(waiting).includes('aria-label="取件码 SAMPLE_CODE"'));
+  assert.ok(!view._renderParcel({...waiting,pickup_code:""}).includes('aria-label="取件码'));
+  view.setConfig({show_pickup:false});
+  assert.ok(!view._renderParcel(waiting).includes("SAMPLE_CODE"));
+});

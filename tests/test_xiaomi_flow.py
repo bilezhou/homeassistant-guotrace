@@ -135,13 +135,16 @@ def test_xiaomi_parcel_rejection_is_reported_without_retry(flow_module, monkeypa
 
 
 @pytest.mark.parametrize(("status", "message"), [
-    ("EXPIRED", "qr_expired"),
+    ("EXPIRED", "taobao_qr_expired"),
+    ("LOCAL_TIMEOUT", "taobao_qr_timeout"),
     ("CANCELED", "qr_canceled"),
     ("ERROR", "qr_status_failed"),
     ("UNKNOWN", "qr_status_failed"),
     ("SCANED", "qr_not_confirmed"),
+    ("SCANNED", "qr_not_confirmed"),
+    ("NEW", "taobao_qr_waiting"),
 ])
-def test_taobao_only_renews_an_expired_code(flow_module, monkeypatch, status, message):
+def test_taobao_renews_only_on_expiry_or_local_timeout(flow_module, monkeypatch, status, message):
     async def run():
         flow = flow_module.GuoTraceConfigFlow()
         flow.hass = object()
@@ -154,12 +157,12 @@ def test_taobao_only_renews_an_expired_code(flow_module, monkeypatch, status, me
         monkeypatch.setattr(flow_module.TaobaoQrLogin, "async_start", start)
         result = await flow.async_step_taobao_qr({})
         assert result["errors"] == {"base": message}
-        if status == "EXPIRED":
+        if status in {"EXPIRED", "LOCAL_TIMEOUT"}:
             start.assert_awaited_once()
             assert flow._qr_state.code_content == "fresh"
         else:
             start.assert_not_awaited()
-            assert (flow._qr_state is not None) == (status == "SCANED")
+            assert (flow._qr_state is not None) == (status in {"NEW", "SCANED", "SCANNED"})
         flow.async_remove()
 
     asyncio.run(run())
@@ -193,7 +196,7 @@ def test_repeated_code_is_not_displayed_as_a_replacement(flow_module, monkeypatc
         assert not next_form["errors"]
         check.return_value = fresh
         pending = await flow.async_step_taobao_qr({})
-        assert pending["errors"] == {"base": "qr_not_confirmed"}
+        assert pending["errors"] == {"base": "taobao_qr_waiting"}
         assert pending["description_placeholders"]["qr_count"] == "2"
         assert start.await_count == 3
         flow.async_remove()

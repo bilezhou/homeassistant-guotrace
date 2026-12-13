@@ -294,7 +294,8 @@ def test_translations_for_all_login_flows():
                 "web_jd_incomplete", "web_pdd_incomplete")
         assert len({config["error"][key] for key in keys}) == len(keys)
         assert {"invalid_phones", "web_missing_session", "xiaomi_service_failed", "xiaomi_parcel_failed"} <= config["error"].keys()
-        qr_keys = ("qr_expired", "qr_status_failed", "qr_unavailable", "qr_canceled")
+        qr_keys = ("qr_expired", "qr_status_failed", "qr_unavailable", "qr_canceled",
+                   "taobao_qr_expired", "taobao_qr_timeout", "taobao_qr_waiting", "qr_not_confirmed")
         assert len({config["error"][key] for key in qr_keys}) == len(qr_keys)
         xiaomi_keys = ("xiaomi_missing_user", "xiaomi_missing_token", "xiaomi_missing_both", "xiaomi_parcel_4001",
                        "xiaomi_service_failed", "xiaomi_session_rejected", "xiaomi_parcel_failed")

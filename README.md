@@ -10,7 +10,7 @@
   <p><a href="#安装">安装</a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/automation.md">取件提醒</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 </div>
 
-**v0.8.8** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
+**v0.8.9** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
 
 出门前看一眼待取件数，回家时顺路把包裹带上。家人用不同平台下单，可以在一张卡片上看物流。同一运单在「全部账号」只算一件，选中菜鸟或淘宝账号后，默认只看本账号，绑定号码的包裹和归属待确认的包裹可[分开查看](docs/dashboard.md#账号筛选与包裹归属)。
 
@@ -61,7 +61,7 @@
 
 **补查物流**　各账号都没有轨迹时，可选用[快递100或快递鸟](docs/dashboard.md#第三方物流查询)。第三方服务默认关闭，需自备接口凭据。
 
-**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.8`。回退前可将 `summary` 卡片改回 `overview`。
+**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.9`。回退前可将 `summary` 卡片改回 `overview`。
 
 ## 添加账号
 

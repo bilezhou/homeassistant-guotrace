@@ -281,7 +281,8 @@ class TaobaoQrLogin:
         if not self._t or not self._ck or not self._code_content:
             raise CainiaoAuthError("尚未生成淘宝登录二维码")
         if time.monotonic() - self._created_at > 180:
-            return QrState(self._code_content, "EXPIRED")
+            # No request was made. Only the platform can report EXPIRED.
+            return QrState(self._code_content, "LOCAL_TIMEOUT")
         qr_status, query_data = await self._query_status()
         if qr_status == "CONFIRMED":
             await self._finish_redirects(query_data)

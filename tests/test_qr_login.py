@@ -132,6 +132,26 @@ def challenge(name):
     )
 
 
+@pytest.mark.parametrize(("elapsed", "expected", "requests"), [
+    (181, "LOCAL_TIMEOUT", 3),
+    (15, "EXPIRED", 4),
+])
+def test_local_timeout_is_not_reported_as_a_platform_expiry(qr_login, elapsed, expected, requests):
+    async def run():
+        session = Session(
+            *challenge("shown"), response({"qrCodeStatus": "NEW"}),
+            response({"qrCodeStatus": "EXPIRED"}),
+        )
+        login = qr_login.TaobaoQrLogin(session)
+        await login.async_start()
+        login._created_at -= elapsed
+        result = await login.async_check()
+        assert len(session.requests) == requests
+        assert result.status == expected
+
+    asyncio.run(run())
+
+
 def test_already_expired_code_is_replaced_before_display(qr_login):
     async def run():
         session = Session(

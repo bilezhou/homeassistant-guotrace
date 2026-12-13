@@ -393,12 +393,20 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     return await self._async_create_provider_entry(
                         self._platform, self._account_name, credentials
                     )
-                if state.status == "EXPIRED":
+                if state.status in {"EXPIRED", "LOCAL_TIMEOUT"}:
                     stage = "renew"
                     self._discard_qr()
                     self._qr_login = login_class(self._provider_session(self._platform))
                     self._qr_state = await self._start_qr()
-                    errors["base"] = "qr_expired"
+                    if step == "taobao_qr":
+                        errors["base"] = (
+                            "taobao_qr_timeout" if state.status == "LOCAL_TIMEOUT"
+                            else "taobao_qr_expired"
+                        )
+                    else:
+                        errors["base"] = "qr_expired"
+                elif state.status == "NEW" and step == "taobao_qr":
+                    errors["base"] = "taobao_qr_waiting"
                 elif state.status in {"NEW", "SCANED", "SCANNED"}:
                     errors["base"] = "qr_not_confirmed"
                 else:
