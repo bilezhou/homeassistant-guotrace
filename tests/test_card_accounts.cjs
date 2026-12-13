@@ -673,6 +673,36 @@ test("pickup code needs a platform value and a visible pickup section", () => {
   assert.ok(!view._renderParcel(waiting).includes("SAMPLE_CODE"));
 });
 
+test("station groups keep same-code parcels distinct and honor privacy", () => {
+  const view = freshCard();
+  const a = {canonical_status:"ready_for_pickup", pickup_code:"A-1567", pickup_station:"示例站"};
+  const parcels = [a, {...a, title:"other"}, {canonical_status:"in_transit"}];
+  view.setConfig({group_by:"station"});
+  const groups = view._groups(parcels);
+  assert.equal(groups[0].label, "示例站");
+  assert.equal(groups[0].parcels.length, 2);
+  assert.ok(view._renderParcel(a).includes("copy-pickup"));
+  view.setConfig({group_by:"station",show_pickup:false});
+  assert.equal(view._groups(parcels)[0].label, "待取包裹");
+  assert.ok(!view._renderParcel(a).includes("copy-pickup"));
+});
+
+test("Douyin import is scoped to the active account, admin and full card", () => {
+  const view = freshCard();
+  view._hass = {user:{is_admin:true}};
+  view._payload = {accounts:[{entry_id:"a",platform:"douyin"}, {entry_id:"b",platform:"pdd"}],packages:[]};
+  view.setConfig({display_mode:"full"});
+  assert.ok(view._managementBar().includes("douyin-import"));
+  view._activeAccount = "b";
+  assert.ok(!view._managementBar().includes("douyin-import"));
+  view._activeAccount = "a";
+  view._hass.user.is_admin = false;
+  assert.ok(!view._managementBar().includes("douyin-import"));
+  view._hass.user.is_admin = true;
+  view.setConfig({display_mode:"overview"});
+  assert.ok(!view._managementBar().includes("douyin-import"));
+});
+
 test("retention filters closed orders before search, grouping and account counts", () => {
   const rows = [
     ...["退款成功", "已退款", "交易关闭", "已取消", "已完成", "待评价", "交易成功"].map(
