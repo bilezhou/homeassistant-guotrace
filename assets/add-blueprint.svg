@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="46" viewBox="0 0 200 46" role="img" aria-labelledby="title">
+  <title id="title">一键导入提醒蓝图</title>
+  <rect x=".5" y=".5" width="199" height="45" rx="11" fill="#007568" stroke="#108e7f"/>
+  <g fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 29h20l-2.5-4v-5a7.5 7.5 0 0 0-15 0v5L15 29ZM22.5 32a3 3 0 0 0 5 0M25 10v2"/>
+    <path d="M13 19q0-4 3-7m21 7q0-4-3-7"/>
+  </g>
+  <text x="49" y="28.5" fill="#fff" font-family="system-ui, 'Microsoft YaHei', 'PingFang SC', sans-serif" font-size="16" font-weight="600">一键导入提醒蓝图</text>
+</svg>

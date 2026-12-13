@@ -2,7 +2,7 @@
 
 import re
 from hashlib import sha256
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from zipfile import ZipFile
 
 import yaml
@@ -27,6 +27,18 @@ def test_docs_and_local_links():
                 assert unquote(url.fragment) in titles, (document, value)
     for path in (ROOT / "docs/automation.md", ROOT / "README.md"):
         assert "blueprint_url=https%3A" in path.read_text(encoding="utf-8")
+
+
+def test_guide_import_buttons_match_shipped_blueprints():
+    for document in (ROOT / "README.md", ROOT / "docs/automation.md"):
+        page = document.read_text(encoding="utf-8")
+        urls = re.findall(r'https://my\.home-assistant\.io/redirect/blueprint_import/\?[^)"\s]+', page)
+        targets = {parse_qs(urlsplit(url).query)["blueprint_url"][0] for url in urls}
+        for name in ("parcel_updates", "pickup_reminder"):
+            source = ROOT / f"blueprints/automation/guotrace/{name}.yaml"
+            url = f"https://github.com/bilezhou/homeassistant-guotrace/blob/main/{source.relative_to(ROOT).as_posix()}"
+            assert source.is_file() and url in targets
+            assert f"source_url: {url}" in source.read_text(encoding="utf-8")
 
 
 def test_issue_forms():

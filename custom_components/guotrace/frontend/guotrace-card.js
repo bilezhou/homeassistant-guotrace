@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.18";
+const CARD_VERSION = "0.8.19";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -2103,14 +2103,14 @@ class GuoTraceCard extends HTMLElement {
         <button type="button" class="note-edit"></button>
         <p></p>
       </div>
-      <form hidden autocomplete="off">
-        <label>我的备注<input type="text" maxlength="120" placeholder="例如，生日礼物，先别拆" autocomplete="off" spellcheck="false"></label>
+      <div class="note-fields" role="group" aria-label="编辑备注" hidden>
+        <label>我的备注<input type="text" maxlength="120" enterkeyhint="done" placeholder="例如，生日礼物，先别拆" autocomplete="off" spellcheck="false"></label>
         <div class="note-actions">
           <button type="button" class="note-clear">清空</button>
           <button type="button" class="note-cancel">取消</button>
-          <button type="submit" class="note-save">保存</button>
+          <button type="button" class="note-save">保存</button>
         </div>
-      </form>
+      </div>
       <small class="note-status" role="status"></small>
     </section>`;
   }
@@ -2120,8 +2120,12 @@ class GuoTraceCard extends HTMLElement {
     if (!box) return;
     const read = box.querySelector(".note-read");
     const edit = box.querySelector(".note-edit");
-    const form = box.querySelector("form");
-    const input = form.querySelector("input");
+    const fields = box.querySelector(".note-fields");
+    const input = fields.querySelector("input");
+    const saveButton = fields.querySelector(".note-save");
+    const clear = fields.querySelector(".note-clear");
+    const cancel = fields.querySelector(".note-cancel");
+    const hide = dialog.querySelector(".hide-one");
     const status = box.querySelector(".note-status");
     const user = this._hass.user.id;
     let note = parcel.note || "";
@@ -2129,7 +2133,8 @@ class GuoTraceCard extends HTMLElement {
     let saving = false;
     const show = (editing, hint = "") => {
       read.hidden = editing;
-      form.hidden = !editing;
+      fields.hidden = !editing;
+      if (hide) hide.disabled = editing;
       read.querySelector("p").textContent = note;
       edit.textContent = note ? "修改备注" : "添加备注";
       input.value = note;
@@ -2137,28 +2142,48 @@ class GuoTraceCard extends HTMLElement {
       if (editing) input.focus();
     };
     show(false);
+    // A touch outside after the software keyboard moves must not discard a draft.
+    dialog.addEventListener("cancel", event => {
+      if (fields.hidden || (!saving && input.value === note)) return;
+      event.preventDefault();
+      if (!saving) status.textContent = "备注尚未保存，请点保存或取消编辑。";
+    });
+    box.addEventListener("click", event => event.stopPropagation());
     edit.onclick = () => show(true);
-    form.querySelector(".note-clear").onclick = () => {
+    clear.onclick = () => {
       input.value = "";
       status.textContent = "点击保存后清空备注";
       input.focus();
     };
     input.oninput = () => { status.textContent = ""; };
-    form.querySelector(".note-cancel").onclick = () => {
+    cancel.onclick = () => {
       show(false);
       edit.focus();
     };
-    form.onsubmit = async event => {
+    // Save directly. An outer dashboard may prevent the click's default submit.
+    const save = async event => {
       event.preventDefault();
-      if (saving || !this._notesEnabled || user !== this._hass.user.id) return;
+      if (saving || fields.hidden || this._dialog !== dialog) return;
+      if (!this._notesEnabled || user !== this._hass?.user?.id) {
+        status.textContent = "当前用户或卡片设置已变化，请重新打开包裹。";
+        return;
+      }
+      const text = input.value.trim();
       saving = true;
-      for (const field of form.elements) field.disabled = true;
+      for (const field of [input, clear, cancel, saveButton]) field.disabled = true;
+      saveButton.textContent = "保存中…";
       status.textContent = "正在保存…";
+      let timer;
       try {
-        const result = await this._hass.callWS({
-          type: "guotrace/set_note", entry_id: parcel.entry_id, parcel_id: parcel.parcel_id,
-          note: input.value.trim(), note_revision: revision,
-        });
+        const result = await Promise.race([
+          this._hass.callWS({
+            type: "guotrace/set_note", entry_id: parcel.entry_id, parcel_id: parcel.parcel_id,
+            note: text, note_revision: revision,
+          }),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject({code:"timeout"}), 15000);
+          }),
+        ]);
         if (user !== this._hass?.user?.id || !this._notesEnabled) return;
         if (typeof result?.note !== "string" || typeof result.note_revision !== "string") throw new Error();
         note = result.note;
@@ -2181,13 +2206,31 @@ class GuoTraceCard extends HTMLElement {
         if (error?.code === "note_conflict" || error?.code === "missing") {
           status.textContent = "包裹或备注已更新。本次未保存，请复制要保留的文字，关闭后重新打开。";
           this._onNotesChanged();
+        } else if (error?.code === "timeout") {
+          status.textContent = "保存超时，结果尚未确认。请保留文字，检查连接后重新打开核对。";
+          this._onNotesChanged();
+        } else if (error?.code === "save_failed") {
+          status.textContent = "备注未保存，请检查 HA 本地存储空间和写入权限。";
+        } else if (error?.code === "invalid_note") {
+          status.textContent = "备注未保存，请检查备注内容及运单是否完整。";
+        } else if (error?.code === "unknown_command" || error?.code === "invalid_format") {
+          status.textContent = "备注未保存，请更新完整裹迹集成，重启 HA 后刷新页面。";
         } else {
           status.textContent = "备注未保存，请检查 HA 连接和本地存储后重试。";
         }
       } finally {
+        clearTimeout(timer);
         saving = false;
-        for (const field of form.elements) field.disabled = false;
+        for (const field of [input, clear, cancel, saveButton]) field.disabled = false;
+        saveButton.textContent = "保存";
       }
+    };
+    saveButton.onmousedown = event => event.preventDefault();
+    saveButton.onclick = save;
+    input.onkeydown = event => {
+      if (event.key !== "Enter") return;
+      event.stopPropagation();
+      if (!event.isComposing && event.keyCode !== 229 && !event.repeat) return save(event);
     };
   }
 
@@ -2238,11 +2281,14 @@ class GuoTraceCard extends HTMLElement {
     dialog.className = "parcel-detail";
     dialog.setAttribute("aria-label", title);
     dialog.innerHTML = `<div class="detail-bar"><strong>${escapeHTML(title)}</strong><button aria-label="关闭" type="button" autofocus>×</button></div>${body}`;
-    dialog.querySelector("button").onclick = () => dialog.close();
+    const requestClose = () => {
+      if (dialog.dispatchEvent(new Event("cancel", {cancelable:true}))) dialog.close();
+    };
+    dialog.querySelector("button").onclick = requestClose;
     dialog.addEventListener("click", event => {
       if (event.target !== dialog) return;
       const rect = dialog.getBoundingClientRect();
-      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) requestClose();
     });
     dialog.addEventListener("close", () => {
       if (this._dialog !== dialog) return;

@@ -5,17 +5,42 @@
   <p>
     <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=bilezhou&amp;repository=homeassistant-guotrace&amp;category=integration"><img src="assets/add-hacs.svg" alt="一键添加到 HACS" width="200" height="46"></a>
     <a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=guotrace"><img src="assets/add-guotrace.svg" alt="一键添加裹迹集成" width="200" height="46"></a>
+    <a href="https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbilezhou%2Fhomeassistant-guotrace%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fguotrace%2Fparcel_updates.yaml"><img src="assets/add-blueprint.svg" alt="一键导入提醒蓝图" width="200" height="46"></a>
   </p>
-  <p>先在 HACS 确认添加并下载 → 重启 Home Assistant → 再点「一键添加裹迹集成」登录。</p>
-  <p><a href="#安装">安装</a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/automation.md">取件提醒</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
+  <p>① HACS 下载后重启 HA　→　② 添加集成并登录　→　③ 按需导入蓝图，创建自动化</p>
+  <p><a href="docs/start.md"><b>新手图解</b></a> · <a href="docs/automation.md"><b>蓝图与小爱播报图解</b></a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 </div>
 
-**v0.8.18** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
+**v0.8.19** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
 
 > [!IMPORTANT]
 > **优先使用 Cookie 登录，扫码仅为实验功能。** 菜鸟、淘宝、京东、拼多多和小米快递默认进入 Cookie 导入页。丰巢使用短信登录。扫码可能反复提示过期，遇到问题请直接切回 Cookie。登录信息只填在自己的可信 HA 中。[查看各平台登录步骤](docs/troubleshooting.md#登录方式怎么选)
 
-出门前看一眼待取件数，回家时顺路把包裹带上。家人用不同平台下单，可以在一张卡片上看物流。同一运单在「全部账号」只算一件，选中菜鸟或淘宝账号后，默认只看本账号，绑定号码的包裹和归属待确认的包裹可[分开查看](docs/dashboard.md#账号筛选与包裹归属)。
+## 快递到驿站，让小爱提醒
+
+> “2 件快递到驿站了，请记得取件。”
+
+1. 确认裹迹已同步，使用 **v0.8.17 或更新版本**。[一键导入包裹动态提醒](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbilezhou%2Fhomeassistant-guotrace%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fguotrace%2Fparcel_updates.yaml)，预览后确认导入。
+2. 打开 [HA 蓝图列表](https://my.home-assistant.io/redirect/blueprints/)，点 **裹迹 · 包裹动态提醒** 创建自动化。选一个账号，跟踪标识留空，提醒时机选 **新增待取件**。
+3. 选择支持 Xiaomi Miot Auto 的音箱，保存并启用。没有音箱也能用，默认发 HA 通知。只关心某几件时，去包裹详情复制标识，改选 **每次物流更新**。
+
+**[看图填写每一项](docs/automation.md#有快递到驿站时让小爱提醒)** · [只跟踪一件或多件](docs/automation.md#跟踪指定包裹的物流更新) · [手机推送与通用 TTS](docs/automation.md#其他通知方式) · [旧版按数量提醒](docs/automation.md#按待取数量提醒)
+
+裹迹默认每 15 分钟同步一次。首次同步只记下当前状态，后续发现新进度才提醒。**导入蓝图后还要创建并保存自动化**，安装集成不会自动开启播报。
+
+<details>
+<summary>展开看图 · 从导入到第一次播报</summary>
+
+<img src="assets/guides/import.png" width="570" alt="设置、自动化与场景、蓝图，预览后导入并点击名称创建自动化">
+<img src="assets/guides/pickup.png" width="570" alt="选择账号，标识留空，选择新增待取件和小爱音箱，保存">
+
+以上为操作示意图。遇到问题可按[验证与排查步骤](docs/automation.md#验证与排查)逐项检查。
+
+</details>
+
+## 选择适合你的用法
+
+同一运单在「全部账号」只算一件，选中菜鸟或淘宝账号后，默认只看本账号，绑定号码的包裹和归属待确认的包裹可[分开查看](docs/dashboard.md#账号筛选与包裹归属)。
 
 <p align="center"><img src="assets/summary-card.png" alt="仅数量卡片示例，待取两件、派送一件、运输三件" width="540"></p>
 
@@ -27,9 +52,7 @@
 | 首页卡片固定大小 | 在编辑器设置[整卡固定高度](docs/dashboard.md#整卡固定高度)，例如 480 像素。展开订单时下方卡片保持原位 |
 | 查找某个包裹 | [完整仪表盘](docs/dashboard.md#卡片设置)支持搜索、快递公司筛选、查看轨迹和签收时间 |
 | 记下哪件礼物先别拆 | 在包裹详情里[添加个人备注](docs/dashboard.md#我的包裹备注)，也能按备注搜索 |
-| 待取数量增加时收到通知 | [一键导入取件提醒](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbilezhou%2Fhomeassistant-guotrace%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fguotrace%2Fpickup_reminder.yaml)，也可[先看说明](docs/automation.md) |
-| 快递到驿站让小爱播报 | [一键导入包裹动态提醒](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbilezhou%2Fhomeassistant-guotrace%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fguotrace%2Fparcel_updates.yaml)，可选账号和指定包裹 |
-| 一件或多件快递有进度就通知 | [按包裹跟踪、小爱音箱、通用 TTS 和手机通知示例](docs/automation.md#跟踪指定包裹的物流更新) |
+| 待取数量增加时收到通知 | [导入数量提醒蓝图](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbilezhou%2Fhomeassistant-guotrace%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fguotrace%2Fpickup_reminder.yaml) · [填写说明](docs/automation.md#按待取数量提醒)，适合旧版或只关注总数的家庭 |
 
 <details>
 <summary>展开查看手机概览、完整仪表盘和浅色主题</summary>
@@ -45,6 +68,8 @@
 </details>
 
 ## 安装
+
+第一次使用可跟着[安装与首次同步图解](docs/start.md)操作。已有账号、只想添加通知的用户可直接去[蓝图教程](docs/automation.md)。
 
 **已经安装 HACS**　点击[一键添加到 HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=bilezhou&repository=homeassistant-guotrace&category=integration)，在自己的 HA 中确认添加仓库并下载「裹迹」。重启 Home Assistant 后，点击[一键添加裹迹集成](https://my.home-assistant.io/redirect/config_flow_start/?domain=guotrace)，选平台并登录。已下载并重启的用户可直接点第二个按钮。
 
@@ -68,7 +93,7 @@
 
 **补查物流**　各账号都没有轨迹时，可选用[快递100或快递鸟](docs/dashboard.md#第三方物流查询)。第三方服务默认关闭，需自备接口凭据。
 
-**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.18`。回退前可将 `summary` 卡片改回 `overview`。
+**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.19`。回退前可将 `summary` 卡片改回 `overview`。
 
 ## 添加账号
 

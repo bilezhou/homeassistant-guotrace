@@ -862,13 +862,16 @@ test("note edits require explicit save and use the last known revision", async t
   }};
   const field = {focus(){}};
   const nodes = {input:field,".note-edit":{focus(){}},".note-read":{},p:{},
-    ".note-status":{},".note-clear":{},".note-cancel":{},form:{elements:[field]}};
+    ".note-status":{},".note-clear":{},".note-cancel":{},".note-save":{},".note-fields":{}};
   const find = key => nodes[key];
-  nodes.form.querySelector = nodes[".note-read"].querySelector = find;
-  view._dialog = {open:true,querySelector:()=>({querySelector:find})};
+  nodes[".note-fields"].querySelector = nodes[".note-read"].querySelector = find;
+  nodes[".note-box"] = Object.assign(new EventTarget(),{querySelector:find});
+  view._dialog = Object.assign(new EventTarget(),{open:true,querySelector:find});
   view._bindNoteEditor(view._dialog,row);
   const edit = nodes[".note-edit"].onclick;
-  const save = () => nodes.form.onsubmit({preventDefault(){}});
+  const save = () => nodes[".note-save"].onclick({preventDefault(){},defaultPrevented:true});
+  const mayClose = () => view._dialog.dispatchEvent(new Event("cancel",{cancelable:true}));
+  const enter = opts => field.onkeydown({key:"Enter",stopPropagation(){},preventDefault(){},...opts});
   edit();
   nodes[".note-clear"].onclick();
   nodes[".note-cancel"].onclick();
@@ -876,7 +879,18 @@ test("note edits require explicit save and use the last known revision", async t
   assert.equal(field.value,"first");
   edit();
   field.value="  edited ";
+  assert.equal(mayClose(),false);
+  await enter({isComposing:true});
+  await enter({keyCode:229});
+  assert.equal(requests.length,0);
+  const inFlight = save();
+  assert.equal(nodes[".note-save"].disabled,true);
+  assert.equal(mayClose(),false);
   await save();
+  await inFlight;
+  assert.equal(mayClose(),true);
+  assert.equal(requests.length,1);
+  assert.equal(nodes[".note-save"].disabled,false);
   assert.deepEqual(requests[0],{type:"guotrace/set_note",entry_id:"a",parcel_id:"b",
     note:"edited",note_revision:"v1"});
   assert.equal(row.note,"edited");
@@ -884,15 +898,26 @@ test("note edits require explicit save and use the last known revision", async t
   assert.equal(notices[0].detail,undefined);
   edit();
   field.value="conflict";
-  await save();
+  await enter({});
   assert.equal(row.note,"edited");
   assert.equal(field.value,"conflict");
   assert.match(nodes[".note-status"].textContent,/本次未保存/);
   assert.doesNotMatch(nodes[".note-status"].textContent,/sensitive/);
+  assert.equal(mayClose(),false);
   nodes[".note-clear"].onclick();
   await save();
   assert.equal(requests[2].note_revision,"v2");
   assert.equal(row.note,"");
+  assert.equal(mayClose(),true);
+  edit();
+  field.value="retry";
+  view._hass.callWS=async()=>{throw {code:"save_failed"};};
+  await save();
+  assert.equal(field.value,"retry");
+  assert.match(nodes[".note-status"].textContent,/本地存储空间/);
+  assert.equal(mayClose(),false);
+  nodes[".note-cancel"].onclick();
+  assert.equal(mayClose(),true);
 });
 
 test("compact dashboard excludes finished history, full page keeps recent completions", () => {
