@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.13";
+const CARD_VERSION = "0.8.14";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -59,6 +59,23 @@ const DEFAULT_CONFIG = Object.freeze({
   status_filter_style: "scroll",
   initial_status: "all",
   show_header: true,
+  show_sync_time: true,
+  show_account_selector: true,
+  show_tools: true,
+  show_status_counts: true,
+  show_order_hint: true,
+  show_title: true,
+  show_parcel_status: true,
+  show_overview_footer: true,
+  show_limit_note: true,
+  show_closed_orders: true,
+  expand_pending_orders: true,
+  warning_style: "auto",
+  untracked_mode: "auto",
+  scroll_mode: "auto",
+  batch_size: 40,
+  order_batch_size: 5,
+  status_tabs: [],
   show_logo: true,
   show_status_filter: true,
   show_refresh: true,
@@ -157,6 +174,7 @@ function timestamp(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const dateFormats = new Map();
 function formatDateTime(value, includeDate = true) {
   const time = timestamp(value);
   if (!time) return normalizedText(value);
@@ -164,7 +182,10 @@ function formatDateTime(value, includeDate = true) {
     const options = includeDate
       ? { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }
       : { hour: "2-digit", minute: "2-digit" };
-    return new Intl.DateTimeFormat(navigator.language || "zh-CN", options).format(new Date(time));
+    const locale = navigator.language || "zh-CN";
+    const key = locale + includeDate;
+    if (!dateFormats.has(key)) dateFormats.set(key, new Intl.DateTimeFormat(locale, options));
+    return dateFormats.get(key).format(time);
   } catch (_error) {
     return new Date(time).toLocaleString();
   }
@@ -242,12 +263,15 @@ const CLOSED_ORDERS = new Set([
   "已取消", "订单取消", "订单已取消", "取消成功", "交易关闭", "交易已关闭", "已关闭", "订单关闭",
   "订单已关闭", "退款成功", "已退款", "退款完成", "已全额退款", "退货退款成功", "已退回", "已退货",
   "换货/补寄成功", "补寄成功", "换货成功", "售后完成", "售后已完成", "退货成功",
-  "cancelled", "canceled", "closed", "refunded",
+  "cancelled", "canceled", "closed", "refunded", "returned",
 ]);
 
 function finishedOrderStatus(value) {
-  const status = normalizedText(value).toLowerCase().replaceAll("／", "/").replace(/\s*\/\s*/g, "/");
-  return COMPLETED_ORDERS.has(status) || CLOSED_ORDERS.has(status);
+  return COMPLETED_ORDERS.has(normalizedText(value)) || closedOrderStatus(value);
+}
+
+function closedOrderStatus(value) {
+  return CLOSED_ORDERS.has(normalizedText(value).toLowerCase().replaceAll("／", "/").replace(/\s*\/\s*/g, "/"));
 }
 
 function orderEndTime(row) {
@@ -445,10 +469,25 @@ class GuoTraceCard extends HTMLElement {
           },
         },
         { name: "show_header", selector: { boolean: {} } },
+        { name: "show_sync_time", selector: { boolean: {} } },
+        { name: "show_account_selector", selector: { boolean: {} } },
+        { name: "show_tools", selector: { boolean: {} } },
+        { name: "warning_style", selector: { select: { options: [
+          {value:"auto", label:"自动 · 概览折叠，完整页展开"},
+          {value:"compact", label:"折叠为一行，点击查看"},
+          {value:"full", label:"显示详情"},
+          {value:"hidden", label:"隐藏账号提醒"},
+        ] } } },
         { name: "show_logo", selector: { boolean: {} } },
         { name: "show_status_filter", selector: { boolean: {} } },
+        { name: "show_status_counts", selector: { boolean: {} } },
+        { name: "status_tabs", selector: {select: {multiple:true, mode:"dropdown",
+          options:Object.entries(STATUS_META).filter(([key]) => key !== "all")
+            .map(([value, meta]) => ({value, label:meta.label}))}} },
         { name: "show_refresh", selector: { boolean: {} } },
         { name: "show_images", selector: { boolean: {} } },
+        { name: "show_title", selector: { boolean: {} } },
+        { name: "show_parcel_status", selector: { boolean: {} } },
         { name: "show_timeline", selector: { boolean: {} } },
         { name: "show_account", selector: { boolean: {} } },
         { name: "account_selector", selector: { select: { mode: "dropdown", options: [
@@ -467,7 +506,24 @@ class GuoTraceCard extends HTMLElement {
         { name: "show_pickup", selector: { boolean: {} } },
         { name: "show_group_heading", selector: { boolean: {} } },
         { name: "show_completed", selector: { boolean: {} } },
+        { name: "show_closed_orders", selector: { boolean: {} } },
         { name: "show_untracked_orders", selector: { boolean: {} } },
+        { name: "untracked_mode", selector: { select: { options: [
+          {value:"auto",label:"自动 · 概览只看待发货"},
+          {value:"pending",label:"只看待发货订单"},
+          {value:"all",label:"显示所有符合筛选的订单"},
+        ] } } },
+        { name: "expand_pending_orders", selector: { boolean: {} } },
+        { name: "show_order_hint", selector: { boolean: {} } },
+        { name: "order_batch_size", selector: { number: { min:1,max:100,step:1,mode:"box" } } },
+        { name: "show_overview_footer", selector: { boolean: {} } },
+        { name: "show_limit_note", selector: { boolean: {} } },
+        { name: "batch_size", selector: { number: { min:1,max:200,step:1,mode:"box" } } },
+        { name: "scroll_mode", selector: { select: { options: [
+          {value:"auto",label:"自动 · 手机上随页面滚动"},
+          {value:"page",label:"随页面滚动"},
+          {value:"card",label:"卡片内滚动（需设置高度）"},
+        ] } } },
         { name: "accent_color", selector: { color_rgb: {} } },
         { name: "card_background", selector: { color_rgb: {} } },
         { name: "item_background", selector: { color_rgb: {} } },
@@ -483,6 +539,23 @@ class GuoTraceCard extends HTMLElement {
         title: "标题",
         entry_ids: "账号",
         statuses: "显示状态",
+        show_sync_time: "显示上次同步时间",
+        show_account_selector: "显示顶部账号选择器",
+        show_tools: "显示完整页搜索、快递公司筛选与账号状态",
+        warning_style: "账号同步提醒",
+        show_status_counts: "显示状态栏数字",
+        status_tabs: "状态栏按钮（留空为自动，仅影响按钮）",
+        show_title: "显示商品标题",
+        show_parcel_status: "显示包裹状态标签",
+        show_closed_orders: "显示保留期内的已退款、取消和售后完结订单",
+        untracked_mode: "无运单号订单范围",
+        expand_pending_orders: "自动展开待发货订单",
+        show_order_hint: "提示无运单号订单不计入件数",
+        order_batch_size: "每次展开订单笔数",
+        show_overview_footer: "显示概览底部的历史和查看全部入口",
+        show_limit_note: "显示列表件数上限提示",
+        batch_size: "每次加载包裹件数",
+        scroll_mode: "列表滚动方式",
         group_by: "分组方式",
         sort_by: "排序方式",
         max_items: "最多显示件数（0 为不限）",
@@ -521,7 +594,7 @@ class GuoTraceCard extends HTMLElement {
         show_pickup: "显示驿站与取件码",
         show_group_heading: "显示分组标题与时间线",
         show_completed: "显示已结束订单和包裹（含退款成功、已取消）",
-        show_untracked_orders: "单独显示待发货和暂无运单号的订单",
+        show_untracked_orders: "显示无运单号订单（含待发货）",
         accent_color: "强调色",
         card_background: "卡片背景色",
         item_background: "包裹项背景色",
@@ -564,6 +637,16 @@ class GuoTraceCard extends HTMLElement {
     this._carrier = "";
     this._feedback = "";
     this._nextExpiry = Infinity;
+    this._page = 1;
+    this._orderPages = new Map();
+    // Replacing the list during a native swipe cancels momentum on some phones.
+    this._onScrollInput = () => {
+      clearTimeout(this._scrollTimer);
+      this._scrollTimer = setTimeout(() => {
+        this._scrollTimer = null;
+        if (this._refreshAfterScroll) this._render(true);
+      }, 400);
+    };
     this._updateLabel = () => {
       // An always-on dashboard may cross the cutoff without a new HA revision.
       if (Date.now() > this._nextExpiry) {
@@ -571,7 +654,10 @@ class GuoTraceCard extends HTMLElement {
         return;
       }
       const label = this.shadowRoot.querySelector?.(".sync-label");
-      if (label) label.textContent = this._feedback || this._updatedLabel();
+      if (label) {
+        label.hidden = !this._config.show_sync_time && !this._feedback;
+        label.textContent = this._feedback || (this._config.show_sync_time ? this._updatedLabel() : "");
+      }
     };
   }
 
@@ -610,19 +696,42 @@ class GuoTraceCard extends HTMLElement {
     const previousNotes = this._config.show_notes;
     const showDetails = boolValue(config.show_details, DEFAULT_CONFIG.show_details);
     const showTimeline = boolValue(config.show_timeline, DEFAULT_CONFIG.show_timeline);
+    const displayMode = ["overview", "full", "summary"].includes(config.display_mode) ? config.display_mode : "auto";
+    const overview = displayMode === "overview" || (displayMode === "auto" && layout === "list" && density === "compact");
+    const statuses = asArray(config.statuses).map(item => normalizedText(item).toLowerCase());
+    const statusTabs = asArray(config.status_tabs).filter(key => Object.hasOwn(STATUS_META, key) && key !== "all");
+    const includeHistory = !overview || initialStatus === "delivered" ||
+      statuses.some(status => canonicalStatus({status}) === "delivered") || statusTabs.includes("delivered");
     const summaryChanged = (this._config.display_mode === "summary") !== (config.display_mode === "summary");
     this._config = {
       ...DEFAULT_CONFIG,
       ...config,
       title: normalizedText(config.title ?? DEFAULT_CONFIG.title),
       entry_ids: asArray(config.entry_ids),
-      statuses: asArray(config.statuses).map((item) => normalizedText(item).toLowerCase()),
+      statuses,
+      status_tabs: statusTabs,
       group_by: groupBy,
       sort_by: sortBy,
       max_items: Math.floor(clampNumber(config.max_items, DEFAULT_CONFIG.max_items, 0, 5000)),
       completed_days: Math.floor(clampNumber(config.completed_days, DEFAULT_CONFIG.completed_days, 0, 3650)),
       density,
-      display_mode: ["overview", "full", "summary"].includes(config.display_mode) ? config.display_mode : "auto",
+      display_mode: displayMode,
+      batch_size: Math.floor(clampNumber(config.batch_size, DEFAULT_CONFIG.batch_size, 1, 200)),
+      order_batch_size: Math.floor(clampNumber(config.order_batch_size, DEFAULT_CONFIG.order_batch_size, 1, 100)),
+      scroll_mode: ["card","page"].includes(config.scroll_mode) ? config.scroll_mode : "auto",
+      untracked_mode: ["pending","all"].includes(config.untracked_mode) ? config.untracked_mode : "auto",
+      warning_style: ["full","compact","hidden"].includes(config.warning_style) ? config.warning_style : "auto",
+      show_sync_time: boolValue(config.show_sync_time, true),
+      show_account_selector: boolValue(config.show_account_selector, true),
+      show_tools: boolValue(config.show_tools, true),
+      show_status_counts: boolValue(config.show_status_counts, true),
+      show_title: boolValue(config.show_title, true),
+      show_parcel_status: boolValue(config.show_parcel_status, true),
+      show_order_hint: boolValue(config.show_order_hint, !overview),
+      show_overview_footer: boolValue(config.show_overview_footer, true),
+      show_limit_note: boolValue(config.show_limit_note, !overview),
+      show_closed_orders: boolValue(config.show_closed_orders, !overview),
+      expand_pending_orders: boolValue(config.expand_pending_orders, !overview),
       show_details: showDetails,
       // Existing shared-screen configurations often suppress both detail links.
       show_notes: boolValue(config.show_notes, DEFAULT_CONFIG.show_notes && (showDetails || showTimeline)),
@@ -654,7 +763,7 @@ class GuoTraceCard extends HTMLElement {
       show_location: boolValue(config.show_location, DEFAULT_CONFIG.show_location),
       show_pickup: boolValue(config.show_pickup, DEFAULT_CONFIG.show_pickup),
       show_group_heading: boolValue(config.show_group_heading, DEFAULT_CONFIG.show_group_heading),
-      show_completed: boolValue(config.show_completed, DEFAULT_CONFIG.show_completed),
+      show_completed: boolValue(config.show_completed, includeHistory),
       show_untracked_orders: boolValue(config.show_untracked_orders, DEFAULT_CONFIG.show_untracked_orders),
       card_background: config.card_background ?? DEFAULT_CONFIG.card_background,
       item_background: config.item_background ?? DEFAULT_CONFIG.item_background,
@@ -672,7 +781,8 @@ class GuoTraceCard extends HTMLElement {
       this._comparison = null;
       this._resetAccount("all");
     }
-    this._activeStatus = initialStatus === "delivered" && !this._config.show_completed ? "all" : initialStatus;
+    this._activeStatus = ((initialStatus === "delivered" && !this._config.show_completed) ||
+      (statusTabs.length && !statusTabs.includes(initialStatus))) ? "all" : initialStatus;
     this._query = "";
     this._carrier = "";
     this._feedback = "";
@@ -734,6 +844,8 @@ class GuoTraceCard extends HTMLElement {
   }
 
   connectedCallback() {
+    this.addEventListener("touchmove", this._onScrollInput, {passive:true});
+    this.addEventListener("wheel", this._onScrollInput, {passive:true});
     window.addEventListener("guotrace-notes-changed", this._onNotesChanged);
     this._watchVisibility();
     clearInterval(this._labelTimer);
@@ -751,6 +863,11 @@ class GuoTraceCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.removeEventListener("touchmove", this._onScrollInput);
+    this.removeEventListener("wheel", this._onScrollInput);
+    clearTimeout(this._scrollTimer);
+    this._scrollTimer = null;
+    this._refreshAfterScroll = false;
     window.removeEventListener("guotrace-notes-changed", this._onNotesChanged);
     this._unwatchVisibility();
     if (this._loadTimer) window.clearTimeout(this._loadTimer);
@@ -841,6 +958,8 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _resetAccount(id) {
+    this._page = 1;
+    this._orderPages.clear();
     this._reloadNotes = false;
     // A superseded fetch may still finish, including a previous manual sync.
     ++this._requestSerial;
@@ -1137,14 +1256,22 @@ class GuoTraceCard extends HTMLElement {
 
   _retainedOrders(account) {
     const orders = account.untracked_orders;
-    if (!Array.isArray(orders) || !orders.length) return account;
-    const retained = orders.filter(row => {
-      if (row.kind === "pending_shipment") return true;
+    const pendingOnly = this._config.untracked_mode === "pending" ||
+      (this._config.untracked_mode === "auto" && this._overview);
+    const enabled = this._config.show_untracked_orders;
+    if (!Array.isArray(orders) || !orders.length) {
+      if (enabled && !pendingOnly && this._config.show_completed && !this._config.completed_days) return account;
+      return {...account, untracked_orders:[], order_summary:{...account.order_summary, without_tracking:0}};
+    }
+    const retained = !enabled ? [] : orders.filter(row => {
+      if (row.kind === "pending_shipment" && !finishedOrderStatus(row.status)) return true;
+      if (pendingOnly || (!this._config.show_closed_orders && closedOrderStatus(row.status))) return false;
       if (!finishedOrderStatus(row.status)) return true;
       // No tracking number: platforms often expose only the order creation date.
       const time = orderEndTime(row) || orderTime(row.order_time) || orderTime(row.date);
       return this._keepFinished(time, row.source || account.platform);
-    });
+    }).map(row => row.kind === "pending_shipment" && finishedOrderStatus(row.status)
+      ? {...row, kind:"order"} : row);
     return {
       ...account, untracked_orders: retained,
       order_summary: { ...account.order_summary, without_tracking: retained.length },
@@ -1162,9 +1289,11 @@ class GuoTraceCard extends HTMLElement {
       const status = canonicalStatus(parcel);
       const rawStatus = normalizedText(parcel.canonical_status || parcel.status).toLowerCase();
       if (configuredStatuses.size && !configuredStatuses.has(status) && !configuredStatuses.has(rawStatus)) return false;
-      const closed = (status === "exception" || status === "unknown") &&
-        [rawStatus, parcel.raw_status, parcel.latest_event, parcel.status].some(finishedOrderStatus);
+      const fields = [rawStatus, parcel.raw_status, parcel.latest_event, parcel.status];
+      const closed = (status === "exception" || status === "unknown" || status === "pending_shipment") &&
+        fields.some(finishedOrderStatus);
       if (status === "delivered" || closed) {
+        if (!this._config.show_closed_orders && fields.some(closedOrderStatus)) return false;
         const time = orderEndTime(parcel) || parcelTime(parcel) || orderTime(parcel.signed_time) ||
           orderTime(parcel.order_time) || orderTime(parcel.date);
         return this._keepFinished(time, parcel.source);
@@ -1342,7 +1471,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _tools(accounts) {
-    if (this._overview) return "";
+    if (this._overview || !this._config.show_tools) return "";
     const carriers = [...new Set(this._basePackages().map(p => normalizedText(p.carrier || p.company)).filter(Boolean))].sort();
     const selected = accounts.filter(a => this._activeAccount === "all" || accountId(a) === this._activeAccount);
     const issues = selected.filter(a => a.warning || a.partial || a.stale).length;
@@ -1381,9 +1510,9 @@ class GuoTraceCard extends HTMLElement {
       ? `<header class="card-header">
           <div class="brand" title="裹迹 · GuoTrace v${CARD_VERSION}">
             ${this._config.show_logo ? `<span class="brand-logo-wrap"><img class="brand-logo" src="/guotrace/guotrace-logo.png" alt="" aria-hidden="true"><span class="brand-fallback" aria-hidden="true">📦</span></span>` : ""}
-            <span class="brand-copy"><strong>${title}</strong><small class="sync-label" role="status">${updatedLabel}</small></span>
+            <span class="brand-copy"><strong>${title}</strong>${this._config.show_sync_time || this._feedback ? `<small class="sync-label" role="status">${updatedLabel}</small>` : ""}</span>
           </div>
-          <div class="header-actions">${accountSelector}${this._refreshButtons()}</div>
+          <div class="header-actions">${this._config.show_account_selector ? accountSelector : ""}${this._refreshButtons()}</div>
         </header>`
       : "";
   }
@@ -1427,13 +1556,32 @@ class GuoTraceCard extends HTMLElement {
     this._bindEvents();
   }
 
+  _warnings(notices, accounts) {
+    const style = this._config.warning_style;
+    if (style === "hidden" || !notices.length) return "";
+    const rows = notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}</div>`).join("");
+    if (style === "full" || (style === "auto" && !this._overview)) return rows;
+    return `<details class="sync-notices" data-key="sync-notices">
+      <summary>${notices.length} 个账号需核对 · 部分数据可能未更新</summary>${rows}
+    </details>`;
+  }
+
   _render(preserve = false) {
     if (!this.shadowRoot) return;
+    if (preserve && this._scrollTimer) {
+      this._refreshAfterScroll = true;
+      return;
+    }
+    this._refreshAfterScroll = false;
     this._nextExpiry = Infinity;
     if (this._config.display_mode === "summary") return this._renderSummary();
     if (this._dialog?.open) {
       this._pendingRender = true;
       return;
+    }
+    if (!preserve) {
+      this._page = 1;
+      this._orderPages.clear();
     }
     const root = this.shadowRoot;
     const oldSearch = preserve && root.activeElement?.matches(".search") ? root.activeElement : null;
@@ -1454,8 +1602,10 @@ class GuoTraceCard extends HTMLElement {
     if (this._carrier && !this._basePackages().some(p => normalizedText(p.carrier || p.company) === this._carrier)) this._carrier = "";
     const counts = this._statusCounts();
     const folded = this._overview && this._config.show_status_filter && this._activeStatus === "all" ? counts.delivered : 0;
-    const parcels = this._visiblePackages();
-    const limited = this._config.max_items > 0 && counts[this._activeStatus] - folded > parcels.length;
+    const visible = this._visiblePackages();
+    const parcels = visible.slice(0, this._page * this._config.batch_size);
+    const remaining = visible.length - parcels.length;
+    const limited = !remaining && this._config.max_items > 0 && counts[this._activeStatus] - folded > visible.length;
     const groups = this._groups(parcels);
     const title = escapeHTML(this._config.title || "裹迹");
     // Orders without waybills have their own unit and do not inflate parcel counts.
@@ -1466,6 +1616,8 @@ class GuoTraceCard extends HTMLElement {
           normalizedText(row.title).toLowerCase().includes(this._query.trim().toLowerCase()))).length, 0)
       : 0;
     const statusChips = Object.keys(STATUS_META)
+      .filter(key => key === "all" || key === this._activeStatus ||
+        !this._config.status_tabs.length || this._config.status_tabs.includes(key))
       .filter(key => key === "all" || key === this._activeStatus || counts[key] > 0 ||
         (key === "pending_shipment" && pendingOrders > 0) ||
         (!this._overview && !["unknown", "pending_shipment"].includes(key) &&
@@ -1476,7 +1628,8 @@ class GuoTraceCard extends HTMLElement {
         const label = key === "all" && this._overview ? "概览" : meta.label;
         const count = key === "pending_shipment" && pendingOrders
           ? (counts[key] ? counts[key] + " 件 + " : "") + pendingOrders + " 笔" : counts[key] || 0;
-        return `<button class="status-chip ${selected ? "selected" : ""}" data-status="${key}" aria-pressed="${selected}" type="button"><span class="chip-icon" aria-hidden="true">${meta.icon}</span><span>${label}</span><b>${unreadable ? "—" : count}</b></button>`;
+        const value = this._config.show_status_counts ? `<b>${unreadable ? "—" : count}</b>` : "";
+        return `<button class="status-chip ${selected ? "selected" : ""}" data-status="${key}" aria-pressed="${selected}" type="button"><span class="chip-icon" aria-hidden="true">${meta.icon}</span><span>${label}</span>${value}</button>`;
       }).join("");
     const accountSelector = accounts.length > 1
       ? `<label class="account-select"><span class="sr-only">筛选账号</span><select aria-label="筛选账号"><option value="all" ${this._activeAccount === "all" ? "selected" : ""}>全部账号</option>${accounts.map((item) => {
@@ -1499,6 +1652,7 @@ class GuoTraceCard extends HTMLElement {
     const cardClasses = [
       "guotrace",
       this._overview ? "overview" : "full",
+      this._config.card_height ? `scroll-${this._config.scroll_mode}` : "scroll-page",
       this._config.density,
       `layout-${this._config.layout}`,
       `columns-${this._config.columns}`,
@@ -1521,17 +1675,18 @@ class GuoTraceCard extends HTMLElement {
           ${this._managementBar()}
           ${this._visibilityFilter()}
           ${statusNavigation}
-          ${notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}</div>`).join("")}
+          ${this._warnings(notices, accounts)}
           ${orders}
           ${this._error && this._loaded ? `<div class="inline-warning" role="status">同步暂时失败：${escapeHTML(this._error)}，以下为上次数据。</div>` : ""}
           <main class="parcel-scroll" aria-busy="${this._loading}">
             ${this._loading && !this._loaded ? this._renderSkeletons() : body}
+            ${remaining ? `<button class="more-parcels" type="button">继续显示 ${Math.min(this._config.batch_size, remaining)} 件 · 还剩 ${remaining} 件</button>` : ""}
           </main>
-          ${this._overview ? `<footer class="overview-foot">
+          ${this._overview && this._config.show_overview_footer ? `<footer class="overview-foot">
             ${folded ? `<button type="button" class="history-link">已完成 ${folded} 件 · 展开</button>` : `<span>${this._activeStatus === "all" ? "" : "已按状态筛选"}</span>`}
             <a href="/guotrace-packages/packages">查看全部 ›</a>
           </footer>` : ""}
-          ${this._loaded && limited ? `<footer class="limit-note">已显示前 ${this._config.max_items} 件，可在卡片设置中调整</footer>` : ""}
+          ${this._config.show_limit_note && this._loaded && limited ? `<footer class="limit-note">已显示前 ${this._config.max_items} 件，可在卡片设置中调整</footer>` : ""}
         </div>
       </ha-card>`;
     this._applyResponsiveSize(this.getBoundingClientRect().width);
@@ -1580,20 +1735,25 @@ class GuoTraceCard extends HTMLElement {
       const description = pending
         ? `${["淘宝", "拼多多"].includes(seller) && !label.includes(seller) ? seller : ""}待发货 · ${rows.length} 笔`
         : `${rows.length} 笔订单未提供运单号`;
-      const open = pending || Boolean(this._query) ||
-        (account.platform !== "pdd" && !this._overview && (this._activeAccount === id || accounts.length === 1));
-      return `<details class="order-note" data-key="order-${escapeHTML(id)}${pending ? "" : "-history"}" ${open ? "open" : ""}>
+      const open = Boolean(this._query) || this._activeStatus === "pending_shipment" ||
+        (pending ? this._config.expand_pending_orders :
+          account.platform !== "pdd" && !this._overview && (this._activeAccount === id || accounts.length === 1));
+      const key = `order-${id}${pending ? "" : "-history"}`;
+      const count = (this._orderPages.get(key) || 1) * this._config.order_batch_size;
+      return `<details class="order-note" data-key="${escapeHTML(key)}" ${open ? "open" : ""}>
         <summary>${escapeHTML(label)} · ${description}</summary>
-        <div class="order-items">${rows.map(row => {
+        <div class="order-items">${rows.slice(0, count).map(row => {
           const image = this._config.show_images && safeImageURL(row.image_url);
           return `<div class="order-item">
             ${image ? `<img loading="lazy" referrerpolicy="no-referrer" src="${escapeHTML(image)}" alt="">` : ""}
-            <div><strong>${escapeHTML(row.title || seller + "订单")}</strong>
-            <small>${escapeHTML(row.status)} · ${escapeHTML((pending || row.kind === "order" ? formatDateTime(row.date) : row.date) || "下单时间未提供")}</small></div>
+            <div>${this._config.show_title ? `<strong>${escapeHTML(row.title || seller + "订单")}</strong>` : ""}
+            <small>${escapeHTML(row.status)}${this._config.show_latest_time ? " · " + escapeHTML((pending || row.kind === "order" ? formatDateTime(row.date) : row.date) || "下单时间未提供") : ""}</small></div>
             ${row.visibility_id && !this._overview && this._hass?.user?.is_admin
               ? `<button type="button" data-hide-order="${escapeHTML(row.visibility_id)}">隐藏</button>` : ""}
           </div>`;
-        }).join("")}</div><small>这些订单未计入包裹数量。</small>
+        }).join("")}</div>
+        ${count < rows.length ? `<button type="button" class="more-orders">继续显示 · 还剩 ${rows.length - count} 笔</button>` : ""}
+        ${this._config.show_order_hint ? "<small>这些订单未计入包裹数量。</small>" : ""}
       </details>`;
     }).join("");
   }
@@ -1672,11 +1832,11 @@ class GuoTraceCard extends HTMLElement {
     const hint = reason && this._config.show_event && !parcel.latest_event
       ? `<p class="reason">${status === "exception" ? "平台标记为异常" : "平台状态尚未识别"}，请在官方应用核对。</p>` : "";
     return `<article class="parcel status-${status}">
-      ${canOpen ? `<button type="button" class="parcel-open" aria-haspopup="dialog" aria-label="查看详情 · ${escapeHTML(title)}"></button>` : ""}
+      ${canOpen ? `<button type="button" class="parcel-open" aria-haspopup="dialog" aria-label="查看详情${this._config.show_title ? " · " + escapeHTML(title) : ""}"></button>` : ""}
       ${imageBlock}
       <div class="parcel-content">
-        <div class="parcel-title-row"><span class="status-label"><i aria-hidden="true">${meta.icon}</i>${statusLabel}</span>${etaLine}${latestTimeBlock}</div>
-        <h4>${escapeHTML(title)}</h4>
+        <div class="parcel-title-row">${this._config.show_parcel_status ? `<span class="status-label"><i aria-hidden="true">${meta.icon}</i>${statusLabel}</span>` : ""}${etaLine}${latestTimeBlock}</div>
+        ${this._config.show_title ? `<h4>${escapeHTML(title)}</h4>` : ""}
         ${!detail && this._notesEnabled && parcel.note
           ? `<p class="parcel-note"><b>备注</b>${escapeHTML(parcel.note)}</p>` : ""}
         ${metaRow}
@@ -2038,6 +2198,17 @@ class GuoTraceCard extends HTMLElement {
 
   _bindEvents(parcels = []) {
     const root = this.shadowRoot;
+    root.querySelector(".more-parcels")?.addEventListener("click", () => {
+      this._page++;
+      this._render(true);
+    });
+    root.querySelectorAll(".more-orders").forEach(button => {
+      button.addEventListener("click", () => {
+        const key = button.closest("details").dataset.key;
+        this._orderPages.set(key, (this._orderPages.get(key) || 1) + 1);
+        this._render(true);
+      });
+    });
     root.querySelectorAll("[data-hide-order]").forEach(button => {
       button.addEventListener("click", () => {
         const order = this._payload.accounts.flatMap(a => a.untracked_orders || [])
@@ -2180,11 +2351,21 @@ class GuoTraceCard extends HTMLElement {
       .status-chip.selected { color: var(--gt-accent); border-color: color-mix(in srgb, var(--gt-accent) 30%, transparent); background: var(--gt-accent-soft); }
       .status-chip.selected b { color: inherit; }
       .chip-icon { font-weight: 800; }
-      .parcel-scroll { max-height: var(--gt-card-height); overflow: auto; overscroll-behavior: contain; padding: 0 var(--gt-card-padding) calc(var(--gt-card-padding) + 2px); }
+      .parcel-scroll { min-width:0; padding: 0 var(--gt-card-padding) calc(var(--gt-card-padding) + 2px); }
+      .scroll-card .parcel-scroll, .scroll-auto .parcel-scroll { max-height:var(--gt-card-height); overflow-y:auto; overscroll-behavior-y:auto; }
+      @media (pointer:coarse), (max-width:700px) {
+        .scroll-auto .parcel-scroll { max-height:none; overflow:visible; }
+      }
+      .parcel-title-row:empty { display:none; }
+      .more-parcels, .more-orders { width:100%; display:block; padding:10px; min-height:42px; margin-top:8px;
+        color:var(--gt-accent); font-size:13px; cursor:pointer; border:1px solid var(--gt-border); border-radius:12px; background:transparent; }
+      .more-parcels:hover, .more-orders:hover { background:var(--gt-accent-soft); }
+      .sync-notices { margin:0 var(--gt-card-padding) 8px; }
+      .sync-notices summary { cursor:pointer; color:var(--warning-color,#bc7900); font-size:13px; padding:6px 0; }
+      .sync-notices .inline-warning { margin:4px 0; }
       .order-note { margin: 0 var(--gt-card-padding) 12px; padding: 10px 12px; border-radius: 12px; background: var(--gt-accent-soft); font-size: calc(13px * var(--gt-font-scale)); overflow-wrap: anywhere; }
       .order-note summary { cursor: pointer; font-weight: 600; }
       .order-note small { display: block; color: var(--gt-muted); margin-top: 4px; }
-      .order-items { max-height: 260px; overflow: auto; }
       .order-item { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
       .order-item div { min-width: 0; flex: 1; }
       .order-item button { border: 0; background: transparent; color: var(--gt-accent); min-height: 36px; cursor: pointer; }
@@ -2336,9 +2517,10 @@ class GuoTraceCard extends HTMLElement {
       .status-unknown .status-label, .overview [data-status="unknown"]:not(.selected) { color: var(--warning-color, #c98423); }
       .status-unknown .status-label i { background: var(--warning-color, #c98423); }
       .overview [data-status="exception"]:not(.selected) { color: var(--error-color, #df5647); }
-      .overview .status-strip { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 4px; overflow: hidden; }
+      .overview .status-strip { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,74px),1fr)); gap:4px; overflow:visible; scroll-snap-type:none; }
       .overview .status-chip { align-items: center; justify-content: center; gap: 2px; flex-direction: column-reverse; min-width: 0; padding: 5px 0; font-size: 12px; line-height: 1.25; }
-      .overview .status-chip b { font-size: 17px; }
+      .overview .status-chip b { font-size:17px; white-space:nowrap; }
+      .overview [data-status=pending_shipment] b { font-size:12px; }
       .overview .chip-icon { display:none; }
       .overview .status-chip span { white-space: nowrap; }
       .overview .parcel-scroll { scrollbar-width: thin; }
@@ -2400,9 +2582,10 @@ class GuoTraceCard extends HTMLElement {
       .parcel-detail .parcel h4, .parcel-detail .latest-event { display:block; overflow:visible; }
       .parcel-detail .parcel-title-row { flex-wrap:wrap; }
       @container (max-width: 420px) {
-        .overview .status-strip:has(.status-chip:nth-child(7)) { grid-auto-flow:row; grid-template-columns:repeat(4,minmax(0,1fr)); }
+        .overview .status-strip:has(.status-chip:nth-child(5)) { grid-template-columns:repeat(auto-fit,minmax(min(100%,86px),1fr)); }
         .overview .status-chip { font-size:11px; }
         .overview .status-chip b { font-size:15px; }
+        .overview [data-status=pending_shipment] b { font-size:11px; }
         .overview .brand-copy strong { font-size:16px; }
         .overview .card-header { gap:6px; }
       }

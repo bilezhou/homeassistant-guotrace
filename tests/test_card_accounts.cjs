@@ -132,7 +132,7 @@ console.log("CARD_FULL_HISTORY_AND_PER_CARD_DAYS_OK");
 
 const small = freshCard();
 small.setConfig({layout:"list", density:"compact", show_account:false, group_by:"none",
-  show_untracked_orders:false, sort_by:"status"});
+  show_untracked_orders:false, show_completed:true, sort_by:"status"});
 small._payload = {
   accounts:[{entry_id:"a", platform:"cainiao",name:"SECRET_ONE",updated_at:ago(1)},
             {entry_id:"j",platform:"jd",name:"SECRET_TWO",updated_at:ago(2),
@@ -152,7 +152,7 @@ assert.equal(small._visiblePackages().length,1);
 small._activeAccount="j";
 small._activeStatus="all";
 small._render();
-assert.ok(small.shadowRoot.innerHTML.includes("1 笔无运单号订单"));
+assert.ok(!small.shadowRoot.innerHTML.includes("1 笔无运单号订单"));
 assert.equal(small._latestUpdate(),small._payload.accounts[1].updated_at);
 assert.ok(!small.shadowRoot.innerHTML.includes("SECRET_"));
 console.log("CARD_OVERVIEW_AND_PRIVACY_OK");
@@ -654,7 +654,7 @@ test("retention filters closed orders before search, grouping and account counts
     order_summary:{without_tracking:rows.length}}],packages:[]};
   const view = freshCard(), history = freshCard();
   view._payload = history._payload = payload;
-  history.setConfig({completed_days:0});
+  history.setConfig({completed_days:0,order_batch_size:20});
   view.setConfig({completed_days:7});
   const html = () => view.shadowRoot.innerHTML;
   assert.ok(!html().includes("archived") && !html().includes(url));
@@ -666,7 +666,7 @@ test("retention filters closed orders before search, grouping and account counts
   view._render();
   assert.ok(!html().includes('class="order-item"'));
   view._query="";
-  view.setConfig({show_completed:false,display_mode:"overview"});
+  view.setConfig({show_completed:false,display_mode:"overview",untracked_mode:"all"});
   assert.ok(!html().includes("archived") && !html().includes("recent") && !html().includes("no date"));
   assert.ok(html().includes("processing") && html().includes("pending"));
   history._render();
@@ -893,4 +893,66 @@ test("note edits require explicit save and use the last known revision", async t
   await save();
   assert.equal(requests[2].note_revision,"v2");
   assert.equal(row.note,"");
+});
+
+test("compact dashboard excludes finished history, full page keeps recent completions", () => {
+  const overview = freshCard(), full = freshCard();
+  const cfg = {layout:"list",density:"compact",completed_days:14,show_untracked_orders:true,
+    max_items:5,card_height:360,sort_by:"status",show_group_heading:false};
+  const order = {kind:"order",title:"old",status:"退款成功",date:ago(120)};
+  const payload = {accounts:[{entry_id:"a", platform:"pdd",untracked_orders:[
+    ...Array(131).fill(order), {...order,title:"recent refund",date:ago(1)},
+    ...Array(2).fill({kind:"pending_shipment",title:"waiting",status:"待发货",date:ago(60)})
+  ]}],packages:[
+    ...Array(543).fill({entry_id:"a",source:"pdd",canonical_status:"delivered",signed_time:ago(90)}),
+    ...Array(44).fill({entry_id:"a",source:"pdd",canonical_status:"unknown",latest_event:"退款成功"}),
+    ...Array(5).fill({entry_id:"a",canonical_status:"in_transit",latest_time:ago(30)}),
+    ...Array(2).fill({entry_id:"a",canonical_status:"pending_shipment"}),
+    {entry_id:"a",source:"pdd",title:"fresh",canonical_status:"delivered",signed_time:ago(1)}
+  ]};
+  overview._payload = full._payload = payload;
+  overview.setConfig(cfg);
+  const html = () => overview.shadowRoot.innerHTML;
+  assert.equal(overview._statusCounts().all,7);
+  assert.equal(overview._visiblePackages().length,5);
+  assert.ok(html().includes("2 件 + 2 笔") && html().includes("waiting"));
+  assert.doesNotMatch(html(),/data-key="order-a" open|笔订单未提供运单号|已完成 \d+ 件 · 展开/);
+  assert.equal(overview._retainedOrders(payload.accounts[0]).untracked_orders.length,2);
+  full.setConfig({display_mode:"full",completed_days:14});
+  assert.equal(full._statusCounts().all,8);
+  assert.equal(full._retainedOrders(payload.accounts[0]).untracked_orders.length,3);
+  overview.setConfig({...cfg,show_completed:true,show_closed_orders:true,untracked_mode:"all"});
+  assert.ok(html().includes("已完成 1 件 · 展开") && html().includes("recent refund"));
+  assert.equal(payload.accounts[0].untracked_orders.length,134);
+});
+
+test("independent content switches and per-list batches do not alter counts", () => {
+  const view = freshCard();
+  view._payload = {accounts:[{entry_id:"a",platform:"pdd",warning:"synthetic warning",
+    untracked_orders:Array(29).fill({title:"private order",status:"退款成功",kind:"order",date:ago(1)})},
+    {entry_id:"b",platform:"jd"}],
+    packages:Array.from({length:121},(_,i)=>({entry_id:"a",title:"private title",
+      canonical_status:i ? "in_transit" : "out_for_delivery"}))};
+  const cfg = {batch_size:20,order_batch_size:3,show_title:false,show_parcel_status:false,
+    status_tabs:["in_transit"],show_status_counts:false,show_sync_time:false,show_account_selector:false,
+    show_order_hint:false,warning_style:"hidden",show_tools:false,scroll_mode:"page"};
+  view.setConfig(cfg);
+  const html=()=>view.shadowRoot.innerHTML.split("</style>")[1];
+  assert.doesNotMatch(html(),/private title|private order|synthetic warning|class="status-label"|class="account-select"|class="tools"|class="sync-label"|未计入包裹数量|data-status="out_for_delivery"/);
+  assert.match(html(),/data-status="in_transit"/);
+  assert.doesNotMatch(html().split("</nav>")[0],/<b>/);
+  assert.equal(view._statusCounts().all,121);
+  assert.equal((html().match(/<article /g)||[]).length,20);
+  assert.equal((html().match(/class="order-item"/g)||[]).length,3);
+  view._page++;
+  view._orderPages.set("order-a-history",2);
+  view._render(true);
+  assert.equal((html().match(/<article /g)||[]).length,40);
+  assert.equal((html().match(/class="order-item"/g)||[]).length,6);
+  view._render();
+  assert.equal(view._page,1);
+  assert.equal(view._orderPages.size,0);
+  view.setConfig({...cfg,display_mode:"overview",show_overview_footer:false,warning_style:"compact"});
+  assert.doesNotMatch(html(),/class="overview-foot"|笔订单未提供运单号/);
+  assert.match(html(),/class="sync-notices"/);
 });

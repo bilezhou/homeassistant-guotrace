@@ -10,7 +10,7 @@
   <p><a href="#安装">安装</a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/automation.md">取件提醒</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 </div>
 
-**v0.8.13** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
+**v0.8.14** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
 
 > [!IMPORTANT]
 > **优先使用 Cookie 登录，扫码仅为实验功能。** 菜鸟、淘宝、京东、拼多多和小米快递默认进入 Cookie 导入页。丰巢使用短信登录。扫码可能反复提示过期，遇到问题请直接切回 Cookie。登录信息只填在自己的可信 HA 中。[查看各平台登录步骤](docs/troubleshooting.md#登录方式怎么选)
@@ -23,7 +23,7 @@
 | --- | --- |
 | 客厅屏幕只看数量 | [仅数量模式](docs/dashboard.md#仅数量模式)只请求汇总，不显示商品、运单或取件码 |
 | 马上查一下物流 | [手动刷新快递](#手动刷新快递)，可更新当前账号或全部账号 |
-| 手机首页看在途包裹 | [概览卡片](docs/dashboard.md#概览页单列卡片)可折叠已完成，点商品展开详情 |
+| 手机首页看在途包裹 | [概览卡片](docs/dashboard.md#概览页单列卡片)默认只看待处理，待发货订单可展开，点商品查看详情 |
 | 查找某个包裹 | [完整仪表盘](docs/dashboard.md#卡片设置)支持搜索、快递公司筛选、查看轨迹和签收时间 |
 | 记下哪件礼物先别拆 | 在包裹详情里[添加个人备注](docs/dashboard.md#我的包裹备注)，也能按备注搜索 |
 | 待取数量增加时收到通知 | [一键导入取件提醒](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbilezhou%2Fhomeassistant-guotrace%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fguotrace%2Fpickup_reminder.yaml)，也可[先看说明](docs/automation.md) |
@@ -65,7 +65,7 @@
 
 **补查物流**　各账号都没有轨迹时，可选用[快递100或快递鸟](docs/dashboard.md#第三方物流查询)。第三方服务默认关闭，需自备接口凭据。
 
-**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.13`。回退前可将 `summary` 卡片改回 `overview`。
+**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.14`。回退前可将 `summary` 卡片改回 `overview`。
 
 ## 添加账号
 
@@ -100,6 +100,8 @@
 右上角选中一个账号后，点 **刷新当前账号** 只更新该账号，点 **刷新全部账号** 可一次更新这张卡片里的所有账号，更新后保留当前选择和搜索条件。默认「全部账号」视图直接显示 **刷新全部账号**。每个账号独立计时，60 秒内重复点击会提示还要等多久。[查看刷新说明](docs/dashboard.md#手动刷新快递)
 
 ## 设置仪表盘
+
+**手机滚动和历史订单**　概览默认隐藏已完成和已结束的售后订单。完整页按本卡片的保留天数查看历史。手机默认随页面滚动，长列表可以分批展开。状态栏数字、账号提醒、无运单号订单和底部入口均可在[卡片设置](docs/dashboard.md#卡片设置)中调整。
 
 在仪表盘点 **编辑 → 添加卡片 → 手动**，粘贴下面两行即可在公共屏幕展示件数。
 

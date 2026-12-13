@@ -121,7 +121,7 @@ display_mode: summary
 
 裹迹自带独立卡片，无需再安装前端插件。在 **概览** 或其他可编辑的仪表盘上，点右上角铅笔 → **添加卡片**，搜索并选择 **裹迹 · GuoTrace**。它与侧边栏的「裹迹」共用账号，显示设置彼此独立。
 
-想把包裹放在开关、天气等卡片旁边，可以在 **添加卡片 → 手动** 中粘贴下面的配置。待取和异常优先，已完成默认折叠。点状态切换列表，点商品查看详情和平台已提供的轨迹，点底部「查看全部」打开独立仪表盘。
+想把包裹放在开关、天气等卡片旁边，可以在 **添加卡片 → 手动** 中粘贴下面的配置。概览默认不显示已完成和已结束的售后记录，待取和异常优先。点「待发货」查看未发货的订单，点「查看全部」打开独立仪表盘。每张卡片单独设置保留天数。
 
 <p align="center">
   <img src="../assets/overview-card.png" alt="深色单列裹迹卡片，依次显示待取、派送中和运输中的示例包裹" width="540">
@@ -139,6 +139,12 @@ group_by: none
 show_group_heading: false
 sort_by: status
 card_height: 360
+scroll_mode: auto
+max_items: 5
+completed_days: 14
+show_completed: false
+untracked_mode: pending
+expand_pending_orders: false
 card_padding: 8
 font_scale: 0.9
 status_filter_style: wrap
@@ -154,13 +160,13 @@ show_timeline: false
 show_untracked_orders: true
 ```
 
-`card_height` 限制包裹列表的最大高度，单位为像素，标题和筛选栏另计。设为 `0` 可以随内容展开。想在卡片上显示物流弹窗入口，把 `show_timeline` 改成 `true`。共用屏幕上可将 `show_images` 和 `show_event` 设为 `false`，隐藏商品图和物流正文。
+`card_height` 限制包裹列表的最大高度，单位为像素，标题和筛选栏另计。设为 `0` 可以随内容展开。默认在手机上随页面滚动，在桌面端应用高度限制。需要在手机上也限高时设为 `scroll_mode: card`。共用屏幕上可关闭商品图、物流正文与备注。
 
 首页示例在下拉框显示账号昵称，包裹行里省略昵称。家人共用的屏幕可以把 `account_selector` 改为 `number`，只显示平台和编号。账号首次同步失败时，如果 HA 仍提供该设备的名称，下拉框会保留名称并标记「未同步」。切换到该账号会显示检查提示。
 
 ### 已下单，暂时没有运单号
 
-打开「单独显示待发货和暂无运单号的订单」，在「全部」或「概览」里查看。菜鸟、淘宝或拼多多返回的待发货订单默认展开，显示平台提供的商品图、标题、状态和下单时间。可按账号筛选或搜索商品。京东无运单号的订单另列，可展开查看。仅统计卡片只显示待发货订单笔数。
+打开「显示无运单号订单（含待发货）」。概览默认只显示待发货分组，点分组展开。完整页默认展开待发货，其他订单按筛选条件另列。点「待发货」可以直接看明细。仅数量卡片只显示待发货订单笔数。
 
 - 点「待发货」可单独看订单。拼多多需要带账号标识的完整登录信息，只有访问令牌时只能读取驿站数据。新下单后可选择对应账号，点「刷新当前账号」。卡片先显示待发货、待收货和近期订单，再在后台翻页读取「全部订单」。展开「账号状态」可查看加载进度、页数及订单数。已取消、退款成功等无运单号订单按保留天数筛选后默认折叠，可展开或搜索商品名称。相同运单号只算一个包裹。
 - 订单按笔展示，运单按件统计。这些订单不增加在途、待取和传感器的包裹数。平台返回同一订单的运单后，匹配到的待发货条目自动移除。
@@ -199,7 +205,7 @@ title: 我家的包裹
 2. 查找 `/guotrace/guotrace-card.js`。如果缺少，点击 **添加资源**，类型选择 **JavaScript 模块**，网址填入下方地址。如果同一路径已有旧版本，编辑原记录即可，避免重复加载。
 
    ```text
-   /guotrace/guotrace-card.js?v=0.8.13
+   /guotrace/guotrace-card.js?v=0.8.14
    ```
 
 3. 保存后强制刷新页面，重新打开卡片。升级集成后，手动维护的地址请把 `v=` 后的版本号改为已安装的版本。
@@ -210,7 +216,7 @@ title: 我家的包裹
 如果已用 YAML 管理前端资源，将以下条目合并到现有的 `lovelace.resources` 列表，保留其他资源。保存后从仪表盘右上角菜单选择「重新加载资源」，再刷新页面。
 
 ```yaml
-- url: /guotrace/guotrace-card.js?v=0.8.13
+- url: /guotrace/guotrace-card.js?v=0.8.14
   type: module
 ```
 
@@ -238,7 +244,17 @@ title: 我家的包裹
 | `show_untracked_orders` | `true` | 单列菜鸟、淘宝待发货订单和拼多多、京东无运单号订单 |
 | `completed_days` | `0` | 不限天数。填 `14` 只显示近 14 天结束的包裹和订单。有无运单号都生效。优先使用结束或物流时间，只有下单时间时按下单时间计算。设置天数后，不显示无法确定日期的已结束拼多多订单。待发货、运输中、待取、退款中和仍未确认状态的包裹不受影响 |
 | `max_items` | `0` | 不限数量。填正整数可限制当前账号与状态筛选下的显示件数 |
-| `show_completed` | `true` | 关闭后隐藏已完成包裹和已结束订单，包括退款成功、已取消等记录 |
+| `show_completed` | 自动 | 概览默认关闭，完整页默认开启。明确选择已完成状态时可查看历史。设为 `false` 可从列表和状态计数中排除已结束记录 |
+| `show_closed_orders` | 自动 | 概览默认关闭，完整页默认开启。可单独关闭已退款、已取消、售后完结等记录，仍保留已签收 |
+| `status_tabs` / `show_status_counts` | 自动 / `true` | 自选状态栏按钮和数字。概览或全部入口保留。要同时筛掉订单，请改 `statuses` |
+| `show_sync_time` / `show_account_selector` / `show_tools` | `true` | 顶部同步时间、账号选择器、完整页搜索和账号工具栏 |
+| `warning_style` | `auto` | 账号提醒可选 `compact` 折叠、`full` 展开、`hidden` 隐藏。默认概览折叠，完整页展开。隐藏提示可能看不到账号同步失败 |
+| `untracked_mode` | `auto` | 概览只看待发货，完整页显示符合筛选的订单。可选 `pending` 或 `all`。关闭 `show_untracked_orders` 可全部隐藏 |
+| `expand_pending_orders` / `show_order_hint` | 自动 | 自定待发货是否展开、是否提示订单不计入件数。默认概览关闭、完整页开启 |
+| `show_title` / `show_parcel_status` | `true` | 商品标题、包裹状态标签 |
+| `show_overview_footer` / `show_limit_note` | `true` / 自动 | 概览底部查看全部和历史入口、件数上限提示。概览默认隐藏上限提示 |
+| `scroll_mode` | `auto` | `page` 随页面滚动，`card` 按卡片高度滚动。自动模式在触屏或窄屏随页面滚动 |
+| `batch_size` / `order_batch_size` | 40 / 5 | 每批渲染的包裹件数与每组无运单订单笔数。可点「继续显示」，不影响筛选结果总数或 `max_items` 上限 |
 | `show_images` / `show_timeline` | `true` | 显示商品图和物流弹窗入口 |
 | `show_tracking_number` | `false` | 默认遮挡部分运单号，关闭 `show_tracking` 可完全隐藏 |
 | `group_by` | `status` | 可选 `status`、`account` 或 `none` |
