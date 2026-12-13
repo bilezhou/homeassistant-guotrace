@@ -17,9 +17,7 @@
 | [Halo0sama/ExpressAssistant](https://github.com/Halo0sama/ExpressAssistant/tree/b00c1360d0c110fe962b14ae2cde519453bd4004) | 多账号数据源、订单异步加载和物流状态边界 |
 | [Do1e/mijia-api](https://github.com/Do1e/mijia-api/blob/main/mijiaAPI/apis.py) | 小米账号二维码和长轮询字段 |
 | [Chromium Headless](https://developer.chrome.com/docs/chromium/headless) | 京东订单页面的可选本地渲染 |
-| [lixia051/tianji-pickup](https://github.com/lixia051/tianji-pickup) | 取件码识别、清单完整性与复制交互 |
-| [73mtq/logistics-management](https://github.com/73mtq/logistics-management) | 订单与运单分开处理、按账号隔离数据来源 |
-| [Mac-XK/parcel-assistant](https://github.com/Mac-XK/parcel-assistant) | 本地识别物流通知、按驿站取件和手动标记已取 |
-| [yimeifun/PickTool](https://github.com/yimeifun/PickTool) | 抖音商城快捷入口及网页备用入口 |
+| [lixia051/tianji-pickup](https://github.com/lixia051/tianji-pickup) | 取件码展示与点按复制交互 |
+| [Mac-XK/parcel-assistant](https://github.com/Mac-XK/parcel-assistant) | 按驿站组织待取包裹的界面思路 |
 
 感谢以上项目及其贡献者。裹迹与 O96u、Home Assistant 和各电商、物流平台均无官方隶属关系。第三方名称和商标归各自权利人所有。分发时请保留来源与许可说明，并按许可证提供相应源代码。
