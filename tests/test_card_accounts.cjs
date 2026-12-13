@@ -771,3 +771,126 @@ test("order time is a fallback for closed PDD shipments and never an invented de
   assert.deepEqual(view._basePackages().map(p=>p.title),["new","just refunded","in transit","to collect","new completion"]);
   assert.ok(!view._renderParcel(view._basePackages()[0]).includes("签收时间"));
 });
+
+test("personal notes are escaped, searchable, and discarded on user or privacy changes", async () => {
+  const view = freshCard();
+  const calls = [];
+  const row = {entry_id:"a", parcel_id:"p", title:"test", canonical_status:"in_transit",
+    note:"<img onerror=boom> 私人提醒", note_revision:"demo"};
+  const callWS = async msg => {
+    calls.push(msg);
+    return {accounts:[{entry_id:"a", platform:"jd"}], packages:[row]};
+  };
+  view.hass = {user:{id:"u"},callWS};
+  await view._load();
+  assert.equal(calls[0].include_notes,true);
+  assert.ok(view._renderParcel(row).includes("&lt;img onerror=boom&gt; 私人提醒"));
+  assert.ok(!view.shadowRoot.innerHTML.includes("<img onerror"));
+  assert.ok(view._noteEditor(row).includes("note-edit"));
+  assert.equal(view._noteEditor({...row, note_revision:undefined}),"");
+  view._query = "私人提醒";
+  assert.equal(view._matchingPackages().length,1);
+  view.hass = {user:{id:"other"},callWS};
+  assert.equal(view._query,"");
+  assert.deepEqual(view._payload.packages,[]);
+  assert.ok(!view.shadowRoot.innerHTML.includes("私人提醒"));
+  view.setConfig({show_notes:false});
+  await view._load();
+  assert.ok(!calls.at(-1).include_notes);
+  assert.ok(!view.shadowRoot.innerHTML.includes("私人提醒"));
+  assert.equal(view._noteEditor(row),"");
+  view._query = "私人提醒";
+  assert.equal(view._matchingPackages().length,0);
+  view.setConfig({show_details:false,show_timeline:false});
+  await view._load();
+  assert.ok(!calls.at(-1).include_notes && !view._notesEnabled);
+  view.setConfig({display_mode:"summary"});
+  await view._load();
+  assert.deepEqual(calls.at(-1),{type:"guotrace/packages",summary_only:true});
+  assert.ok(!view.shadowRoot.innerHTML.includes("私人提醒"));
+  assert.equal(view._noteEditor(row),"");
+});
+
+test("switching HA users discards a late response with notes", async () => {
+  const view = freshCard();
+  let finish;
+  view.hass = {user:{id:"one"},callWS: () => new Promise(resolve=>{finish=resolve;})};
+  const pending = view._load();
+  view.hass = {user:{id:"two"},callWS:async()=>({accounts:[],packages:[]})};
+  await view._load();
+  finish({accounts:[{entry_id:"a"}],packages:[{entry_id:"a",note:"SECRET"}]});
+  await pending;
+  assert.deepEqual(view._payload.packages,[]);
+  assert.ok(!view.shadowRoot.innerHTML.includes("SECRET"));
+});
+
+test("legacy servers can display parcels and failed refreshes never repeat on timeout", async () => {
+  const view = freshCard();
+  const calls = [];
+  view.hass = {user:{id:"u"}, callWS:async msg=>{
+    calls.push(msg);
+    if (msg.include_notes) throw {code:"invalid_format"};
+    return {accounts:[],packages:[]};
+  }};
+  await view._load();
+  assert.equal(view._error,"");
+  assert.equal(calls.length,2);
+  assert.ok(!calls[1].include_notes && !view._notesEnabled);
+  await view._load();
+  assert.equal(calls.length,3);
+  view.hass = {user:{id:"u"}, connection:{}, callWS:async msg=>{
+    calls.push(msg);
+    throw {code:"timeout"};
+  }};
+  await view._load(true);
+  assert.equal(calls.length,4);
+  assert.ok(calls[3].refresh && calls[3].include_notes && view._error);
+});
+
+test("note edits require explicit save and use the last known revision", async t => {
+  const view = freshCard();
+  const row = {entry_id:"a",parcel_id:"b",note:"first",note_revision:"v1"};
+  view._payload.packages = [row];
+  const requests = [], notices = [];
+  const previous = window.dispatchEvent;
+  t.after(()=>{window.dispatchEvent=previous;});
+  window.dispatchEvent = event => notices.push(event);
+  view._hass = {user:{id:"u"},callWS:async msg=>{
+    requests.push(msg);
+    if (msg.note === "conflict") throw {code:"note_conflict", message:"sensitive"};
+    return {note:msg.note,note_revision:msg.note ? "v2" : ""};
+  }};
+  const field = {focus(){}};
+  const nodes = {input:field,".note-edit":{focus(){}},".note-read":{},p:{},
+    ".note-status":{},".note-clear":{},".note-cancel":{},form:{elements:[field]}};
+  const find = key => nodes[key];
+  nodes.form.querySelector = nodes[".note-read"].querySelector = find;
+  view._dialog = {open:true,querySelector:()=>({querySelector:find})};
+  view._bindNoteEditor(view._dialog,row);
+  const edit = nodes[".note-edit"].onclick;
+  const save = () => nodes.form.onsubmit({preventDefault(){}});
+  edit();
+  nodes[".note-clear"].onclick();
+  nodes[".note-cancel"].onclick();
+  assert.equal(requests.length,0);
+  assert.equal(field.value,"first");
+  edit();
+  field.value="  edited ";
+  await save();
+  assert.deepEqual(requests[0],{type:"guotrace/set_note",entry_id:"a",parcel_id:"b",
+    note:"edited",note_revision:"v1"});
+  assert.equal(row.note,"edited");
+  assert.equal(notices[0].type,"guotrace-notes-changed");
+  assert.equal(notices[0].detail,undefined);
+  edit();
+  field.value="conflict";
+  await save();
+  assert.equal(row.note,"edited");
+  assert.equal(field.value,"conflict");
+  assert.match(nodes[".note-status"].textContent,/本次未保存/);
+  assert.doesNotMatch(nodes[".note-status"].textContent,/sensitive/);
+  nodes[".note-clear"].onclick();
+  await save();
+  assert.equal(requests[2].note_revision,"v2");
+  assert.equal(row.note,"");
+});

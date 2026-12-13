@@ -9,11 +9,13 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
 from .models import PROBLEM_STATUSES, count_statuses, mask_tracking_number
+from .notes import DATA_NOTES, NOTE_LIMIT
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 
 
@@ -113,6 +115,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         vol.Optional("refresh", default=False): bool,
         vol.Optional("refresh_entry_id"): str,
         vol.Optional("summary_only", default=False): bool,
+        vol.Optional("include_notes", default=False): bool,
     }
 )
 @websocket_api.async_response
@@ -139,6 +142,9 @@ async def websocket_packages(
         )
         refresh_results = dict(zip(targets, results, strict=True))
     statuses = set(msg.get("statuses") or [])
+    notes = None
+    if msg.get("include_notes") and not msg.get("summary_only"):
+        notes = hass.data.get(DOMAIN, {}).get(DATA_NOTES)
     visibility = hass.data.get(DOMAIN, {}).get(DATA_VISIBILITY)
     hidden = visibility.hidden if visibility else frozenset()
     manage = bool(visibility and connection.user.is_admin and not msg.get("summary_only"))
@@ -274,6 +280,8 @@ async def websocket_packages(
         revision_parts.append(f"{entry_id}:{snapshot.revision}")
         for parcel in visible:
             row = parcel.as_dict(include_sensitive=True)
+            if notes:
+                row.update(notes.fields(connection.user.id, parcel))
             courier = hass.data[DOMAIN].get(DATA_COURIER)
             if courier and courier.service != "off" and not row["timeline"]:
                 extra = courier.cached(parcel)
@@ -320,6 +328,48 @@ async def websocket_packages(
             **({"hidden_items": list(hidden_items.values())} if manage else {}),
         },
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/set_note",
+        vol.Required("entry_id"): str,
+        vol.Required("parcel_id"): str,
+        vol.Required("note"): vol.All(str, vol.Length(max=NOTE_LIMIT)),
+        vol.Required("note_revision"): vol.All(str, vol.Length(max=64)),
+    }
+)
+@websocket_api.async_response
+async def websocket_set_note(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Resolve the parcel and the authenticated HA user exclusively on this server."""
+    domain = hass.data[DOMAIN]
+    coordinators = domain.get(DATA_COORDINATORS, {})
+    coordinator = coordinators.get(msg["entry_id"])
+    snapshot = coordinator.data if coordinator else None
+    parcels = snapshot.parcels if snapshot else ()
+    parcel = next((p for p in parcels if p.parcel_id == msg["parcel_id"]), None)
+    visibility = domain.get(DATA_VISIBILITY)
+    hidden = visibility.hidden if visibility else frozenset()
+    key = shipment_key(parcel) if parcel else None
+    if not parcel or key in hidden or key in _hidden_orders(coordinators, hidden):
+        connection.send_error(msg["id"], "missing", "包裹已变更，请重新打开列表")
+        return
+    try:
+        fields = await domain[DATA_NOTES].async_set(
+            connection.user.id, parcel, msg["note"], msg["note_revision"]
+        )
+    except ValueError:
+        connection.send_error(msg["id"], "invalid_note", "请检查运单或备注内容")
+        return
+    except (OSError, HomeAssistantError):
+        connection.send_error(msg["id"], "save_failed", "无法保存备注，请检查本地存储")
+        return
+    if fields is None:
+        connection.send_error(msg["id"], "note_conflict", "备注已变更，请重新打开包裹")
+        return
+    connection.send_result(msg["id"], fields)
 
 
 @websocket_api.websocket_command(
@@ -424,3 +474,4 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_packages)
     websocket_api.async_register_command(hass, websocket_timeline)
     websocket_api.async_register_command(hass, websocket_visibility)
+    websocket_api.async_register_command(hass, websocket_set_note)

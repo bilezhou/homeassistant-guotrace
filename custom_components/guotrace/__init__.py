@@ -24,6 +24,7 @@ from .const import (
 from .coordinator import GuoTraceCoordinator
 from .courier import CourierFallback
 from .frontend import async_register_frontend
+from .notes import DATA_NOTES, ParcelNotes
 from .visibility import DATA_VISIBILITY, Visibility
 from .websocket import async_register_websocket
 
@@ -37,6 +38,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         visibility = Visibility(hass)
         await visibility.async_load()
         domain_data[DATA_VISIBILITY] = visibility
+    if DATA_NOTES not in domain_data:
+        notes = ParcelNotes(hass)
+        await notes.async_load()
+        domain_data[DATA_NOTES] = notes
     if DATA_COURIER not in domain_data:
         from homeassistant.helpers.event import async_track_time_interval
 

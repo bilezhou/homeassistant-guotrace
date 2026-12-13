@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.12";
+const CARD_VERSION = "0.8.13";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -46,6 +46,7 @@ const DEFAULT_CONFIG = Object.freeze({
   density: "comfortable",
   display_mode: "auto",
   show_details: true,
+  show_notes: true,
   layout: "auto",
   columns: 0,
   min_item_width: 320,
@@ -314,6 +315,7 @@ class GuoTraceCard extends HTMLElement {
           { value: "summary", label: "仅数量 · 适合公共屏幕" },
         ] } } },
         { name: "show_details", selector: { boolean: {} } },
+        { name: "show_notes", selector: { boolean: {} } },
         { name: "entry_ids", selector: { config_entry: { integration: "guotrace", multiple: true } } },
         {
           name: "statuses",
@@ -488,6 +490,7 @@ class GuoTraceCard extends HTMLElement {
         density: "信息密度",
         display_mode: "卡片模式",
         show_details: "点击包裹查看详情和轨迹",
+        show_notes: "显示和编辑我的包裹备注",
         layout: "布局模式",
         columns: "网格列数（0 为自动）",
         min_item_width: "包裹卡片最小宽度",
@@ -550,6 +553,11 @@ class GuoTraceCard extends HTMLElement {
     this._accountScope = "direct";
     this._stateSignature = "";
     this._requestSerial = 0;
+    this._onNotesChanged = () => {
+      if (!this._notesEnabled) return;
+      if (this._loading) this._reloadNotes = true;
+      else this._scheduleLoad(true);
+    };
     this._loadTimer = null;
     this._resizeObserver = null;
     this._query = "";
@@ -599,6 +607,9 @@ class GuoTraceCard extends HTMLElement {
       clampNumber(config.max_item_width, DEFAULT_CONFIG.max_item_width, 280, 1200),
     );
     const previousEntries = this._config.entry_ids;
+    const previousNotes = this._config.show_notes;
+    const showDetails = boolValue(config.show_details, DEFAULT_CONFIG.show_details);
+    const showTimeline = boolValue(config.show_timeline, DEFAULT_CONFIG.show_timeline);
     const summaryChanged = (this._config.display_mode === "summary") !== (config.display_mode === "summary");
     this._config = {
       ...DEFAULT_CONFIG,
@@ -612,7 +623,9 @@ class GuoTraceCard extends HTMLElement {
       completed_days: Math.floor(clampNumber(config.completed_days, DEFAULT_CONFIG.completed_days, 0, 3650)),
       density,
       display_mode: ["overview", "full", "summary"].includes(config.display_mode) ? config.display_mode : "auto",
-      show_details: boolValue(config.show_details, DEFAULT_CONFIG.show_details),
+      show_details: showDetails,
+      // Existing shared-screen configurations often suppress both detail links.
+      show_notes: boolValue(config.show_notes, DEFAULT_CONFIG.show_notes && (showDetails || showTimeline)),
       layout,
       columns: clampNumber(config.columns, DEFAULT_CONFIG.columns, 0, 4),
       min_item_width: minItemWidth,
@@ -629,7 +642,7 @@ class GuoTraceCard extends HTMLElement {
       show_status_filter: boolValue(config.show_status_filter, DEFAULT_CONFIG.show_status_filter),
       show_refresh: boolValue(config.show_refresh, DEFAULT_CONFIG.show_refresh),
       show_images: boolValue(config.show_images, DEFAULT_CONFIG.show_images),
-      show_timeline: boolValue(config.show_timeline, DEFAULT_CONFIG.show_timeline),
+      show_timeline: showTimeline,
       show_account: boolValue(config.show_account, DEFAULT_CONFIG.show_account),
       show_platform: boolValue(config.show_platform, DEFAULT_CONFIG.show_platform),
       show_carrier: boolValue(config.show_carrier, DEFAULT_CONFIG.show_carrier),
@@ -653,7 +666,8 @@ class GuoTraceCard extends HTMLElement {
       card_height: clampNumber(config.card_height, DEFAULT_CONFIG.card_height, 0, 1600),
       empty_text: normalizedText(config.empty_text ?? DEFAULT_CONFIG.empty_text),
     };
-    if (summaryChanged || this._activeAccount !== "all" || JSON.stringify(previousEntries) !== JSON.stringify(this._config.entry_ids)) {
+    if (summaryChanged || previousNotes !== this._config.show_notes ||
+        this._activeAccount !== "all" || JSON.stringify(previousEntries) !== JSON.stringify(this._config.entry_ids)) {
       this._directory = [];
       this._comparison = null;
       this._resetAccount("all");
@@ -670,12 +684,20 @@ class GuoTraceCard extends HTMLElement {
 
   set hass(value) {
     const first = !this._hass;
+    const changedUser = !first && this._hass.user?.id !== value?.user?.id;
+    if (this._hass?.connection !== value?.connection) this._legacyNotes = false;
     this._hass = value;
+    if (changedUser) {
+      this._directory = [];
+      this._comparison = null;
+      this._resetAccount("all");
+      this._render();
+    }
     this._watchVisibility();
     const signature = this._revisionSignature(value);
-    if (first || signature !== this._stateSignature) {
+    if (first || changedUser || signature !== this._stateSignature) {
       this._stateSignature = signature;
-      this._scheduleLoad(first);
+      this._scheduleLoad(first || changedUser);
     } else if (!this._loaded && !this._loading) {
       this._scheduleLoad(false);
     }
@@ -712,6 +734,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   connectedCallback() {
+    window.addEventListener("guotrace-notes-changed", this._onNotesChanged);
     this._watchVisibility();
     clearInterval(this._labelTimer);
     this._labelTimer = setInterval(this._updateLabel, 60000);
@@ -728,6 +751,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    window.removeEventListener("guotrace-notes-changed", this._onNotesChanged);
     this._unwatchVisibility();
     if (this._loadTimer) window.clearTimeout(this._loadTimer);
     this._loadTimer = null;
@@ -817,6 +841,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _resetAccount(id) {
+    this._reloadNotes = false;
     // A superseded fetch may still finish, including a previous manual sync.
     ++this._requestSerial;
     clearTimeout(this._loadTimer);
@@ -843,6 +868,25 @@ class GuoTraceCard extends HTMLElement {
     if (this._config.display_mode === "summary") message.summary_only = true;
     if (this._config.entry_ids.length) message.entry_ids = [...this._config.entry_ids];
     return message;
+  }
+
+  get _notesEnabled() {
+    return this._config.show_notes && this._config.display_mode !== "summary" &&
+      !!this._hass?.user?.id && !this._legacyNotes;
+  }
+
+  async _readPackages(message) {
+    if (!this._notesEnabled || message.summary_only) return this._hass.callWS(message);
+    const hass = this._hass;
+    try {
+      return await hass.callWS({ ...message, include_notes: true });
+    } catch (error) {
+      // Old backends reject unknown fields before running the command.
+      // Never repeat a refresh on a timeout or any other error.
+      if (error?.code !== "invalid_format" || hass.user.id !== this._hass?.user?.id) throw error;
+      this._legacyNotes = true;
+      return hass.callWS(message);
+    }
   }
 
   _indexAccounts(response, signature) {
@@ -939,7 +983,7 @@ class GuoTraceCard extends HTMLElement {
         refreshed = await this._hass.callWS({ ...this._listRequest(), refresh: true });
         if (request !== this._requestSerial) return;
       }
-      let response = await this._hass.callWS(message);
+      let response = await this._readPackages(message);
       if (request !== this._requestSerial) return;
       if (message.summary_only) {
         // Never downgrade to a detailed request if the server is out of date.
@@ -1018,6 +1062,10 @@ class GuoTraceCard extends HTMLElement {
       if (request === this._requestSerial) {
         this._loading = false;
         this._render(true);
+        if (this._reloadNotes) {
+          this._reloadNotes = false;
+          this._scheduleLoad(true);
+        }
         if (force && this._feedback) {
           clearTimeout(this._feedbackTimer);
           this._feedbackTimer = setTimeout(() => {
@@ -1150,6 +1198,7 @@ class GuoTraceCard extends HTMLElement {
       if (this._carrier && normalizedText(p.carrier || p.company) !== this._carrier) return false;
       if (!query) return true;
       const fields = [p.title, p.carrier, p.company];
+      if (this._notesEnabled) fields.push(p.note);
       if (this._config.show_tracking) fields.push(this._config.show_tracking_number
         ? p.tracking_number : p.masked_tracking_number || maskTracking(p.tracking_number));
       return fields.some(value => normalizedText(value).toLowerCase().includes(query));
@@ -1307,7 +1356,7 @@ class GuoTraceCard extends HTMLElement {
       return `<li><strong>${escapeHTML(this._accountLabel(a))}</strong><span>${label} · ${escapeHTML(updated)}${extra}</span></li>`;
     }).join("");
     return `<div class="tools">
-      <input type="search" class="search" aria-label="搜索包裹" placeholder="搜索商品、快递公司${this._config.show_tracking ? "或单号尾号" : ""}" value="${escapeHTML(this._query)}">
+      <input type="search" class="search" aria-label="搜索包裹" autocomplete="off" placeholder="搜索商品${this._notesEnabled ? "、备注" : ""}、快递公司${this._config.show_tracking ? "或单号尾号" : ""}" value="${escapeHTML(this._query)}">
       ${this._config.show_carrier ? `<select class="carrier-filter" aria-label="筛选快递公司"><option value="">全部快递公司</option>
         ${carriers.map(c => `<option value="${escapeHTML(c)}" ${c === this._carrier ? "selected" : ""}>${escapeHTML(c)}</option>`).join("")}</select>` : ""}
       ${health ? `<details class="health"><summary>账号状态 · ${issues ? `${issues} 个需关注` : `${selected.length} 个正常`}</summary><ul>${health}</ul></details>` : ""}
@@ -1628,6 +1677,8 @@ class GuoTraceCard extends HTMLElement {
       <div class="parcel-content">
         <div class="parcel-title-row"><span class="status-label"><i aria-hidden="true">${meta.icon}</i>${statusLabel}</span>${etaLine}${latestTimeBlock}</div>
         <h4>${escapeHTML(title)}</h4>
+        ${!detail && this._notesEnabled && parcel.note
+          ? `<p class="parcel-note"><b>备注</b>${escapeHTML(parcel.note)}</p>` : ""}
         ${metaRow}
         ${latestEvent}
         ${hint}
@@ -1850,14 +1901,113 @@ class GuoTraceCard extends HTMLElement {
     }
   }
 
+  _noteEditor(parcel) {
+    if (!this._notesEnabled || !parcel.entry_id || !parcel.parcel_id ||
+        typeof parcel.note_revision !== "string") return "";
+    return `<section class="note-box" aria-label="我的备注">
+      <div class="note-read">
+        <div><strong>我的备注</strong><small>仅当前 HA 用户可见</small></div>
+        <button type="button" class="note-edit"></button>
+        <p></p>
+      </div>
+      <form hidden autocomplete="off">
+        <label>我的备注<input type="text" maxlength="120" placeholder="例如，生日礼物，先别拆" autocomplete="off" spellcheck="false"></label>
+        <div class="note-actions">
+          <button type="button" class="note-clear">清空</button>
+          <button type="button" class="note-cancel">取消</button>
+          <button type="submit" class="note-save">保存</button>
+        </div>
+      </form>
+      <small class="note-status" role="status"></small>
+    </section>`;
+  }
+
+  _bindNoteEditor(dialog, parcel) {
+    const box = dialog.querySelector(".note-box");
+    if (!box) return;
+    const read = box.querySelector(".note-read");
+    const edit = box.querySelector(".note-edit");
+    const form = box.querySelector("form");
+    const input = form.querySelector("input");
+    const status = box.querySelector(".note-status");
+    const user = this._hass.user.id;
+    let note = parcel.note || "";
+    let revision = parcel.note_revision;
+    let saving = false;
+    const show = (editing, hint = "") => {
+      read.hidden = editing;
+      form.hidden = !editing;
+      read.querySelector("p").textContent = note;
+      edit.textContent = note ? "修改备注" : "添加备注";
+      input.value = note;
+      status.textContent = hint;
+      if (editing) input.focus();
+    };
+    show(false);
+    edit.onclick = () => show(true);
+    form.querySelector(".note-clear").onclick = () => {
+      input.value = "";
+      status.textContent = "点击保存后清空备注";
+      input.focus();
+    };
+    input.oninput = () => { status.textContent = ""; };
+    form.querySelector(".note-cancel").onclick = () => {
+      show(false);
+      edit.focus();
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (saving || !this._notesEnabled || user !== this._hass.user.id) return;
+      saving = true;
+      for (const field of form.elements) field.disabled = true;
+      status.textContent = "正在保存…";
+      try {
+        const result = await this._hass.callWS({
+          type: "guotrace/set_note", entry_id: parcel.entry_id, parcel_id: parcel.parcel_id,
+          note: input.value.trim(), note_revision: revision,
+        });
+        if (user !== this._hass?.user?.id || !this._notesEnabled) return;
+        if (typeof result?.note !== "string" || typeof result.note_revision !== "string") throw new Error();
+        note = result.note;
+        revision = result.note_revision;
+        const current = this._payload.packages.find(p =>
+          p.entry_id === parcel.entry_id && p.parcel_id === parcel.parcel_id);
+        if (current) {
+          current.note = note;
+          current.note_revision = revision;
+        }
+        if (this._dialog === dialog) {
+          show(false, note ? "已保存" : "已清空");
+          edit.focus();
+        }
+        this._render(true);
+        // Invalidate other cards in this tab without broadcasting private data.
+        window.dispatchEvent(new Event("guotrace-notes-changed"));
+      } catch (error) {
+        if (this._dialog !== dialog) return;
+        if (error?.code === "note_conflict" || error?.code === "missing") {
+          status.textContent = "包裹或备注已更新。本次未保存，请复制要保留的文字，关闭后重新打开。";
+          this._onNotesChanged();
+        } else {
+          status.textContent = "备注未保存，请检查 HA 连接和本地存储后重试。";
+        }
+      } finally {
+        saving = false;
+        for (const field of form.elements) field.disabled = false;
+      }
+    };
+  }
+
   _openDetails(parcel) {
     if (!parcel || this._dialog) return;
     const showTrace = this._config.show_timeline || this._config.show_event;
     const canHide = this._hass?.user?.is_admin && parcel.visibility_id;
     const dialog = this._showDialog("包裹详情", `
       ${this._renderParcel(parcel, true)}
+      ${this._noteEditor(parcel)}
       ${canHide ? '<button class="hide-one" type="button">隐藏此包裹</button>' : ""}
       ${showTrace ? '<section class="timeline" aria-label="物流轨迹"></section>' : ""}`);
+    this._bindNoteEditor(dialog, parcel);
     dialog.querySelector(".hide-one")?.addEventListener("click", () => this._manage("hide", parcel));
     if (showTrace) this._loadTimeline(dialog, parcel);
   }
@@ -2210,10 +2360,26 @@ class GuoTraceCard extends HTMLElement {
       .reason, .muted { margin:5px 0; font-size:13px; }
       .parcel-detail { width:min(640px,94vw); max-width:94vw; max-height:86dvh; overflow:auto; overscroll-behavior:contain; padding:0 16px 16px; background:var(--gt-surface); color:var(--primary-text-color); border:1px solid var(--gt-border); border-radius:20px; --gt-title-lines:20; --gt-event-lines:50; --gt-font-scale:1; --gt-image-size:76px; }
       .manage-bar { display:flex; flex-wrap:wrap; gap:6px; padding:0 var(--gt-card-padding) 8px; }
-      .manage-bar button, .hide-one, .manage-body button { background:transparent; color:var(--gt-accent); border:1px solid var(--gt-border);
+      .manage-bar button, .hide-one, .manage-body button, .note-box button { background:transparent; color:var(--gt-accent); border:1px solid var(--gt-border);
         border-radius:10px; padding:7px 12px; font:inherit; font-size:13px; cursor:pointer; min-height:36px; }
       .manage-bar button:hover, .hide-one:hover { background:var(--gt-accent-soft); }
       .hide-one { margin-top:12px; }
+      .parcel-note { margin:5px 0; font-size:calc(13px * var(--gt-font-scale)); line-height:1.5; overflow-wrap:anywhere;
+        display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+      .parcel-note b { color:var(--gt-accent); font-size:.9em; margin-right:6px; }
+      .note-box { margin-top:14px; padding:12px; background:var(--gt-accent-soft); border-radius:12px; font-size:14px; }
+      .note-box [hidden], .note-box :empty:is(p,small) { display:none; }
+      .note-read, .note-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+      .note-read div { flex:1 1 110px; }
+      .note-read p { margin:0; flex-basis:100%; line-height:1.55; overflow-wrap:anywhere; }
+      .note-box small { display:block; font-size:12px; margin-top:4px; color:var(--gt-muted); }
+      .note-box input { display:block; width:100%; min-width:0; margin:8px 0; padding:10px; font:inherit; font-size:16px;
+        background:var(--gt-surface); color:inherit; border:1px solid var(--gt-border); border-radius:8px; }
+      .note-actions { justify-content:flex-end; gap:6px; }
+      .note-actions button { padding-inline:10px; }
+      .note-actions .note-clear { margin-right:auto; color:var(--error-color,#d64c48); }
+      .note-actions .note-save { color:var(--primary-text-color); font-weight:600; background:var(--gt-surface); }
+      .note-box button:disabled { opacity:.55; cursor:wait; }
       .manage-body { font-size:14px; overflow-wrap:anywhere; }
       .manage-body p { margin:4px 0 12px; color:var(--gt-muted); line-height:1.6; }
       .manage-body label { display:flex; gap:10px; align-items:center; padding:12px 0; border-bottom:1px solid var(--gt-border); cursor:pointer; }

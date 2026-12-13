@@ -46,7 +46,9 @@ def runtime(monkeypatch):
         "homeassistant.config_entries": entries,
         "homeassistant.components": SimpleNamespace(websocket_api=api),
         "homeassistant.core": SimpleNamespace(HomeAssistant=object),
-        "homeassistant.exceptions": SimpleNamespace(ConfigEntryAuthFailed=PermissionError),
+        "homeassistant.exceptions": SimpleNamespace(
+            ConfigEntryAuthFailed=PermissionError, HomeAssistantError=RuntimeError
+        ),
         "homeassistant.helpers.aiohttp_client": sessions,
         "homeassistant.helpers.storage": SimpleNamespace(Store=MagicMock()),
         "homeassistant.helpers.update_coordinator": SimpleNamespace(
@@ -234,6 +236,102 @@ async def test_refresh_scope_independent_cooldowns_and_failure(runtime):
     rows = conn.send_result.call_args.args[1]["accounts"]
     assert not rows[0]["stale"] and rows[1]["stale"]
     accounts["outside"].async_refresh_from_card.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_private_notes_follow_the_waybill_but_never_the_shared_snapshot(runtime):
+    coordinators = {
+        entry: SimpleNamespace(data=snapshot(runtime, entry), last_update_success=True)
+        for entry in ("one", "two")
+    }
+    domain = {runtime.DATA_COORDINATORS: coordinators}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain}, bus=MagicMock())
+    notes = domain[runtime.DATA_NOTES] = runtime.ParcelNotes(hass)
+    store = notes._store
+    store.async_save = AsyncMock()
+    store.async_load = AsyncMock(side_effect=lambda: store.async_save.call_args.args[0])
+    conn = MagicMock()
+    conn.user.is_admin = False
+    conn.user.id = "user-one"
+    ws = runtime.websocket
+
+    async def packages(**extra):
+        await ws.websocket_packages(hass, conn, {"id": 1, **extra})
+        return conn.send_result.call_args.args[1]
+
+    parcel = coordinators["one"].data.parcels[0]
+    msg = {"id": 2, "entry_id": "one", "parcel_id": parcel.parcel_id,
+           "note": "  小礼物\n别拆  ", "note_revision": ""}
+    await ws.websocket_set_note(hass, conn, msg)
+    first = conn.send_result.call_args.args[1]
+    assert first["note"] == "小礼物 别拆" and len(first["note_revision"]) == 64
+    saved = store.async_save.call_args.args[0]
+    assert "user-one" not in str(saved) and "private" not in str(saved)
+    assert "note" not in parcel.as_dict()
+    assert "note" not in str(await packages())
+    assert "note" not in str(await packages(summary_only=True, include_notes=True))
+    domain[runtime.DATA_NOTES] = runtime.ParcelNotes(hass)
+    await domain[runtime.DATA_NOTES].async_load()
+    for entries in (["one"], ["two"], ["one", "two"]):
+        result = await packages(include_notes=True, entry_ids=entries)
+        assert len(result["packages"]) == 1
+        assert result["packages"][0]["note"] == first["note"]
+        assert "note" not in str(result["accounts"])
+
+    conn.user.id = "user-two"
+    conn.user.is_admin = True
+    assert (await packages(include_notes=True))["packages"][0]["note"] == ""
+    await ws.websocket_set_note(hass, conn, {**msg, "note": "second"})
+    conn.user.id = "user-one"
+    assert "second" not in str(await packages(include_notes=True))
+    await ws.websocket_set_note(hass, conn, {**msg, **first, "note": "new"})
+    edited = conn.send_result.call_args.args[1]
+    assert edited["note"] == "new"
+    await ws.websocket_set_note(hass, conn, {**msg, **first, "note": "stale"})
+    assert conn.send_error.call_args.args[1] == "note_conflict"
+    assert (await packages(include_notes=True))["packages"][0]["note"] == "new"
+    await ws.websocket_set_note(hass, conn, {**msg, **edited, "note": " "})
+    assert conn.send_result.call_args.args[1] == {"note": "", "note_revision": ""}
+    assert list(store.async_save.call_args.args[0]["notes"].values()) == ["second"]
+    hass.bus.async_fire.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_note_guards_and_write_failures(runtime):
+    coord = SimpleNamespace(data=snapshot(runtime, "a"), last_update_success=True)
+    domain = {runtime.DATA_COORDINATORS: {"a": coord}}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain})
+    notes = domain[runtime.DATA_NOTES] = runtime.ParcelNotes(hass)
+    store = notes._store
+    store.async_save = AsyncMock()
+    store.async_load = AsyncMock(return_value=None)
+    conn = MagicMock()
+    conn.user.id = "u"
+    parcel = coord.data.parcels[0]
+    msg = {"id": 1, "entry_id": "a", "parcel_id": parcel.parcel_id,
+           "note": "secret", "note_revision": ""}
+
+    async def rejected(code, **extra):
+        conn.reset_mock()
+        await runtime.websocket.websocket_set_note(hass, conn, {**msg, **extra})
+        conn.send_result.assert_not_called()
+        assert conn.send_error.call_args.args[1] == code
+        assert "secret" not in str(conn.send_error.call_args)
+
+    await rejected("missing", entry_id="other")
+    await rejected("missing", parcel_id="not-real")
+    await rejected("invalid_note", note="a" * 121)
+    await rejected("invalid_note", note="a\x00b")
+    for tracking in ("", "123***456"):
+        assert notes.fields("u", runtime.models.Parcel("a", "a", tracking)) == {}
+    domain[runtime.DATA_VISIBILITY] = SimpleNamespace(hidden={runtime.visibility.shipment_key(parcel)})
+    await rejected("missing")
+    store.async_save.assert_not_called()
+    domain.pop(runtime.DATA_VISIBILITY)
+    await rejected("save_failed")
+    store.async_save.side_effect = OSError("secret")
+    await rejected("save_failed")
+    assert not notes.fields("u", parcel)["note"]
 
 
 @pytest.mark.asyncio

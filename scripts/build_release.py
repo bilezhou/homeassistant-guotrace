@@ -24,6 +24,7 @@ MODULES = (
     "jd_render",
     "pdd_render",
     "models",
+    "notes",
     "providers",
     "qr_login",
     "sensor",

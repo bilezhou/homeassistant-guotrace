@@ -10,7 +10,7 @@
   <p><a href="#安装">安装</a> · <a href="#添加账号">六个平台</a> · <a href="docs/dashboard.md">卡片设置</a> · <a href="docs/automation.md">取件提醒</a> · <a href="docs/troubleshooting.md">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 </div>
 
-**v0.8.12** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
+**v0.8.13** · Home Assistant 2025.1.0 起 · HACS 自定义仓库 · [GPL-3.0-only](LICENSE)
 
 > [!IMPORTANT]
 > **优先使用 Cookie 登录，扫码仅为实验功能。** 菜鸟、淘宝、京东、拼多多和小米快递默认进入 Cookie 导入页。丰巢使用短信登录。扫码可能反复提示过期，遇到问题请直接切回 Cookie。登录信息只填在自己的可信 HA 中。[查看各平台登录步骤](docs/troubleshooting.md#登录方式怎么选)
@@ -25,6 +25,7 @@
 | 马上查一下物流 | [手动刷新快递](#手动刷新快递)，可更新当前账号或全部账号 |
 | 手机首页看在途包裹 | [概览卡片](docs/dashboard.md#概览页单列卡片)可折叠已完成，点商品展开详情 |
 | 查找某个包裹 | [完整仪表盘](docs/dashboard.md#卡片设置)支持搜索、快递公司筛选、查看轨迹和签收时间 |
+| 记下哪件礼物先别拆 | 在包裹详情里[添加个人备注](docs/dashboard.md#我的包裹备注)，也能按备注搜索 |
 | 待取数量增加时收到通知 | [一键导入取件提醒](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbilezhou%2Fhomeassistant-guotrace%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fguotrace%2Fpickup_reminder.yaml)，也可[先看说明](docs/automation.md) |
 
 <details>
@@ -64,7 +65,7 @@
 
 **补查物流**　各账号都没有轨迹时，可选用[快递100或快递鸟](docs/dashboard.md#第三方物流查询)。第三方服务默认关闭，需自备接口凭据。
 
-**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.12`。回退前可将 `summary` 卡片改回 `overview`。
+**从旧版升级**　备份配置，更新集成，重启 HA 后刷新浏览器。无需删除已有账号。若卡片仍是旧版，请按[资源检查步骤](docs/dashboard.md#卡片加载失败)核对 `/guotrace/guotrace-card.js?v=0.8.13`。回退前可将 `summary` 卡片改回 `overview`。
 
 ## 添加账号
 
@@ -87,6 +88,8 @@
 平台返回的包裹范围、图片和物流详情可能不同。裹迹每 15 分钟自动同步，每个账号每分钟可手动同步一次。默认展示平台本次返回的所有包裹，每张卡片都可设置已结束订单和包裹的保留天数。已退款、换货或补寄成功等订单也按此设置过滤。[如何区分多个账号的包裹](docs/dashboard.md#如何区分多个账号的包裹) · [扫码与同步排查](docs/troubleshooting.md)
 
 ## 查看物流与清理包裹
+
+**我的备注**　打开有运单号的包裹，点「添加备注」，输入「周末带给爸妈」后保存。备注会显示在商品标题下，完整仪表盘可以按备注搜索。同一 HA 用户在不同设备上可查看自己的备注。共用屏幕可关闭 `show_notes` 或使用仅数量模式。
 
 点击快递下方的 **查看完整物流轨迹** 或 **查看物流信息**，在弹窗里查看时间线。只有一条或没有轨迹时，裹迹会尝试从该账号补查，平台只提供订单状态时会说明原因。
 
