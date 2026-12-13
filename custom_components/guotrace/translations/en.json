@@ -4,30 +4,30 @@
     "step": {
       "user": {
         "title": "Add a parcel platform account",
-        "description": "Choose the platform and an account label. For supported platforms, import cookies first. QR sign-in can expire or require additional verification. Fengchao uses SMS.",
+        "description": "Choose a platform and label. Cookie import is the default. QR sign-in is experimental and off by default. Fengchao uses SMS.",
         "data": {
           "platform": "Platform",
           "account_name": "Account label"
         }
       },
       "credentials": {
-        "title": "Sign in to {platform} · {account_name}",
-        "description": "Use only your own session. Paste the Cookie field or just its value. Only JD and Pinduoduo quick import support cURL. Credentials remain in Home Assistant.",
+        "title": "Import Cookie · {platform} · {account_name}",
+        "description": "Paste the Cookie into your own trusted Home Assistant. To use an alternative, leave the field blank and enable the switch below. A supplied Cookie always takes priority.",
         "data": {
-          "cookie": "Login Cookie or access token",
-          "phone_numbers": "Xiaomi bound phone numbers (optional)"
-        }
-      },
-      "login_method": {
-        "title": "Sign in to {platform} · {account_name}",
-        "description": "Cookie import is recommended. Other available sign-in methods can be tried below. Only use your own trusted Home Assistant instance.",
-        "data": {
-          "login_method": "Sign-in method"
+          "cookie": "Cookie (recommended)",
+          "phone_numbers": "Xiaomi bound phone numbers (optional)",
+          "use_experimental_qr": "Try QR sign-in (experimental)",
+          "use_web_login": "Import from the official orders page"
+        },
+        "data_description": {
+          "cookie": "Paste a complete Cookie header or its value. Pinduoduo also accepts a token for pickup stations only. Xiaomi requires cUserId and the assistant service token from the same session.",
+          "use_experimental_qr": "QR codes may expire or require additional verification. You can return to Cookie import.",
+          "use_web_login": "Open instructions for pasting a cURL request from the JD or Pinduoduo orders page."
         }
       },
       "taobao_qr": {
-        "title": "Scan to sign in to {platform}",
-        "description": "If scanning fails, select “Switch to cookie import” and submit. Distinct codes shown in this window: {qr_count}. Scan with Mobile Taobao and confirm, then submit here with Generate a new QR code off. To replace a code, enable that switch and submit. If no code is shown, submit once to retry.",
+        "title": "Scan to sign in to {platform} (experimental)",
+        "description": "QR sign-in is experimental. Cookie import is recommended. If scanning fails, select “Switch to cookie import” and submit. Distinct codes shown in this window: {qr_count}. Scan with Mobile Taobao and confirm, then submit here with Generate a new QR code off. To replace a code, enable that switch and submit. If no code is shown, submit once to retry.",
         "data": {
           "qr_code": "Official sign-in QR code",
           "renew_qr": "Generate a new QR code",
@@ -48,11 +48,18 @@
         }
       },
       "reauth_confirm": {
-        "title": "Sign in to {account_name} again",
-        "description": "The {platform} session expired.",
+        "title": "Update {account_name} · Cookie",
+        "description": "Use the same {platform} account as before. Paste the Cookie into your own trusted Home Assistant. To use an alternative, leave the field blank and enable the switch below. A supplied Cookie always takes priority.",
         "data": {
-          "cookie": "New Cookie or token",
-          "phone_numbers": "Xiaomi bound phone numbers (optional)"
+          "cookie": "Cookie (recommended)",
+          "phone_numbers": "Xiaomi bound phone numbers (optional)",
+          "use_experimental_qr": "Try QR sign-in (experimental)",
+          "use_web_login": "Import from the official orders page"
+        },
+        "data_description": {
+          "cookie": "Paste a complete Cookie header or its value. Pinduoduo also accepts a token for pickup stations only. Xiaomi requires cUserId and the assistant service token from the same session.",
+          "use_experimental_qr": "QR codes may expire or require additional verification. You can return to Cookie import.",
+          "use_web_login": "Open instructions for pasting a cURL request from the JD or Pinduoduo orders page."
         }
       },
       "reauth_fengchao": {
@@ -69,8 +76,8 @@
         }
       },
       "xiaomi_qr": {
-        "title": "Xiaomi parcels · {account_name}",
-        "description": "If scanning fails, select “Switch to cookie import” and submit. Scan with Xiaomi Account or Xiaomi Home and confirm assistant access. Enter only linked numbers if needed. If the code expires, turn on Generate a new QR code and submit. If no code is visible, submit once for a new code.",
+        "title": "Xiaomi parcels · {account_name} (experimental)",
+        "description": "QR sign-in is experimental. Cookie import is recommended. If scanning fails, select “Switch to cookie import” and submit. Scan with Xiaomi Account or Xiaomi Home and confirm assistant access. Enter only linked numbers if needed. If the code expires, turn on Generate a new QR code and submit. If no code is visible, submit once for a new code.",
         "data": {
           "qr_code": "Xiaomi sign-in code",
           "phone_numbers": "Linked phone numbers (optional)",
@@ -122,7 +129,8 @@
       "qr_canceled": "The sign-in was canceled. Submit once to start again. You can switch to cookie import.",
       "qr_repeated": "Taobao returned a code already shown or expired. It has been hidden. Wait a moment and submit again. You can switch to cookie import.",
       "qr_unavailable": "Taobao did not return an unused QR code. Reopen the setup later or use manual import. You can switch to cookie import.",
-      "xiaomi_parcel_4001": "Xiaomi Express rejected the parcel list request (4001). Check parcel access in the official app. If this persists, report only the error code, versions and sign-in steps."
+      "xiaomi_parcel_4001": "Xiaomi Express rejected the parcel list request (4001). Check parcel access in the official app. If this persists, report only the error code, versions and sign-in steps.",
+      "cookie_required": "Paste a Cookie or explicitly select the alternative sign-in method."
     },
     "abort": {
       "already_configured": "This platform account is already configured",

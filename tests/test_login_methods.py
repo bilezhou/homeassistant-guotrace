@@ -289,7 +289,13 @@ def test_translations_for_all_login_flows():
     base = Path(__file__).resolve().parents[1] / "custom_components" / "guotrace"
     for path in [base / "strings.json", *(base / "translations").glob("*.json")]:
         config = json.loads(path.read_text(encoding="utf-8"))["config"]
-        assert {"taobao_qr", "xiaomi_qr", "web_login", "login_method"} <= config["step"].keys()
+        assert {"taobao_qr", "xiaomi_qr", "web_login", "credentials", "reauth_confirm"} <= config["step"].keys()
+        for step in ["credentials", "reauth_confirm"]:
+            fields = config["step"][step]["data"]
+            assert {"cookie", "use_experimental_qr", "use_web_login"} <= fields.keys()
+            assert "cookie" in fields["cookie"].lower()
+            assert any(w in fields["use_experimental_qr"].lower() for w in ("实验", "experimental"))
+        assert config["error"]["cookie_required"]
         keys = ("web_missing_session", "web_wrong_site", "web_no_cookie",
                 "web_jd_incomplete", "web_pdd_incomplete")
         assert len({config["error"][key] for key in keys}) == len(keys)

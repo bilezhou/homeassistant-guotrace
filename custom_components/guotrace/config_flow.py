@@ -46,7 +46,6 @@ from .const import (
     CONF_CAINIAO_ENTRY,
     CONF_COOKIE,
     CONF_DETAIL_LIMIT,
-    CONF_LOGIN_METHOD,
     CONF_PHONE,
     CONF_PHONE_NUMBERS,
     CONF_PLATFORM,
@@ -55,9 +54,6 @@ from .const import (
     DEFAULT_DETAIL_LIMIT,
     DEFAULT_PLATFORM,
     DOMAIN,
-    LOGIN_METHOD_COOKIE,
-    LOGIN_METHOD_QR,
-    LOGIN_METHOD_WEB,
     MAX_DETAIL_LIMIT,
     MIN_DETAIL_LIMIT,
     PLATFORM_FENGCHAO,
@@ -82,7 +78,6 @@ from .xiaomi_qr import XiaomiQrLogin
 
 _LOGGER = logging.getLogger(__name__)
 _QR_PLATFORMS = {PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI}
-_LOGIN_PLATFORMS = _QR_PLATFORMS | set(LOGIN_PAGES)
 
 
 def _platform_schema(
@@ -109,7 +104,7 @@ def _platform_schema(
 
 def _cookie_schema(platform: str, phones: str = "") -> vol.Schema:
     fields: dict[Any, Any] = {
-        vol.Required(CONF_COOKIE): TextSelector(
+        vol.Optional(CONF_COOKIE): TextSelector(
             TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=True)
         )
     }
@@ -117,27 +112,11 @@ def _cookie_schema(platform: str, phones: str = "") -> vol.Schema:
         fields[vol.Optional(CONF_PHONE_NUMBERS, default=phones)] = TextSelector(
             TextSelectorConfig()
         )
+    if platform in _QR_PLATFORMS:
+        fields[vol.Optional("use_experimental_qr", default=False)] = BooleanSelector()
+    elif platform in LOGIN_PAGES:
+        fields[vol.Optional("use_web_login", default=False)] = BooleanSelector()
     return vol.Schema(fields)
-
-
-def _login_method_schema(platform: str) -> vol.Schema:
-    alternative = LOGIN_METHOD_WEB if platform in LOGIN_PAGES else LOGIN_METHOD_QR
-    label = "官网登录并快捷导入" if platform in LOGIN_PAGES else (
-        "小米账号扫码（可尝试）" if platform == PLATFORM_XIAOMI else "手机淘宝扫码（可尝试）"
-    )
-    return vol.Schema(
-        {
-            vol.Required(CONF_LOGIN_METHOD, default=LOGIN_METHOD_COOKIE): SelectSelector(
-                SelectSelectorConfig(
-                    options=[
-                        {"value": LOGIN_METHOD_COOKIE, "label": "导入 Cookie（推荐）"},
-                        {"value": alternative, "label": label},
-                    ],
-                    mode=SelectSelectorMode.DROPDOWN,
-                )
-            )
-        }
-    )
 
 
 def _flow_error(error: Exception) -> str:
@@ -233,36 +212,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._account_name = default_name if not name or name == DEFAULT_ACCOUNT_NAME else name
             if self._platform == PLATFORM_FENGCHAO:
                 return await self.async_step_fengchao()
-            if self._platform in _LOGIN_PLATFORMS:
-                return await self.async_step_login_method()
             return await self.async_step_credentials()
         return self.async_show_form(step_id="user", data_schema=_platform_schema())
-
-    async def async_step_login_method(
-        self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
-        """Offer only methods that are implemented for this account."""
-
-        if user_input is not None:
-            method = str(user_input.get(CONF_LOGIN_METHOD, LOGIN_METHOD_COOKIE))
-            if method == LOGIN_METHOD_WEB and self._platform in LOGIN_PAGES:
-                return await self.async_step_web_login()
-            if method == LOGIN_METHOD_QR and self._platform in _QR_PLATFORMS:
-                self._discard_qr()
-                if self._platform == PLATFORM_XIAOMI:
-                    return await self.async_step_xiaomi_qr()
-                return await self.async_step_taobao_qr()
-            if self._reauth_entry is not None:
-                return await self.async_step_reauth_confirm()
-            return await self.async_step_credentials()
-        return self.async_show_form(
-            step_id="login_method",
-            data_schema=_login_method_schema(self._platform),
-            description_placeholders={
-                "platform": PROVIDERS[self._platform]["name"],
-                "account_name": self._account_name,
-            },
-        )
 
     async def async_step_web_login(
         self, user_input: dict[str, Any] | None = None
@@ -500,25 +451,45 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_credentials(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
+        return await self._async_cookie_form("credentials", user_input)
+
+    async def _async_cookie_form(
+        self, step: str, user_input: dict[str, Any] | None
+    ) -> config_entries.ConfigFlowResult:
+        """Offer Cookie import immediately. Alternative methods require explicit opt-in."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            try:
-                return await self._async_create_provider_entry(
-                    self._platform,
-                    self._account_name,
-                    _credential_data(self._platform, user_input),
-                )
-            except Exception as err:
-                errors["base"] = _flow_error(err)
-                if errors["base"] == "unknown":
-                    _LOGGER.warning("GuoTrace validation failed (%s)", type(err).__name__)
+            if self._platform == PLATFORM_XIAOMI:
+                self._phones = str(user_input.get(CONF_PHONE_NUMBERS, self._phones)).strip()
+            if str(user_input.get(CONF_COOKIE) or "").strip():
+                # Never fall through to a QR request on invalid credentials.
+                try:
+                    credentials = _credential_data(self._platform, user_input)
+                    if self._reauth_entry is not None:
+                        return await self._async_finish_reauth(credentials)
+                    return await self._async_create_provider_entry(
+                        self._platform, self._account_name, credentials
+                    )
+                except Exception as err:
+                    errors["base"] = _flow_error(err)
+                    if errors["base"] == "unknown":
+                        _LOGGER.warning("GuoTrace validation failed (%s)", type(err).__name__)
+            elif self._platform in _QR_PLATFORMS and user_input.get("use_experimental_qr"):
+                self._discard_qr()
+                if self._platform == PLATFORM_XIAOMI:
+                    return await self.async_step_xiaomi_qr()
+                return await self.async_step_taobao_qr()
+            elif self._platform in LOGIN_PAGES and user_input.get("use_web_login"):
+                return await self.async_step_web_login()
+            else:
+                errors[CONF_COOKIE] = "cookie_required"
         return self.async_show_form(
-            step_id="credentials",
+            step_id=step,
             data_schema=_cookie_schema(self._platform, self._phones),
             errors=errors,
             description_placeholders={
                 "platform": PROVIDERS[self._platform]["name"],
-                "account_name": self._account_name,
+                "account_name": self._reauth_entry.title if self._reauth_entry else self._account_name,
             },
         )
 
@@ -602,8 +573,6 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._platform == PLATFORM_XIAOMI:
             values = self._reauth_entry.data.get(CONF_PHONE_NUMBERS, [])
             self._phones = values if isinstance(values, str) else ", ".join(values)
-        if self._platform in _LOGIN_PLATFORMS:
-            return await self.async_step_login_method()
         return await self.async_step_reauth_confirm()
 
     async def _async_finish_reauth(
@@ -632,31 +601,9 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        errors: dict[str, str] = {}
         if self._reauth_entry is None:
             return self.async_abort(reason="reauth_failed")
-        if user_input is not None:
-            try:
-                return await self._async_finish_reauth(
-                    _credential_data(self._platform, user_input)
-                )
-            except ValueError as err:
-                errors["base"] = (
-                    "wrong_account" if str(err) == "wrong_account" else "unknown"
-                )
-            except Exception as err:
-                errors["base"] = _flow_error(err)
-                if errors["base"] == "unknown":
-                    _LOGGER.warning("GuoTrace reauthentication failed (%s)", type(err).__name__)
-        return self.async_show_form(
-            step_id="reauth_confirm",
-            data_schema=_cookie_schema(self._platform, self._phones),
-            errors=errors,
-            description_placeholders={
-                "account_name": self._reauth_entry.title,
-                "platform": PROVIDERS[self._platform]["name"],
-            },
-        )
+        return await self._async_cookie_form("reauth_confirm", user_input)
 
     async def async_step_reauth_fengchao(
         self, user_input: dict[str, Any] | None = None

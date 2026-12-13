@@ -9,14 +9,13 @@ from datetime import timedelta
 
 DOMAIN = "guotrace"
 NAME = "裹迹 · GuoTrace"
-VERSION = "0.8.9"
+VERSION = "0.8.10"
 
 PLATFORMS = ["sensor"]
 
 CONF_ACCOUNT_NAME = "account_name"
 CONF_ACCOUNT_ID = "account_id"
 CONF_PLATFORM = "platform"
-CONF_LOGIN_METHOD = "login_method"
 CONF_COOKIE = "cookie"
 CONF_ACCESS_TOKEN = "access_token"
 CONF_PHONE = "phone"
@@ -36,9 +35,6 @@ PLATFORM_PDD = "pdd"
 PLATFORM_FENGCHAO = "fengchao"
 PLATFORM_XIAOMI = "xiaomi"
 
-LOGIN_METHOD_QR = "qr"
-LOGIN_METHOD_COOKIE = "cookie"
-LOGIN_METHOD_WEB = "web"
 
 PROVIDERS: dict[str, dict[str, str]] = {
     PLATFORM_CAINIAO: {

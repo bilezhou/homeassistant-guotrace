@@ -235,3 +235,51 @@ def test_cookie_switch_takes_priority_over_refresh_and_confirmation(
         flow.async_remove()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("platform", ["cainiao", "taobao", "xiaomi", "jd", "pdd"])
+@pytest.mark.parametrize("reauth", [False, True])
+def test_cookie_first_on_add_and_reauth(flow_module, platform, reauth, monkeypatch):
+    async def run():
+        flow = flow_module.GuoTraceConfigFlow()
+        entry = SimpleNamespace(title="Demo", data={"platform": platform})
+        flow.context = {"entry_id": "demo"}
+        flow.hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda _: entry))
+        flow.async_step_taobao_qr = AsyncMock(return_value="taobao")
+        flow.async_step_xiaomi_qr = AsyncMock(return_value="xiaomi")
+        flow.async_step_web_login = AsyncMock(return_value="web")
+        flow._async_create_provider_entry = AsyncMock(return_value="created")
+        flow._async_finish_reauth = AsyncMock(return_value="updated")
+        if reauth:
+            form = await flow.async_step_reauth({})
+            submit = flow.async_step_reauth_confirm
+        else:
+            form = await flow.async_step_user({"platform": platform, "account_name": "Demo"})
+            submit = flow.async_step_credentials
+        assert form["step_id"] == ("reauth_confirm" if reauth else "credentials")
+        assert form["description_placeholders"]["account_name"] == "Demo"
+        assert (await submit({}))["errors"] == {"cookie": "cookie_required"}
+        web = platform in {"jd", "pdd"}
+        alt, invalid = ("use_web_login", "use_experimental_qr") if web else (
+            "use_experimental_qr", "use_web_login"
+        )
+        assert (await submit({"cookie": "  ", invalid: True}))["errors"] == {"cookie": "cookie_required"}
+        parser = MagicMock(return_value={"cookie": "sample"})
+        monkeypatch.setattr(flow_module, "_credential_data", parser)
+        assert await submit({"cookie": "sample", alt: True}) == ("updated" if reauth else "created")
+        parser.side_effect = flow_module.CainiaoAuthError("rejected")
+        assert (await submit({"cookie": "bad", alt: True}))["errors"] == {"base": "invalid_auth"}
+        for method in (flow.async_step_taobao_qr, flow.async_step_xiaomi_qr, flow.async_step_web_login):
+            method.assert_not_awaited()
+        assert await submit({alt: True}) == ("web" if web else "xiaomi" if platform == "xiaomi" else "taobao")
+        assert parser.call_count == 2
+        flow.async_remove()
+
+    asyncio.run(run())
+
+
+def test_fengchao_skips_cookie_and_qr(flow_module):
+    flow = flow_module.GuoTraceConfigFlow()
+    flow.async_step_fengchao = AsyncMock(return_value="sms")
+    result = asyncio.run(flow.async_step_user({"platform": "fengchao", "account_name": "Demo"}))
+    assert result == "sms"
