@@ -55,6 +55,7 @@ def test_release_contents_and_reproducibility(tmp_path):
             "LICENSE",
             "NOTICE.md",
             "blueprints/automation/guotrace/pickup_reminder.yaml",
+            "blueprints/automation/guotrace/parcel_updates.yaml",
         }
         assert "custom_components/guotrace/manifest.json" in archive.namelist()
         assert archive.testzip() is None

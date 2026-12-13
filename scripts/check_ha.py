@@ -3,15 +3,18 @@
 import asyncio
 from importlib.metadata import version
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import voluptuous as vol
+import yaml
 
 from homeassistant import config_entries
 from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA, PLATFORM_SCHEMA
 from homeassistant.components.blueprint.models import Blueprint, BlueprintInputs
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.util.yaml import load_yaml
 
 from custom_components.guotrace import config_flow, diagnostics, sensor
@@ -78,6 +81,47 @@ async def main(directory: str) -> None:
         inputs.validate()
         config = PLATFORM_SCHEMA(inputs.async_substitute())
         assert config["triggers"][0]["entity_id"] in ("sensor.example", ["sensor.example"])
+    path = path.with_name("parcel_updates.yaml")
+    blueprint = Blueprint(
+        await asyncio.to_thread(load_yaml, str(path)),
+        expected_domain="automation",
+        schema=AUTOMATION_BLUEPRINT_SCHEMA,
+    )
+    assert not blueprint.validate()
+    one, two, other = ("gt_" + letter * 24 for letter in "abc")
+    changes = [
+        {"id": one, "change": "status", "status": "ready_for_pickup", "milestone": "station"},
+        {"id": two, "change": "progress", "status": "in_transit", "milestone": "arrived"},
+        {"id": other, "change": "new", "status": "ready_for_pickup", "milestone": "station"},
+    ]
+    for overrides, expected in (
+        ({}, ["station", "station"]),
+        ({"watch_ids": one, "speakers": ["media_player.demo"]}, ["station"]),
+        ({"watch_ids": two, "watch_mode": "status"}, []),
+        ({"watch_ids": one + "，" + two, "watch_mode": "progress"}, ["station", "arrived"]),
+        ({"watch_ids": two, "watch_mode": "progress", "reminder_action": []}, ["arrived"]),
+        ({"watch_ids": "invalid"}, []),
+        ({"watch_mode": "delivery"}, []),
+    ):
+        inputs = BlueprintInputs(blueprint, {"use_blueprint": {
+            "path": "guotrace/parcel_updates.yaml", "input": {"account": "test-account", **overrides}
+        }})
+        inputs.validate()
+        cfg = PLATFORM_SCHEMA(inputs.async_substitute())
+        assert cfg["triggers"][0]["event_data"]["entry_id"] == "test-account"
+        values = cfg["variables"].async_render(hass, {"trigger": {"event": {"data": {"changes": changes}}}})
+        assert values["matches"] == expected
+        assert one not in values["parcel_message"]
+        if not overrides:
+            assert values["parcel_message"] == "2件快递到驿站了，请记得取件。"
+    guide = await asyncio.to_thread(Path("docs/automation.md").read_text, encoding="utf-8")
+    examples = [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", guide, re.S)]
+    assert len(examples) >= 4
+    for example in examples:
+        if "triggers" in example:
+            PLATFORM_SCHEMA(example)
+        else:
+            cv.SCRIPT_SCHEMA([example])
     print("Integration imports and automation validation passed")
 
 

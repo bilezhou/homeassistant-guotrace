@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.8.16";
+const CARD_VERSION = "0.8.17";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -104,6 +104,7 @@ const DEFAULT_CONFIG = Object.freeze({
   card_padding: 14,
   item_gap: 10,
   card_height: 0,
+  fixed_height: 0,
   empty_text: "暂时没有符合条件的包裹",
 });
 
@@ -532,6 +533,7 @@ class GuoTraceCard extends HTMLElement {
         { name: "border_radius", selector: { number: { min: 0, max: 32, mode: "slider", unit_of_measurement: "px" } } },
         { name: "card_padding", selector: { number: { min: 0, max: 32, mode: "slider", unit_of_measurement: "px" } } },
         { name: "item_gap", selector: { number: { min: 0, max: 32, mode: "slider", unit_of_measurement: "px" } } },
+        { name: "fixed_height", selector: { number: { min: 0, max: 2400, step: 1, mode: "box", unit_of_measurement: "px" } } },
         { name: "card_height", selector: { number: { min: 0, max: 1600, mode: "box", unit_of_measurement: "px" } } },
         { name: "empty_text", selector: { text: {} } },
       ],
@@ -603,7 +605,8 @@ class GuoTraceCard extends HTMLElement {
         border_radius: "圆角大小",
         card_padding: "内容边距",
         item_gap: "包裹间距",
-        card_height: "包裹列表最大高度（0 为自动）",
+        fixed_height: "整卡固定高度（0 为自动，含标题和底部）",
+        card_height: "包裹列表最大高度（未固定整卡时生效，0 为自动）",
         empty_text: "空状态提示",
       })[schema.name] || schema.name,
     };
@@ -772,6 +775,7 @@ class GuoTraceCard extends HTMLElement {
       card_padding: clampNumber(config.card_padding, DEFAULT_CONFIG.card_padding, 0, 32),
       item_gap: clampNumber(config.item_gap, DEFAULT_CONFIG.item_gap, 0, 32),
       card_height: clampNumber(config.card_height, DEFAULT_CONFIG.card_height, 0, 1600),
+      fixed_height: Math.round(clampNumber(config.fixed_height, DEFAULT_CONFIG.fixed_height, 0, 2400)),
       empty_text: normalizedText(config.empty_text ?? DEFAULT_CONFIG.empty_text),
     };
     if (summaryChanged || previousNotes !== this._config.show_notes ||
@@ -889,6 +893,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   getCardSize() {
+    if (this._config.fixed_height) return Math.ceil(this._config.fixed_height / 50);
     if (this._config.display_mode === "summary") return 4;
     if (this._config.card_height) return Math.ceil((this._config.card_height + 160) / 50);
     const count = Math.min(this._visiblePackages().length || 3, 12);
@@ -1208,6 +1213,7 @@ class GuoTraceCard extends HTMLElement {
     this.style.setProperty("--gt-accent", accent);
     this.style.setProperty("--gt-image-size", `${this._config?.image_size || DEFAULT_CONFIG.image_size}px`);
     this.style.setProperty("--gt-card-height", this._config?.card_height ? `${this._config.card_height}px` : "none");
+    this.style.setProperty("--gt-fixed-height", this._config.fixed_height ? `${this._config.fixed_height}px` : "auto");
     this.style.setProperty("--gt-min-item-width", `${this._config?.min_item_width || DEFAULT_CONFIG.min_item_width}px`);
     this.style.setProperty("--gt-max-item-width", `${this._config?.max_item_width || DEFAULT_CONFIG.max_item_width}px`);
     this.style.setProperty("--gt-content-max-width", `${this._config?.content_max_width || DEFAULT_CONFIG.content_max_width}px`);
@@ -1521,7 +1527,11 @@ class GuoTraceCard extends HTMLElement {
       : "";
   }
 
-  _renderSummary() {
+  _shellAttributes() {
+    return this._config.fixed_height ? 'tabindex="0" role="region" aria-label="包裹卡片滚动区域"' : "";
+  }
+
+  _renderSummary(scroll) {
     const { counts, account_count: accounts, attention } = this._payload;
     const metrics = [
       ["ready_for_pickup", "待取件", "#00ab87"],
@@ -1545,8 +1555,8 @@ class GuoTraceCard extends HTMLElement {
       </div>`).join("");
     this.shadowRoot.innerHTML = `
       <style>${this._styles()}</style>
-      <ha-card class="guotrace summary" aria-label="${title}包裹统计">
-        <div class="card-shell">
+      <ha-card class="guotrace summary${this._config.fixed_height ? " fixed-height" : ""}" aria-label="${title}包裹统计">
+        <div class="card-shell" ${this._shellAttributes()}>
           ${this._header(title)}
           <main class="totals" aria-busy="${this._loading}" aria-live="polite">
             ${accounts ? `<div class="metrics">${grid}</div>`
@@ -1558,6 +1568,7 @@ class GuoTraceCard extends HTMLElement {
       </ha-card>`;
     this._applyResponsiveSize(this.getBoundingClientRect().width);
     this._bindEvents();
+    if (scroll) this.shadowRoot.querySelector(".card-shell").scrollTop = scroll;
   }
 
   _warnings(notices, accounts) {
@@ -1578,7 +1589,10 @@ class GuoTraceCard extends HTMLElement {
     }
     this._refreshAfterScroll = false;
     this._nextExpiry = Infinity;
-    if (this._config.display_mode === "summary") return this._renderSummary();
+    // Fixed-height cards use one scroller for every section, including orders.
+    const scroller = this._config.fixed_height ? ".card-shell" : ".parcel-scroll";
+    const scroll = preserve ? this.shadowRoot.querySelector?.(scroller)?.scrollTop || 0 : 0;
+    if (this._config.display_mode === "summary") return this._renderSummary(scroll);
     if (this._dialog?.open) {
       this._pendingRender = true;
       return;
@@ -1590,7 +1604,6 @@ class GuoTraceCard extends HTMLElement {
     const root = this.shadowRoot;
     const oldSearch = preserve && root.activeElement?.matches(".search") ? root.activeElement : null;
     const cursor = oldSearch?.selectionStart;
-    const scroll = preserve ? root.querySelector?.(".parcel-scroll")?.scrollTop || 0 : 0;
     const stripLeft = preserve ? root.querySelector?.(".status-strip")?.scrollLeft || 0 : 0;
     const expanded = new Map(preserve ? Array.from(root.querySelectorAll?.("details[data-key]") || [], d => [d.dataset.key, d.open]) : []);
     const keepHealth = preserve && root.querySelector?.(".health")?.open;
@@ -1656,7 +1669,8 @@ class GuoTraceCard extends HTMLElement {
     const cardClasses = [
       "guotrace",
       this._overview ? "overview" : "full",
-      this._config.card_height ? `scroll-${this._config.scroll_mode}` : "scroll-page",
+      this._config.fixed_height ? "fixed-height" :
+        this._config.card_height ? `scroll-${this._config.scroll_mode}` : "scroll-page",
       this._config.density,
       `layout-${this._config.layout}`,
       `columns-${this._config.columns}`,
@@ -1673,7 +1687,7 @@ class GuoTraceCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${this._styles()}</style>
       <ha-card class="${escapeHTML(cardClasses)}" aria-label="${title}包裹卡片">
-        <div class="card-shell">
+        <div class="card-shell" ${this._shellAttributes()}>
           ${header}
           ${this._tools(selectedAccounts)}
           ${this._managementBar()}
@@ -1696,7 +1710,7 @@ class GuoTraceCard extends HTMLElement {
     this._applyResponsiveSize(this.getBoundingClientRect().width);
     this._bindEvents(groups.flatMap(group => group.parcels));
     if (preserve && root.querySelector) {
-      const list = root.querySelector(".parcel-scroll");
+      const list = root.querySelector(scroller);
       const strip = root.querySelector(".status-strip");
       if (keepHealth && root.querySelector(".health")) root.querySelector(".health").open = true;
       for (const d of root.querySelectorAll("details[data-key]")) if (expanded.has(d.dataset.key)) d.open = expanded.get(d.dataset.key);
@@ -2177,6 +2191,20 @@ class GuoTraceCard extends HTMLElement {
     };
   }
 
+  _automationId(parcel) {
+    if (!this._hass?.user?.is_admin || !/^[a-f0-9]{24}$/.test(parcel.parcel_id) ||
+        !parcel.tracking_number || (parcel.account_scope && parcel.account_scope !== "direct")) return "";
+    if (this._activeAccount === "all" && linkedIds(parcel).size > 1) {
+      return '<details class="watch-id"><summary>自动化 · 跟踪这件快递</summary>请先在顶部选择要跟踪的账号，再打开这个包裹。</details>';
+    }
+    return `<details class="watch-id"><summary>自动化 · 跟踪这件快递</summary>
+      <p>将标识粘贴到「裹迹 · 包裹动态提醒」蓝图，选择同一个账号。请勿公开分享。</p>
+      <div><input aria-label="包裹跟踪标识" readonly value="gt_${parcel.parcel_id}">
+        <button type="button" class="copy-watch-id">复制标识</button></div>
+      <span role="status"></span>
+    </details>`;
+  }
+
   _openDetails(parcel) {
     if (!parcel || this._dialog) return;
     const showTrace = this._config.show_timeline || this._config.show_event;
@@ -2184,9 +2212,22 @@ class GuoTraceCard extends HTMLElement {
     const dialog = this._showDialog("包裹详情", `
       ${this._renderParcel(parcel, true)}
       ${this._noteEditor(parcel)}
+      ${this._automationId(parcel)}
       ${canHide ? '<button class="hide-one" type="button">隐藏此包裹</button>' : ""}
       ${showTrace ? '<section class="timeline" aria-label="物流轨迹"></section>' : ""}`);
     this._bindNoteEditor(dialog, parcel);
+    dialog.querySelector(".copy-watch-id")?.addEventListener("click", async () => {
+      const input = dialog.querySelector(".watch-id input");
+      const status = dialog.querySelector(".watch-id [role=status]");
+      try {
+        await navigator.clipboard.writeText(input.value);
+        status.textContent = "已复制";
+      } catch {
+        input.focus();
+        input.select();
+        status.textContent = "已选中，请手动复制";
+      }
+    });
     dialog.querySelector(".hide-one")?.addEventListener("click", () => this._manage("hide", parcel));
     if (showTrace) this._loadTimeline(dialog, parcel);
   }
@@ -2329,6 +2370,12 @@ class GuoTraceCard extends HTMLElement {
       .summary .header-actions { width: auto; }
       @container (max-width: 349px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
       .card-shell { width: 100%; max-width: var(--gt-content-max-width); margin-inline: auto; }
+      ha-card.guotrace.fixed-height { display:block; height:var(--gt-fixed-height); min-height:0; }
+      .fixed-height .card-shell { display:flex; flex-direction:column; height:100%; min-height:0;
+        overflow-y:auto; overflow-x:hidden; overscroll-behavior-y:auto; scrollbar-width:thin; }
+      .fixed-height .card-shell > * { flex-shrink:0; min-width:0; }
+      .fixed-height .card-shell:focus-visible { outline:2px solid var(--gt-accent); outline-offset:-3px; }
+      .fixed-height .overview-foot { margin-top:auto; }
       .card-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: calc(var(--gt-card-padding) + 2px) var(--gt-card-padding) 11px; }
       .brand { min-width: 0; display: flex; align-items: center; gap: 11px; }
       .brand-logo-wrap { width: 42px; height: 42px; flex: none; position: relative; display: grid; place-items: center; border-radius: 13px; background: linear-gradient(145deg, color-mix(in srgb, var(--gt-accent) 12%, transparent), color-mix(in srgb, #27d7df 14%, transparent)); }
@@ -2565,6 +2612,12 @@ class GuoTraceCard extends HTMLElement {
         border-radius:10px; padding:7px 12px; font:inherit; font-size:13px; cursor:pointer; min-height:36px; }
       .manage-bar button:hover, .hide-one:hover { background:var(--gt-accent-soft); }
       .hide-one { margin-top:12px; }
+      .watch-id { margin-top:12px; font-size:13px; color:var(--gt-muted); line-height:1.5; }
+      .watch-id summary { cursor:pointer; padding:6px 0; }
+      .watch-id p { margin:4px 0 8px; }
+      .watch-id div { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+      .watch-id input { min-width:0; flex:1 1 230px; padding:9px; border:1px solid var(--gt-border); border-radius:8px; color:inherit; background:var(--gt-surface); }
+      .watch-id button { color:var(--gt-accent); background:var(--gt-accent-soft); border:0; border-radius:8px; min-height:36px; cursor:pointer; }
       .parcel-note { margin:5px 0; font-size:calc(13px * var(--gt-font-scale)); line-height:1.5; overflow-wrap:anywhere;
         display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
       .parcel-note b { color:var(--gt-accent); font-size:.9em; margin-right:6px; }

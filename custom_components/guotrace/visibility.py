@@ -22,6 +22,19 @@ def shipment_key(parcel: Parcel) -> str:
     return sha256((tracking or parcel.parcel_id).encode()).hexdigest()
 
 
+def hidden_orders(coordinators, hidden: frozenset[str]) -> dict[str, str]:
+    """Carry a hidden purchase over to all visible copies of its new waybill."""
+    if not hidden:
+        return {}
+    return {
+        shipment_key(parcel): parcel.order_key
+        for coordinator in coordinators.values()
+        if coordinator.data
+        for parcel in coordinator.data.parcels
+        if parcel.order_key in hidden
+    }
+
+
 class Visibility:
     """Persist only digests, with no names, addresses, waybills or account data."""
 

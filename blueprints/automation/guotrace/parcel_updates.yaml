@@ -1,0 +1,107 @@
+blueprint:
+  name: 裹迹 · 包裹动态提醒
+  description: >
+    需要裹迹 v0.8.17 或更高版本。选择一个账号，按需填写一件或多件的跟踪标识。
+    默认只在新增待取件时通知。选择「每次物流更新」也能跟踪运输中的新节点。
+    首次同步建立基准，不回放历史。一次同步合并成一条提醒。默认使用 HA 通知。
+  domain: automation
+  source_url: https://github.com/bilezhou/homeassistant-guotrace/blob/main/blueprints/automation/guotrace/parcel_updates.yaml
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    account:
+      name: 裹迹账号
+      selector:
+        config_entry:
+          integration: guotrace
+    watch_ids:
+      name: 包裹跟踪标识（留空跟踪此账号全部包裹）
+      description: 从包裹详情的「自动化」复制 gt_ 开头的标识。多个用逗号、空格或换行分隔。请勿填运单号。
+      default: ""
+      selector:
+        text:
+          multiline: true
+    watch_mode:
+      name: 提醒时机
+      default: pickup
+      selector:
+        select:
+          options:
+            - {value: pickup, label: 新增待取件（驿站或快递柜等）}
+            - {value: delivery, label: 开始派送}
+            - {value: status, label: 新包裹或状态变化}
+            - {value: progress, label: 每次物流更新（含运输中的新节点）}
+    speakers:
+      name: 小爱音箱（可选，需要 Xiaomi Miot Auto）
+      description: 仅选择支持 xiaomi_miot.intelligent_speaker 的音箱。使用其他音箱请留空并在下方设置播报动作。
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: xiaomi_miot
+              domain: media_player
+    reminder_action:
+      name: 其他提醒动作
+      description: 可改为手机通知或通用 TTS。消息填 {{ parcel_message }}。只需音箱播报时可删除默认动作。
+      selector:
+        action: {}
+      default:
+        - action: persistent_notification.create
+          data:
+            title: 裹迹 · 物流更新
+            message: "{{ parcel_message }}"
+            notification_id: "guotrace_updates_{{ this.entity_id }}"
+triggers:
+  - trigger: event
+    event_type: guotrace_parcels_changed
+    event_data:
+      entry_id: !input account
+variables:
+  watch_ids: !input watch_ids
+  watch_mode: !input watch_mode
+  speakers: !input speakers
+  matches: >-
+    {% set ids = (watch_ids | lower | replace('，', ' ') | replace(',', ' ')).split() %}
+    {% set ns = namespace(items=[]) %}
+    {% if trigger is defined and trigger.event is defined %}
+      {% for item in trigger.event.data.changes | default([]) %}
+        {% if (not (watch_ids | trim) or item.id in ids)
+           and (watch_mode == 'progress' or (item.change in ['new', 'status'] and
+             (watch_mode == 'status' or (watch_mode == 'pickup' and item.status == 'ready_for_pickup')
+              or (watch_mode == 'delivery' and item.status == 'out_for_delivery')))) %}
+          {% set ns.items = ns.items + [item.milestone] %}
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+    {{ ns.items }}
+  parcel_message: >-
+    {% set labels = {'station':'快递到驿站了，请记得取件', 'locker':'快递已放入快递柜',
+      'ready_for_pickup':'快递可以取件了', 'pending_shipment':'快递等待发货',
+      'collected':'快递已揽收', 'departed':'快递已从上一站发出', 'arrived':'快递到达了新的物流网点',
+      'in_transit':'快递有新的运输进度', 'out_for_delivery':'快递正在派送',
+      'picked_up':'快递已取件', 'delivered':'快递已签收', 'exception':'快递出现异常',
+      'cancelled':'快递已取消', 'returned':'快递已退回'} %}
+    {% set ns = namespace(lines=[]) %}
+    {% for code in matches | unique %}
+      {% set n = matches | select('equalto', code) | list | count %}
+      {% set ns.lines = ns.lines + [n ~ '件' ~ labels.get(code, '快递有新动态')] %}
+    {% endfor %}
+    {{ ns.lines | join('，') ~ '。' }}
+conditions:
+  - condition: template
+    value_template: "{{ matches | count > 0 }}"
+actions:
+  - repeat:
+      for_each: "{{ speakers }}"
+      sequence:
+        - action: xiaomi_miot.intelligent_speaker
+          continue_on_error: true
+          data:
+            entity_id: "{{ repeat.item }}"
+            text: "{{ parcel_message }}"
+            execute: false
+  - if: "{{ matches | count > 0 }}"
+    then: !input reminder_action
+mode: queued
+max: 10

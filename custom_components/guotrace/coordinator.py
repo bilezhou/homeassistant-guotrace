@@ -25,13 +25,17 @@ from .api import (
     CainiaoResponseError,
     CainiaoVerificationRequired,
 )
+from .changes import ParcelChanges
 from .const import (
     CONF_ACCOUNT_NAME,
     CONF_COOKIE,
     CONF_DETAIL_LIMIT,
     CONF_PLATFORM,
+    DATA_COORDINATORS,
     DEFAULT_DETAIL_LIMIT,
     DEFAULT_PLATFORM,
+    DOMAIN,
+    EVENT_PARCELS_CHANGED,
     EVENT_UPDATED,
     NAME,
     PLATFORM_CAINIAO,
@@ -42,8 +46,9 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .models import ParcelSnapshot, ParcelStatus
-from .supplement import PddSupplement
 from .providers import ParcelProvider, PinduoduoClient, create_provider_client
+from .supplement import PddSupplement
+from .visibility import DATA_VISIBILITY, hidden_orders
 
 _LOGGER = logging.getLogger(__name__)
 _SUPPORTS_ENTRY = "config_entry" in signature(DataUpdateCoordinator.__init__).parameters
@@ -86,6 +91,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self._history_task: asyncio.Task | None = None
         self._next_history = 0.0
         self._recent_snapshot: ParcelSnapshot | None = None
+        self.parcel_changes = ParcelChanges()
         self._jd_valid_until = 0.0
         self._supplement_after = 0.0
         self.supplement = PddSupplement(self)
@@ -118,7 +124,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         )
 
     def _emit_update_event(self) -> None:
-        if self.data is None or not self.last_update_success:
+        if self._unloaded or self.data is None or not self.last_update_success:
             return
         self.hass.bus.async_fire(
             EVENT_UPDATED,
@@ -128,6 +134,16 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 "revision": self.data.revision,
             },
         )
+        domain = self.hass.data.get(DOMAIN, {})
+        visibility = domain.get(DATA_VISIBILITY)
+        hidden = visibility.hidden if visibility else frozenset()
+        if hidden:
+            hidden = hidden.union(hidden_orders(domain.get(DATA_COORDINATORS, {}), hidden))
+        changes = self.parcel_changes.compare(self.data, hidden)
+        if changes:
+            self.hass.bus.async_fire(
+                EVENT_PARCELS_CHANGED, {"entry_id": self.entry.entry_id, "changes": changes}
+            )
 
     def _stop_lookups(self) -> None:
         self._unloaded = True
@@ -260,6 +276,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 return
             self._revision += 1
             updated = client.with_history(self._recent_snapshot)
+            # Background pagination is not a batch of newly arrived parcels.
+            self.parcel_changes.compare(updated, baseline=True)
             self.async_set_updated_data(replace(updated, revision=self._revision))
 
     def _previous_jd(self) -> ParcelSnapshot | None:

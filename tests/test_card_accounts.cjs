@@ -992,3 +992,46 @@ test("recipient signatures update the dialog without changing station arrivals",
     if (label === "已签收") assert.equal(fields[".latest-time"].dateTime,"2026-12-12T04:00:00.000Z");
   }
 });
+
+test("fixed_height is optional, per-card, and replaces only the inner height limit", () => {
+  const view = freshCard(), sidebar = freshCard();
+  const form = Card.getConfigForm();
+  const field = form.schema.find(s=>s.name==="fixed_height");
+  assert.equal(field.selector.number.unit_of_measurement,"px");
+  assert.match(form.computeLabel(field),/整卡固定高度/);
+  const html = () => view.shadowRoot.innerHTML.split("</style>")[1];
+  for (const display_mode of ["overview","full","summary"]) {
+    view.setConfig({display_mode, fixed_height:480, card_height:360, scroll_mode:"card"});
+    assert.equal(view.getCardSize(),10);
+    assert.match(html(),/class="guotrace [^"]*fixed-height/);
+    assert.match(html(),/class="card-shell" tabindex="0" role="region"/);
+    assert.doesNotMatch(html(),/scroll-card|scroll-auto/);
+    assert.equal(view._config.card_height,360);
+    assert.equal(sidebar._config.fixed_height,0);
+  }
+  view.setConfig({display_mode:"overview",fixed_height:0,card_height:360});
+  assert.match(html(),/scroll-auto/);
+  assert.doesNotMatch(html(),/fixed-height|包裹卡片滚动区域/);
+  assert.equal(view.getCardSize(),11);
+  view.setConfig({display_mode:"summary",fixed_height:"300"});
+  assert.equal(view.getCardSize(),6);
+  for (const fixed_height of [-10,"auto","bad; display:none",Infinity]) {
+    view.setConfig({fixed_height});
+    assert.equal(view._config.fixed_height,0);
+  }
+  view.setConfig({fixed_height:5000});
+  assert.equal(view._config.fixed_height,2400);
+});
+
+test("automation IDs are account-specific and only available to admins on direct shipments", () => {
+  const v = freshCard();
+  const row = {parcel_id:"a".repeat(24),tracking_number:"PRIVATE",entry_id:"a"};
+  assert.equal(v._automationId(row),"");
+  v._hass={user:{is_admin:true}};
+  assert.ok(v._automationId(row).includes("gt_" + row.parcel_id));
+  assert.ok(!v._automationId(row).includes("PRIVATE"));
+  assert.equal(v._automationId({...row,account_scope:"linked"}),"");
+  assert.equal(v._automationId({...row,parcel_id:'"><img src=x>'}),"");
+  assert.equal(v._automationId({...row,tracking_number:""}),"");
+  assert.ok(!v._automationId({...row,linked_accounts:[{entry_id:"a"},{entry_id:"b"}]}).includes(row.parcel_id));
+});

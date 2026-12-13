@@ -164,6 +164,21 @@ show_untracked_orders: true
 
 首页示例在下拉框显示账号昵称，包裹行里省略昵称。家人共用的屏幕可以把 `account_selector` 改为 `number`，只显示平台和编号。账号首次同步失败时，如果 HA 仍提供该设备的名称，下拉框会保留名称并标记「未同步」。切换到该账号会显示检查提示。
 
+### 整卡固定高度
+
+从 v0.8.17 起，可以在首页编辑裹迹卡片，把 **整卡固定高度** 设为 `480` 像素。卡片宽度继续跟随仪表盘栏宽。也可以在卡片的 YAML 中写入下面的配置。
+
+```yaml
+type: custom:guotrace-card
+title: 我的快递
+display_mode: overview
+layout: list
+density: compact
+fixed_height: 480
+```
+
+标题、状态栏、待发货订单和底部都计入 480 像素。空列表保留高度，展开订单或增加包裹后在整张卡片内滚动。手机和桌面使用相同高度。固定高度开启时，`card_height` 和 `scroll_mode` 暂停生效，避免里外两层列表争抢滑动。将 `fixed_height` 改回 `0` 或删除这一项即可恢复原设置。设置仅影响当前卡片。
+
 ### 已下单，暂时没有运单号
 
 打开「显示无运单号订单（含待发货）」。概览默认只显示待发货分组，点分组展开。完整页默认展开待发货，其他订单按筛选条件另列。点「待发货」可以直接看明细。仅数量卡片只显示待发货订单笔数。
@@ -205,7 +220,7 @@ title: 我家的包裹
 2. 查找 `/guotrace/guotrace-card.js`。如果缺少，点击 **添加资源**，类型选择 **JavaScript 模块**，网址填入下方地址。如果同一路径已有旧版本，编辑原记录即可，避免重复加载。
 
    ```text
-   /guotrace/guotrace-card.js?v=0.8.16
+   /guotrace/guotrace-card.js?v=0.8.17
    ```
 
 3. 保存后强制刷新页面，重新打开卡片。升级集成后，手动维护的地址请把 `v=` 后的版本号改为已安装的版本。
@@ -216,7 +231,7 @@ title: 我家的包裹
 如果已用 YAML 管理前端资源，将以下条目合并到现有的 `lovelace.resources` 列表，保留其他资源。保存后从仪表盘右上角菜单选择「重新加载资源」，再刷新页面。
 
 ```yaml
-- url: /guotrace/guotrace-card.js?v=0.8.16
+- url: /guotrace/guotrace-card.js?v=0.8.17
   type: module
 ```
 
@@ -254,6 +269,8 @@ title: 我家的包裹
 | `show_title` / `show_parcel_status` | `true` | 商品标题、包裹状态标签 |
 | `show_overview_footer` / `show_limit_note` | `true` / 自动 | 概览底部查看全部和历史入口、件数上限提示。概览默认隐藏上限提示 |
 | `scroll_mode` | `auto` | `page` 随页面滚动，`card` 按卡片高度滚动。自动模式在触屏或窄屏随页面滚动 |
+| `fixed_height` | `0` | [整卡固定高度](#整卡固定高度)，单位为像素，最大 2400。设为 0 时由内容决定高度 |
+| `card_height` | `0` | 仅限制包裹列表的最大高度，不含标题和筛选等。0 表示不限高 |
 | `batch_size` / `order_batch_size` | 40 / 5 | 每批渲染的包裹件数与每组无运单订单笔数。可点「继续显示」，不影响筛选结果总数或 `max_items` 上限 |
 | `show_images` / `show_timeline` | `true` | 显示商品图和物流弹窗入口 |
 | `show_tracking_number` | `false` | 默认遮挡部分运单号，关闭 `show_tracking` 可完全隐藏 |

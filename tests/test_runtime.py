@@ -240,6 +240,72 @@ async def test_refresh_scope_independent_cooldowns_and_failure(runtime):
 
 
 @pytest.mark.asyncio
+async def test_shipment_events_follow_direct_visible_changes_without_private_data(runtime):
+    changes = runtime.coordinator.ParcelChanges()
+    parcel = snapshot(runtime, "one").parcels[0]
+    parcel.latest_time = "2026-12-12T12:00:00+08:00"
+    parcel.latest_event = "快递已发往 private-place"
+    parcel.latest_location = "private address"
+    model = runtime.models
+    status = model.ParcelStatus
+    def batch(*items, **kwargs):
+        return model.ParcelSnapshot("one", "private name", list(items), "", **kwargs)
+    assert not changes.compare(batch(parcel))
+    assert not changes.compare(batch(replace(parcel, last_seen_at="later", title="other")))
+    newer = replace(parcel, latest_time="2026-12-12T13:00:00+08:00", latest_event="快递已到达 private-place")
+    assert not changes.compare(batch(newer, stale=True))
+    assert changes.compare(batch(newer)) == [{
+        "id":"gt_" + parcel.parcel_id, "change":"progress", "status":"in_transit", "milestone":"arrived",
+    }]
+    assert not changes.compare(batch(parcel))  # old snapshot
+    assert not changes.compare(batch(newer))
+    signed = replace(newer, canonical_status=status.DELIVERED)
+    station = replace(newer, tracking_number="PRIVATE-2", canonical_status=status.READY_FOR_PICKUP,
+                      pickup_station="private 驿站")
+    hidden = replace(station, tracking_number="PRIVATE-3")
+    linked = replace(station, tracking_number="PRIVATE-4", account_scope="linked")
+    uncertain = replace(station, tracking_number="PRIVATE-5", account_scope="uncertain")
+    historical = replace(signed, tracking_number="PRIVATE-6")
+    data = batch(signed, station, hidden, linked, uncertain, historical)
+    result = changes.compare(data, frozenset([runtime.visibility.shipment_key(hidden)]))
+    assert [c["milestone"] for c in result] == ["delivered", "station"]
+    assert [c["change"] for c in result] == ["status", "new"]
+    assert "private" not in json.dumps(result).lower()
+    assert not changes.compare(data)
+    assert not changes.compare(batch())
+    assert not changes.compare(data)
+    assert not changes.compare(batch(replace(station, tracking_number="PRIVATE-7")),baseline=True)
+    assert not changes.compare(batch(replace(station, tracking_number="PRIVATE-7")))
+
+
+@pytest.mark.asyncio
+async def test_equal_pickup_totals_emit_one_account_batch(runtime):
+    model = runtime.models
+    status = model.ParcelStatus
+    hass = SimpleNamespace(bus=MagicMock(), data={runtime.DOMAIN:{}})
+    coord = runtime.GuoTraceCoordinator(hass, SimpleNamespace(
+        title="demo", entry_id="demo", data={"platform":"cainiao","cookie":"unb=demo"},
+        options={}, async_on_unload=MagicMock(),
+    ))
+    coord.data = snapshot(runtime, "one", "ready_for_pickup")
+    coord._emit_update_event()
+    assert hass.bus.async_fire.call_count == 1
+    before = coord.data.parcels[0]
+    done = replace(before, canonical_status=status.PICKED_UP)
+    waiting = replace(before, tracking_number="PRIVATE-NEW", pickup_station="自提快递柜")
+    coord.data = replace(coord.data, parcels=[done,waiting])
+    assert coord.data.counts["ready_for_pickup"] == 1
+    coord._emit_update_event()
+    event, payload = hass.bus.async_fire.call_args.args
+    assert event == "guotrace_parcels_changed" and payload["entry_id"] == "demo"
+    assert [c["milestone"] for c in payload["changes"]] == ["picked_up","locker"]
+    assert set(payload) == {"entry_id","changes"}
+    assert "private" not in json.dumps(payload).lower()
+    coord._emit_update_event()
+    assert hass.bus.async_fire.call_args.args[0] == "guotrace_updated"
+
+
+@pytest.mark.asyncio
 async def test_private_notes_follow_the_waybill_but_never_the_shared_snapshot(runtime):
     coordinators = {
         entry: SimpleNamespace(data=snapshot(runtime, entry), last_update_success=True)

@@ -17,19 +17,7 @@ from .courier import CARRIERS, SERVICES
 from .models import PROBLEM_STATUSES, count_statuses, mask_tracking_number
 from .notes import DATA_NOTES, NOTE_LIMIT
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
-
-
-def _hidden_orders(coordinators, hidden: frozenset[str]) -> dict[str, str]:
-    """Carry a hidden purchase over to all visible copies of its new waybill."""
-    if not hidden:
-        return {}
-    return {
-        shipment_key(parcel): parcel.order_key
-        for coordinator in coordinators.values()
-        if coordinator.data
-        for parcel in coordinator.data.parcels
-        if parcel.order_key in hidden
-    }
+from .visibility import hidden_orders as _hidden_orders
 
 
 def _completeness(package: dict[str, Any]) -> tuple[int, int, int]:

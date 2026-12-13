@@ -63,6 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = GuoTraceCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
+    coordinator.parcel_changes.compare(coordinator.data, baseline=True)
     entry.runtime_data = coordinator
     hass.data.setdefault(DOMAIN, {}).setdefault(DATA_COORDINATORS, {})[entry.entry_id] = coordinator
     if not hasattr(config_entries, "OptionsFlowWithReload"):

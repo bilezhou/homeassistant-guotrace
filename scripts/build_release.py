@@ -13,6 +13,7 @@ COMPONENT = Path("custom_components/guotrace")
 MODULES = (
     "__init__",
     "api",
+    "changes",
     "config_flow",
     "const",
     "coordinator",
@@ -50,6 +51,7 @@ CONTENTS = (
     Path("LICENSE"),
     Path("NOTICE.md"),
     Path("blueprints/automation/guotrace/pickup_reminder.yaml"),
+    Path("blueprints/automation/guotrace/parcel_updates.yaml"),
 )
 
 
