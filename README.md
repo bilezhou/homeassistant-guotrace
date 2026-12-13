@@ -120,3 +120,12 @@ display_mode: summary
 感谢 [taobao-crawler](https://github.com/ZhuoerYu/taobao-crawler)、[ExpressAssistant](https://github.com/Halo0sama/ExpressAssistant) 和 [mijia-api](https://github.com/Do1e/mijia-api) 提供的登录流程与多平台实现参考。详见 [来源说明](NOTICE.md) 和 [GPL-3.0-only 许可证](LICENSE)。
 
 如果裹迹对你有帮助，欢迎给[原项目](https://github.com/O96u/ParcelHelper)和[本仓库](https://github.com/bilezhou/homeassistant-guotrace)点一颗星。裹迹是独立社区项目，未获各平台官方背书。
+
+## ☕ 请我喝杯咖啡
+
+如果裹迹让你少翻了几个 App、少跑了几趟驿站，欢迎请我喝杯咖啡。感谢你支持裹迹的开发和维护！
+
+<p align="center">
+  <img src="assets/coffee.jpg" width="220" alt="微信扫码，自愿支持裹迹的开发与维护"><br>
+  <sub>微信扫一扫 · 自愿支持，不影响任何功能的使用</sub>
+</p>
