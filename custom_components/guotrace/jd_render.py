@@ -27,10 +27,12 @@ _CARDS = r"""(() => {
         const pic = card.querySelector('[class*="goodImg-"] img')?.src||"";
         const status = get("statusText").slice(0,32);
         const logistics = get("logisticsBar");
-        const hints = ["已签收","已送达","已完成","派送中","待取件","运输中","已发货","已出库","已揽收","已取消"];
+        const hints = ["本人已签收","本人签收","已取件","待取件","待自提","已入柜","已入库","驿站代收","已签收","已送达","已完成","派送中","运输中","待揽收","待发货","已发货","已出库","已揽收","已取消"];
+        const ticket = logistics.match(/(?:取件码|取货码)\s*[:：]\s*([A-Za-z0-9-]{3,15})(?![A-Za-z0-9*＊-])/);
         const codes = Array.from(logistics.matchAll(/(?:物流单号|运单号码?|快递单号|运单编号|配送单号)\s*[:：]?\s*([A-Za-z0-9-]{8,48})/g),m=>m[1]);
         return {i, title, image:pic.startsWith("https://")?pic.slice(0,1000):"",
                 status, date:get("orderTime").slice(0,30), codes,
+                pickupCode:new Set(codes).size===1 && ticket && !/验证码|已失效|已作废/.test(logistics) ? ticket[1] : "",
                 event:hints.find(s=>logistics.includes(s)) || ""};
     });
     return {state:"orders", rows};

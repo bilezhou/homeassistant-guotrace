@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
+from datetime import datetime, timezone
 from inspect import signature
 from math import ceil
 from threading import Event
@@ -238,7 +239,12 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 return {"state": "unsupported"}
             if self.platform == PLATFORM_PDD and self.last_update_success:
                 if updated := station_arrival(parcel, events, paired=bool(supplement)):
-                    supplement["station_arrival"] = True
+                    if updated.canonical_status == ParcelStatus.PICKED_UP:
+                        supplement["pickup_confirmed"] = True
+                    elif updated.canonical_status == ParcelStatus.DELIVERED:
+                        supplement.update(completion_status="delivered", completion_time=updated.signed_time)
+                    else:
+                        supplement["station_arrival"] = True
                     parcels = [updated if p is parcel else p for p in self.data.parcels]
                     if self._recent_snapshot is not None:
                         recent = self._recent_snapshot
@@ -370,6 +376,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             if value is not None and value != self.entry.data.get(key)
         }
         if credential_updates:
+            if self.platform == PLATFORM_JD and CONF_COOKIE in credential_updates:
+                credential_updates["jd_last_rotation"] = datetime.now(timezone.utc).isoformat()
             self.hass.config_entries.async_update_entry(
                 self.entry,
                 data={**self.entry.data, **credential_updates},

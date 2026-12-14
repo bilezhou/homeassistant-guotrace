@@ -36,6 +36,7 @@ from .models import (
     ParcelStatus,
     TrackingEvent,
     confirms_recipient_pickup,
+    ticket_from_scan,
     newest_event,
 )
 
@@ -809,7 +810,9 @@ class CainiaoClient:
         traced = _parse_datetime(latest.time) if latest else None
         if latest and (not traced or (listed and traced < listed) or _recipient_signature(latest.text)):
             return events, ""
-        return events, _pickup_code(str(detail.get("pickup_code") or ""), number)
+        return events, _pickup_code(str(detail.get("pickup_code") or ""), number) or (
+            ticket_from_scan(latest.text, number) if latest else ""
+        )
 
     async def async_timeline(self, tracking_number: str) -> list[TrackingEvent]:
         """Read a selected shipment after checking its waybill."""

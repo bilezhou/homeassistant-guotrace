@@ -15,7 +15,7 @@ from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, WS_TYPE_P
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
 from .follows import DATA_FOLLOWS, EVENT_FOLLOWS, can_follow
-from .models import PROBLEM_STATUSES, count_statuses, mask_tracking_number
+from .models import PROBLEM_STATUSES, _parse_event_time, count_statuses, mask_tracking_number
 from .notes import DATA_NOTES, NOTE_LIMIT, NOTE_MODES
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 from .visibility import hidden_orders as _hidden_orders
@@ -53,6 +53,18 @@ def _completeness(package: dict[str, Any]) -> tuple[int, bool, int, int]:
     )
 
 
+def _prefer_row(incoming: dict[str, Any], previous: dict[str, Any]) -> bool:
+    # A dated station scan can follow an earlier carrier signature. Do not
+    # override a real collection, or compare timestamps from order creation.
+    if {incoming.get("canonical_status"), previous.get("canonical_status")} == {"ready_for_pickup", "delivered"}:
+        def time(row):
+            return _parse_event_time(str(row.get("latest_time") or row.get("signed_time") or ""))
+        new, old = time(incoming), time(previous)
+        if new and old and new != old:
+            return new > old
+    return _completeness(incoming) > _completeness(previous)
+
+
 def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Deduplicate cross-account copies while retaining every linked account."""
 
@@ -80,7 +92,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             target["linked_accounts"].append(link)
         if link["account_name"] and link["account_name"] not in target["linked_account_names"]:
             target["linked_account_names"].append(link["account_name"])
-        if _completeness(source) > _completeness(target):
+        if _prefer_row(source, target):
             preserved_links = target["linked_accounts"]
             preserved_names = target["linked_account_names"]
             replacement = dict(source)
@@ -243,6 +255,8 @@ async def websocket_packages(
                     "tracking_number": parcel.tracking_number,
                     "parcel_id": parcel.parcel_id,
                     "canonical_status": parcel.canonical_status.value,
+                    "latest_time": parcel.latest_time,
+                    "signed_time": parcel.signed_time,
                 }
                 for parcel in visible
             )

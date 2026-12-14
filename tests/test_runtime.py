@@ -1531,3 +1531,36 @@ async def test_pdd_history_ref_retained_for_station_duplicate(runtime):
     assert len(pdd.with_history(snap).parcels) == 1
     assert (await pdd.async_timeline(tracking))[0].text == "second account trace"
     assert pdd._call.call_args.args[1]["order_sn"] == "123-456"
+
+
+def test_094_newer_station_beats_old_signature_not_recipient_collection(runtime):
+    row = {"tracking_number":"SAMPLE123456","canonical_status":"ready_for_pickup","latest_time":"2026-12-14 10:00:00"}
+    other = {"tracking_number":"SAMPLE123456","canonical_status":"delivered","latest_time":"2026-12-14 08:00:00"}
+    assert runtime.websocket._prefer_row(row,other)
+    assert not runtime.websocket._prefer_row(other,row)
+    assert not runtime.websocket._prefer_row(row,{**other, "canonical_status":"picked_up"})
+    assert not runtime.websocket._prefer_row(row,{**other, "latest_time":"2026-12-14 12:00:00"})
+
+
+@pytest.mark.asyncio
+async def test_094_dated_pdd_finish_and_undated_evidence(runtime):
+    m = runtime.models
+    parcel = snapshot(runtime, "demo", "ready_for_pickup").parcels[0]
+    parcel.source = "pdd"
+    parcel.latest_time = "2026-12-14 09:00:00"
+    resolve = runtime.coordinator.station_arrival
+    assert resolve(parcel,[m.TrackingEvent(text="已签收",time="2026-12-14 10:00:00")]) is None
+    assert resolve(parcel,[m.TrackingEvent(text="本人已签收")]) is None
+    assert resolve(parcel,[m.TrackingEvent(text="本人已签收",time="2026-12-12")]) is None
+    updated = resolve(parcel,[m.TrackingEvent(text="本人已签收",time="2026-12-14 11:00:00")])
+    assert updated.canonical_status.value == "delivered" and not updated.pickup_code
+
+
+@pytest.mark.asyncio
+async def test_094_jd_last_verified_rotation_is_persisted(runtime):
+    c=order_coord(runtime,"jd")
+    c.hass.config_entries=MagicMock()
+    c.client._cookie="thor=rotated; pin=demo"
+    runtime.GuoTraceCoordinator._save_credentials(c)
+    data=c.hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert data.get("jd_last_rotation") and data["cookie"]==c.client._cookie

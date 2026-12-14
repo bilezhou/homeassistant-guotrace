@@ -20,7 +20,7 @@ from .const import (
 )
 from .models import (
     COMPLETED_STATUSES, Parcel, ParcelSnapshot, ParcelStatus, _parse_event_time,
-    newest_event, normalize_status,
+    newest_event, normalize_status, ticket_from_scan,
 )
 from .visibility import DATA_VISIBILITY, shipment_key
 
@@ -34,10 +34,25 @@ def station_arrival(parcel, events, *, paired=True):
     """Promote active PDD shipments only on a current, explicit pickup milestone."""
     if parcel.source != PLATFORM_PDD or parcel.canonical_status not in (
         ParcelStatus.IN_TRANSIT, ParcelStatus.OUT_FOR_DELIVERY, ParcelStatus.UNKNOWN,
+        ParcelStatus.READY_FOR_PICKUP, ParcelStatus.PENDING_SHIPMENT,
     ):
         return None
     latest = newest_event(events)
-    if not latest or normalize_status("", latest.text) != ParcelStatus.READY_FOR_PICKUP:
+    if not latest:
+        return None
+    status = normalize_status("", latest.text)
+    if status in COMPLETED_STATUSES:
+        # A generic station signature does not prove collection by a recipient.
+        if paired and parcel.canonical_status != ParcelStatus.READY_FOR_PICKUP:
+            return None
+        if status == ParcelStatus.DELIVERED and not any(word in latest.text for word in (
+            "本人已签收", "本人签收", "收件人已签收", "收件人签收",
+            "签收人：本人", "签收人：【本人】", "已交付收件人",
+        )):
+            return None
+        if not _parse_event_time(latest.time):
+            return None
+    elif status != ParcelStatus.READY_FOR_PICKUP:
         return None
     if any(term in latest.text for term in ("尚未", "还未", "未入库", "请勿前往", "等待入库")):
         return None
@@ -46,8 +61,17 @@ def station_arrival(parcel, events, *, paired=True):
     if before and (not after or after < before):
         return None
     # A relay must not transfer another account's pickup code, title or address.
+    if status in COMPLETED_STATUSES:
+        return replace(
+            parcel, canonical_status=status, latest_event=latest.text, latest_time=latest.time,
+            signed_time=latest.time, pickup_code="", timeline=list(events),
+            timeline_source="cainiao" if paired else "",
+        )
+    code = parcel.pickup_code
+    if not paired and not code and not parcel.pickup_withheld:
+        code = ticket_from_scan(latest.text, parcel.tracking_number)
     return replace(
-        parcel, canonical_status=ParcelStatus.READY_FOR_PICKUP,
+        parcel, canonical_status=ParcelStatus.READY_FOR_PICKUP, pickup_code=code,
         latest_event=latest.text, latest_time=latest.time or parcel.latest_time,
         timeline=list(events), timeline_source="cainiao" if paired else "",
     )
@@ -186,6 +210,7 @@ class PddSupplement:
                     continue
             if updated := station_arrival(parcel, events):
                 parcel.canonical_status = updated.canonical_status
+                parcel.signed_time, parcel.pickup_code = updated.signed_time, updated.pickup_code
                 parcel.latest_event, parcel.latest_time = updated.latest_event, updated.latest_time
                 parcel.timeline, parcel.timeline_source = updated.timeline, updated.timeline_source
                 changed = True

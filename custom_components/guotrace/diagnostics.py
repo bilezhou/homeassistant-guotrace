@@ -22,6 +22,7 @@ from .const import (
     MIN_DETAIL_LIMIT,
     PLATFORM_CAINIAO,
     PLATFORM_PDD,
+    PLATFORM_JD,
     PLATFORM_TAOBAO,
     PROVIDERS,
     VERSION,
@@ -67,6 +68,9 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         "sync": {
             "success": getattr(coordinator, "last_update_success", None),
             "error": _error_category(getattr(coordinator, "last_exception", None)),
+            **({"jd_last_rotation": entry.data.get("jd_last_rotation"),
+                "jd_session_kind": "mobile" if getattr(getattr(coordinator, "client", None), "_mobile", False)
+                else "desktop" if coordinator else "unknown"} if platform == PLATFORM_JD else {}),
             **({"pdd_supplement": coordinator.supplement.status()}
                if platform == PLATFORM_PDD and coordinator is not None else {}),
         },

@@ -1409,7 +1409,9 @@ class WebOrderClient(BaseProvider):
                 continue
             parsed = SimpleCookie()
             try:
-                parsed.load(line)
+                # Chromium may add Priority, which SimpleCookie otherwise parses
+                # as a second cookie. Ignore only that attribute, not scope flags.
+                parsed.load(re.sub(r";[ \t]*Priority=(?:High|Medium|Low)[ \t]*(?=;|$)", "", line, flags=re.I))
             except CookieError:
                 continue
             item = parsed.get(name)
@@ -1507,12 +1509,13 @@ class WebOrderClient(BaseProvider):
                     raw_status=_first(value, ("statusDesc", "stateDesc", "logisticsStatus", "latest", "trackInfo")),
                     latest_event=_first(value, ("latestTrace", "trackInfo", "statusDesc")),
                     latest_time=_first(value, ("updateTime", "statusTime", "time")),
-                    pickup_code=_pickup_code(_first(value, ("pickupCode", "pick_code", "pickUpCode")), tracking),
-                    pickup_station=_first(value, ("stationName", "pickupStation", "address")),
+                    pickup_code=_station_fields(value, tracking)[0],
+                    pickup_withheld=_pickup_withheld(value),
+                    pickup_station=_station_fields(value, tracking)[1] or _first(value, ("stationName", "pickupStation")),
                     last_seen_at=_now(),
                 )
-                parcel.refresh_status()
                 parcel.timeline = _embedded_timeline(value)
+                parcel.refresh_status()
                 existing = parcels.get(tracking.upper())
                 if existing is None or sum(bool(item) for item in parcel.as_dict().values()) > sum(
                     bool(item) for item in existing.as_dict().values()
@@ -1632,7 +1635,9 @@ class WebOrderClient(BaseProvider):
             if not numbers:
                 if not terminal and status not in {"已取消", "交易关闭", "待付款", "等待付款"}:
                     unresolved += 1
-                untracked.append({"title": title, "image_url": image, "status": status, "date": date})
+                pending = status in {"待发货", "等待发货", "等待商家发货", "等待卖家发货", "商家备货中", "待出库", "等待出库"}
+                untracked.append({"title": title, "image_url": image, "status": status, "date": date,
+                                  **({"kind": "pending_shipment"} if pending else {})})
                 continue
             for number in numbers:
                 if number.upper() in parcels:
@@ -1647,9 +1652,12 @@ class WebOrderClient(BaseProvider):
                     ),
                     latest_event=event or status, last_seen_at=_now(),
                 )
-                parcel.refresh_status()
+                parcel.order_time = date
                 if len(numbers) == 1:
                     parcel.timeline = _embedded_timeline(row)
+                    parcel.pickup_code, parcel.pickup_station = _station_fields(row, number)
+                    parcel.pickup_withheld = _pickup_withheld(row)
+                parcel.refresh_status()
                 parcels[number.upper()] = parcel
         snapshot = _snapshot(
             self.platform, self.account_id, account_name, list(parcels.values()),

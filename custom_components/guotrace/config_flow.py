@@ -610,6 +610,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_updates={
                 CONF_PLATFORM: self._platform,
                 **validation.credentials,
+                **({"jd_last_rotation": None} if self._platform == PLATFORM_JD else {}),
             },
             reason="reauth_successful",
         )

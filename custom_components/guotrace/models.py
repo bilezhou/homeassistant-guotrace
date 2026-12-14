@@ -8,7 +8,7 @@ recipient and never let a stale pickup code override a terminal status.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 import hashlib
 import re
@@ -127,6 +127,8 @@ _EXCEPTION_TERMS = (
 )
 _STATION_TERMS = ("驿站", "代收点", "快递柜", "自提点", "自提柜", "取件点", "菜鸟驿站")
 _STATION_HANDOFF_TERMS = (
+    "已放至", "已放到", "已存入", "已投放", "已投递至", "已投递到",
+    "已投至", "凭码领取", "凭码取件", "请凭取件码", "代收成功", "已妥投",
     "已派送至",
     "派送成功",
     "已签收",
@@ -158,7 +160,8 @@ _NOT_ARRIVED_TERMS = (
     "预计到达",
     "即将到达",
     "尚未到达",
-    "尚未入库",
+    "尚未入库", "尚未到站", "还未到站", "还未入库", "未入库", "请勿前往",
+    "等待入库", "仍在途中", "正在发往", "即将入库", "派往", "预计将",
 )
 _PERSONAL_DELIVERY_TERMS = (
     "本人签收",
@@ -187,7 +190,8 @@ _OUT_FOR_DELIVERY_TERMS = (
 )
 _PENDING_SHIPMENT_TERMS = (
     "待发货",
-    "等待发货",
+    "等待发货", "等待商家发货", "等待卖家发货", "商家备货中", "等待出库",
+    "待出库", "待揽收", "等待快递员揽收", "等待快递公司揽收", "待寄出",
     "未发货",
     "已下单",
     "等待揽收",
@@ -203,7 +207,7 @@ _TRANSIT_TERMS = (
     "商家完成取件",
     "已揽收",
     "揽收成功",
-    "已收寄",
+    "已收寄", "已揽件", "收寄成功", "正发往", "已发出", "已出库", "待收货", "等待收货",
     "运输中",
     "转运中",
     "中转",
@@ -258,9 +262,45 @@ def is_station_arrival(text: str) -> bool:
         return False
     if _contains(value, _RETURN_TERMS) or _contains(value, _NOT_ARRIVED_TERMS):
         return False
-    if _contains(value, ("待取件", "已到站", "待自提", "待领取", "已入柜")):
+    if _contains(value, ("待取件", "已到站", "待自提", "待领取", "已入柜", "请凭取件码领取", "请凭取货码领取")):
         return True
-    return _contains(value, _STATION_TERMS) and _contains(value, _STATION_HANDOFF_TERMS)
+    return _contains(value, _STATION_TERMS) and (
+        _contains(value, _STATION_HANDOFF_TERMS)
+        or bool(re.search(r"(?:已由|已被|已放在|已送至).{0,42}(?:驿站|代收点|快递柜|自提柜|自提点)(?:.{0,10}代收)?", value))
+        or bool(re.search(r"(?:驿站|快递柜|自提点).{0,16}(?:代收|妥投|已入库|已收取)", value))
+    )
+
+
+def _evidence(text: str) -> str:
+    """Ignore reminders about possible future events and customer-service footers."""
+    text = re.split(r"(?:^|[，,。！!；;\s]+)(?=如有|如遇|如未|如果|若有|若未|若您|温馨提示|如需|逾期将|超时将|若已)", text.strip(), maxsplit=1)[0]
+    return re.sub(r"(?:如|若|如果|假如|等待|请在|尚未|并未|未)(?:您|用户|本人|收件人)?已?(?:签收|取件|妥投|送达)", "", text)
+
+
+_TICKET = re.compile(
+    r"(?:取件码|取货码|提货码|取件编号)\s*(?:为|是|[:：])?\s*[【\[(（]?([A-Za-z0-9]{1,8}(?:[-－][A-Za-z0-9]{1,8}){0,3})(?![\w*＊-])",
+    re.ASCII,
+)
+
+
+def ticket_from_scan(message: str, tracking: str) -> str:
+    """Accept a single explicitly labelled station ticket, never an arbitrary number."""
+    if re.search(r"验证码|校验码|动态码|已失效|已作废|旧码|原取件码|\*|＊", message):
+        return ""
+    codes = {m.replace("－", "-") for m in _TICKET.findall(message)}
+    if len(codes) != 1:
+        return ""
+    code = codes.pop()
+    plain = code.replace("-", "")
+    if not 3 <= len(plain) <= 12 or not any(ch.isdigit() for ch in plain):
+        return ""
+    if (plain.isdigit() and len(plain) > 8) or plain.upper() == tracking.replace("-", "").upper():
+        return ""
+    return code
+
+
+def mask_scan_ticket(message: str) -> str:
+    return _TICKET.sub("取件码已隐藏", message)
 
 
 def normalize_status(
@@ -276,8 +316,8 @@ def normalize_status(
     in the ready-for-pickup count forever.
     """
 
-    status = raw_status.strip()
-    event = latest_event.strip()
+    status = _evidence(raw_status)
+    event = _evidence(latest_event)
     text = " ".join(part for part in (status, event) if part)
     upper_status = status.upper()
 
@@ -290,10 +330,19 @@ def normalize_status(
     if upper_status in {"LOST", "EXCEPTION", "FAIL"} or _contains(text, _EXCEPTION_TERMS):
         return ParcelStatus.EXCEPTION
 
+    personal = ("本人签收", "收件人签收", "本人已签收", "收件人已签收", "已交付收件人",
+                "签收人：本人", "签收人:本人", "签收人是本人", "签收人：【本人】", "签收人：【家门口】",
+                "已放在家门口", "已投递至家门口", "门口签收")
+    if _contains(text, personal):
+        return ParcelStatus.DELIVERED
+    if is_station_arrival(event):
+        return ParcelStatus.READY_FOR_PICKUP
     if _contains(text, _PERSONAL_DELIVERY_TERMS):
         return ParcelStatus.DELIVERED
-    if is_station_arrival(event) or is_station_arrival(status):
+    if is_station_arrival(status):
         return ParcelStatus.READY_FOR_PICKUP
+    if status in {"已完成", "已收货", "交易成功", "确认收货", "已确认收货"}:
+        return ParcelStatus.DELIVERED
     if _DELIVERY_CODE.search(text) or _contains(text, _GENERIC_DELIVERY_TERMS):
         return ParcelStatus.DELIVERED
 
@@ -307,6 +356,8 @@ def normalize_status(
         return ParcelStatus.IN_TRANSIT
     if upper_status in {"DELIVERING", "DISPATCH", "派送中"} or _contains(text, _OUT_FOR_DELIVERY_TERMS):
         return ParcelStatus.OUT_FOR_DELIVERY
+    if _contains(event, ("已揽收", "揽收成功", "已收寄", "已离开", "已发往", "已到达", "已出库")):
+        return ParcelStatus.IN_TRANSIT
     if _contains(text, _PENDING_SHIPMENT_TERMS):
         return ParcelStatus.PENDING_SHIPMENT
 
@@ -339,7 +390,7 @@ def _parse_event_time(value: str) -> datetime | None:
     normalized = text.replace("Z", "+00:00")
     try:
         value_dt = datetime.fromisoformat(normalized)
-        return value_dt if value_dt.tzinfo else value_dt.replace(tzinfo=timezone.utc)
+        return value_dt if value_dt.tzinfo else value_dt.replace(tzinfo=timezone(timedelta(hours=8)))
     except ValueError:
         pass
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%m-%d %H:%M"):
@@ -347,7 +398,7 @@ def _parse_event_time(value: str) -> datetime | None:
             value_dt = datetime.strptime(text, fmt)
             if fmt == "%m-%d %H:%M":
                 value_dt = value_dt.replace(year=datetime.now().year)
-            return value_dt.replace(tzinfo=timezone.utc)
+            return value_dt.replace(tzinfo=timezone(timedelta(hours=8)))
         except ValueError:
             continue
     return None
@@ -365,7 +416,7 @@ class TrackingEvent:
     def as_dict(self) -> dict[str, str]:
         return {
             "time": self.time,
-            "text": self.text,
+            "text": mask_scan_ticket(self.text),
             "location": self.location,
             "status_code": self.status_code,
         }
@@ -434,6 +485,10 @@ class Parcel:
     def refresh_status(self) -> None:
         latest = newest_event(self.timeline)
         if latest is not None:
+            listing, scanned = _parse_event_time(self.latest_time), _parse_event_time(latest.time)
+            if listing and scanned and scanned < listing:
+                latest = None
+        if latest is not None:
             self.latest_event = latest.text or self.latest_event
             self.latest_location = latest.location or self.latest_location
             self.latest_time = latest.time or self.latest_time
@@ -443,6 +498,12 @@ class Parcel:
             self.pickup_code,
             self.pickup_station,
         )
+        if self.canonical_status in COMPLETED_STATUSES and latest and latest.time:
+            if normalize_status("", latest.text) in COMPLETED_STATUSES:
+                self.signed_time = latest.time
+        if (self.canonical_status == ParcelStatus.READY_FOR_PICKUP and not self.pickup_code
+                and not self.pickup_withheld and not self.timeline_source):
+            self.pickup_code = ticket_from_scan(self.latest_event, self.tracking_number)
 
     def as_dict(self, *, include_sensitive: bool = True) -> dict[str, Any]:
         return {
@@ -458,8 +519,8 @@ class Parcel:
             "title": self.title or "快递包裹",
             "image_url": self.image_url,
             "canonical_status": self.canonical_status.value,
-            "raw_status": self.raw_status,
-            "latest_event": self.latest_event,
+            "raw_status": mask_scan_ticket(self.raw_status),
+            "latest_event": mask_scan_ticket(self.latest_event),
             "latest_location": self.latest_location,
             "latest_time": self.latest_time,
             "estimated_delivery": self.estimated_delivery,

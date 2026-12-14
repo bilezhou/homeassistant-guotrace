@@ -127,3 +127,45 @@ def test_tracking_number_mask_never_returns_full_value(models: ModuleType) -> No
     assert masked.startswith("YT1")
     assert masked.endswith("123")
     assert "456789" not in masked
+
+
+@pytest.mark.parametrize("status,event,expected", [
+    ("待发货", "快件已揽收，正在发往宁波市", "in_transit"),
+    ("等待商家发货", "", "pending_shipment"),
+    ("已发货", "包裹等待快递员揽收", "pending_shipment"),
+    ("待收货", "快递已放至小区驿站，逾期将退回", "ready_for_pickup"),
+    ("派送中", "已由菜鸟驿站代收，请及时取件", "ready_for_pickup"),
+    ("已签收", "已妥投至菜鸟驿站，请凭取件码领取", "ready_for_pickup"),
+    ("待取件", "包裹已签收，签收人：【本人】", "delivered"),
+    ("已完成", "如有异常请联系快递员", "delivered"),
+    ("运输中", "包裹正发往转运中心，若已签收请忽略", "in_transit"),
+    ("待取件", "包裹已被领取，若有异常请联系客服", "picked_up"),
+    ("运输中", "正在发往菜鸟驿站，预计明日送达", "in_transit"),
+])
+def test_094_status_evidence(models, status, event, expected):
+    assert models.normalize_status(status, event).value == expected
+
+
+def test_094_explicit_station_ticket_and_redaction(models):
+    p = models.Parcel("a", "demo", "TEST12345678", raw_status="待取件",
+                      latest_event="已放入驿站，取件码：A-22-8090")
+    p.refresh_status()
+    assert p.as_dict()["pickup_code"] == "A-22-8090"
+    assert "A-22-8090" not in str(p.as_dict(include_sensitive=False))
+    for text in ["验证码：1234","取件码：12345678901","取件码：1**2","取件码：TEST12345678",
+                 "取件码：1234，取件码：4321", "凭取件码领取", "取件码已失效"]:
+        assert not models.ticket_from_scan(text, p.tracking_number)
+    for attr,value in (("pickup_withheld",True),("timeline_source","cainiao")):
+        p.pickup_code = ""
+        setattr(p, attr, value)
+        p.refresh_status()
+        assert not p.pickup_code
+        setattr(p, attr, False)
+
+
+def test_094_local_dates_and_stale_trace(models):
+    p = models.Parcel("a","demo","TEST12345678",raw_status="运输中",
+        latest_time="2026-12-14T12:00:00+08:00", latest_event="本人已签收",
+        timeline=[models.TrackingEvent(time="2026-12-14 11:00:00",text="已入柜")])
+    p.refresh_status()
+    assert p.canonical_status.value == "delivered" and p.latest_event=="本人已签收"

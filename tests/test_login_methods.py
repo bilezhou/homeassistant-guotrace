@@ -606,3 +606,28 @@ def test_pdd_station_explicit_fields_and_embedded_events(modules):
     assert snap.counts["ready_for_pickup"]==3
     assert [p.pickup_code for p in snap.parcels]==["7-2-3","","",""]
     assert snap.parcels[0].pickup_station=="测试驿站"
+
+
+def test_094_jd_cookie_priority_and_account_scope(modules):
+    client = modules.providers.WebOrderClient(
+        MockSession(_jd_response("thor=rotated; Domain=.jd.com; Path=/; Secure; HttpOnly; Priority=High")),
+        "jd", {"cookie":"pin=demo; thor=initial"})
+    asyncio.run(client.async_fetch_snapshot("demo",detail_limit=0))
+    assert client.credential_updates == {"cookie":"pin=demo; thor=rotated"}
+    for line in ("thor=wrong; Domain=other.invalid; Path=/; Priority=High",
+                 "thor=wrong; Domain=.jd.com; Path=/center; priority=low"):
+        assert client._renewal(client._cookie, {"Set-Cookie":line})==client._cookie
+
+
+def test_094_jd_pending_and_current_station_scan(modules):
+    client = modules.providers.WebOrderClient(None,"jd",{"cookie":"pin=demo; thor=sample"})
+    snap = client._rendered_snapshot({"state":"orders","rows":[
+        {"status":"等待商家发货","title":"example","date":"2026-12-14"},
+        {"status":"已完成","title":"closed","date":"2026-12-13"},
+        {"status":"待收货","codes":["TEST12345678"],"traces":[
+            {"time":"2026-12-14 09:00","text":"已揽收"},
+            {"time":"2026-12-14 12:00","text":"已由驿站代收，取件码：7-9-1234"}]},
+    ]},"sample")
+    assert snap.counts["ready_for_pickup"]==1 and snap.parcels[0].pickup_code=="7-9-1234"
+    assert snap.untracked_orders[0]["kind"]=="pending_shipment"
+    assert "kind" not in snap.untracked_orders[1]
