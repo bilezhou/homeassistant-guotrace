@@ -91,6 +91,64 @@ def test_list_fields_reach_card_without_detail_lookup(client):
     assert row["latest_time"] != row["last_seen_at"]
 
 
+def test_platform_map_and_date_are_reduced_to_city_and_eta(client):
+    parcel = client._parse_package({"mailNo":"TEST1000001", "packageDyn": {
+        "packageDynInfo": {"expectTimeDesc": "预计明天送到"}}}, "test")
+    assert parcel.estimated_delivery == "预计明天送到"
+    data = {"mailNo":"TEST1000001", "detailList":[
+        {"time":"2026-12-14 08:30:00", "desc":"已到达", "cityName":"镇江市", "address":"PRIVATE"}
+    ], "extPackageAttr":{
+        "TRACE_SERVICE":{
+            "START_TRACE_CODING":{"cityName":"合肥市", "traceLat":11.123456},
+            "END_TRACE_CODING":{"cityName":"南京市", "traceLng":22.123456},
+            "PAST_TRACE_CODING":[{"cityName":"合肥市"},{"cityName":"镇江市","nextNodePercent":0.35},
+                                 {"cityName":"镇江市"},{"cityName":"南京路一号"}],
+            "PREDICT_TRACE_CODING":[{"cityName":"扬州市","marker":{"title":"PRIVATE"}}],
+        },
+        "TEMPORALITY_SERVICE":[{"isShow":False,"desc":"预计今天送达"},{
+            "date":"2026-12-15 23:59:59", "desc":"预计明天送达",
+            "properties":{"PREDICT_NEXT_POINT_CALENDAR":1797274800000, "PREDICT_NEXT_POINT_PROB":0.45,
+                          "PREDICT_PROB_OUTPUT":1, "PREDICT_EVERY_DAY_PROB_DISTRIBUTION":{
+                              "20261215":"0.903","20261216":"0.097"},
+                          "FULFIL_EXPECT_PREDICT":[{"facilityName":"PRIVATE"}]},
+        }],
+    }}
+    result = client._parse_detail({"data":{"result":[data]}})
+    client._apply_detail(parcel, result)
+    row = parcel.as_dict()
+    assert row["route_cities"] == ["合肥市","镇江市"]
+    assert row["predicted_cities"] == ["扬州市"]
+    assert row["origin_city"] == "合肥市" and row["destination_city"] == "南京市"
+    assert row["estimated_delivery"] == "预计12月15日送达 · 当日概率约90.3%"
+    assert row["next_station_eta"].endswith("+08:00")
+    assert row["timeline"][0]["location"] == "镇江市"
+    assert all(key not in json.dumps(row) for key in ("PRIVATE","11.123456","22.123456","0.35","0.45"))
+    second = client._parse_package({"mailNo":"TEST1000002"}, "test")
+    client._apply_detail(second, result)
+    assert not second.timeline and not second.route_cities and not second.estimated_delivery
+    same = client._parse_package({"mailNo":"TEST1000001"}, "test")
+    client._apply_detail(same, result, cached=True)
+    assert same.route_cities == parcel.route_cities
+    assert not same.estimated_delivery and not same.predicted_cities and not same.next_station_eta
+
+
+@pytest.mark.parametrize("distribution", [
+    None, {}, {"20261215": "1"}, {"20261214":"0.7","20261216":"0.3"},
+    {"20261215":"0.7"}, {"20261215":"85%"}, {"20261215":"nan"},
+])
+def test_map_never_converts_progress_or_next_stop_to_delivery_odds(client, distribution):
+    service = {"date":"2026-12-15 23:59:59","desc":"预计明天送达",
+               "properties":{"PREDICT_NEXT_POINT_PROB":0.95,"PREDICT_PROB_OUTPUT":1,
+                             "PREDICT_EVERY_DAY_PROB_DISTRIBUTION":distribution}}
+    response = client._parse_detail({"data":{"extPackageAttr":{"TEMPORALITY_SERVICE":service}}})
+    assert response["estimated_delivery"] == "预计12月15日送达"
+
+
+def test_next_hop_is_not_delivery(client):
+    result = client._parse_detail({"data":{"time_forecast":{"time_forecast_desc":"预计明天到达下一站"}}})
+    assert result["next_station_eta"] and not result["estimated_delivery"]
+    result = client._parse_detail({"data":{"receiverCity":"某某路小区","predictInfo":{"eta":"明天联系00000000000"}}})
+    assert not result["destination_city"] and not result["estimated_delivery"]
 def test_consign_with_no_trace_is_not_a_signature(client):
     parcel = client._parse_package({
         "mailNo": "TEST1000002", "logisticsStatus": "CONSIGN",

@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.6";
+const CARD_VERSION = "0.9.7";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -35,6 +35,46 @@ const STATUS_META = Object.freeze({
   delivered: { label: "已完成", icon: "✓", order: 7 },
 });
 
+// Each preset has matching day/night inks, surfaces and physical map colours.
+const PRESETS = {
+  ocean: [
+    ["#0066b8","#edf6ff","#ffffff","#112e4d","#536c84","#b7dcf4","#e8f2f1","#008470"],
+    ["#77c5ff","#0d1c30","#152b43","#e7f4ff","#a8c1d6","#102a47","#204460","#4fd6bc"],
+  ],
+  meadow: [
+    ["#006e5a","#edf6f0","#fcfffc","#17392d","#526c62","#b5dedb","#e3efdd","#986007"],
+    ["#6fe3be","#102421","#183530","#ecfaf5","#abc9be","#0f3038","#234d40","#ffcb75"],
+  ],
+  apricot: [
+    ["#a74618","#fbf2e9","#fffcf8","#452b23","#765b51","#cddde0","#f5e6cc","#007b78"],
+    ["#ffb17e","#291d1b","#3b2925","#fff1e2","#dac1b2","#253544","#503832","#76d7ca"],
+  ],
+  iris: [
+    ["#6346b6","#f4f1fe","#fefcff","#2e2548","#675d80","#ccd7f7","#ede6f6","#087e85"],
+    ["#c7b1ff","#1c192d","#2b2640","#f4eefe","#c2b9da","#1b2649","#393358","#58d8d3"],
+  ],
+};
+
+function cardTheme(cfg,dark) {
+  const preset=Object.hasOwn(PRESETS,cfg.theme_preset) ? PRESETS[cfg.theme_preset][Number(dark)] : null;
+  const custom=cfg.theme_preset==="custom";
+  const fixed=custom || cfg.theme_mode!=="auto";
+  const [accent,base,tile,ink,muted,water,land,plan] = preset || (dark
+    ? ["#72bfff","#161d26","#212b38","#edf4fb","#a4b5c6","#122738","#223746","#4ad6b5"]
+    : ["#096bc2","#f8fafc","#ffffff","#17324f","#556c82","#c7e2fa","#f0f4f7","#087c6b"]);
+  const read=(name,fallback)=>preset?fallback:cssColor(cfg[name],fallback);
+  const text=read("text_color",preset||fixed?ink:"");
+  const secondary=read("muted_color",preset||fixed?muted:"");
+  const bg=read("card_background",preset||fixed?base:"");
+  const item=read("item_background",preset||fixed?tile:"");
+  const brand=read("accent_color",preset||fixed?accent:DEFAULT_ACCENT);
+  const sea=read("map_water_color",water);
+  const ground=read("map_land_color",land);
+  return {accent:brand,base:bg,tile:item,ink:text,muted:secondary,
+    map:{accent:brand,route:read("route_color",""),planned:read("planned_color",plan),
+      palette:[sea,ground,sea,dark?"#45738d":"#96bdd4",secondary||muted,text||ink,item||tile]}};
+}
+
 const DEFAULT_CONFIG = Object.freeze({
   title: "裹迹",
   entry_ids: [],
@@ -45,6 +85,11 @@ const DEFAULT_CONFIG = Object.freeze({
   completed_days: 0,
   density: "comfortable",
   display_mode: "auto",
+  show_map: true,
+  map_width: 62,
+  map_height: 620,
+  map_columns: 0,
+  map_image_size: 40,
   show_details: true,
   show_notes: true,
   layout: "auto",
@@ -96,7 +141,9 @@ const DEFAULT_CONFIG = Object.freeze({
   show_group_heading: true,
   show_completed: true,
   show_untracked_orders: true,
-  accent_color: DEFAULT_ACCENT,
+  theme_preset: "auto",
+  theme_mode: "auto",
+  accent_color: "",
   card_background: "",
   item_background: "",
   image_size: 76,
@@ -213,6 +260,16 @@ function relativeTime(value) {
   } catch (_error) {
     return formatDateTime(time);
   }
+}
+
+function arrivalLabel(parcel) {
+  if (!["in_transit","out_for_delivery"].includes(canonicalStatus(parcel))) return "";
+  const eta = normalizedText(parcel.estimated_delivery || parcel.eta);
+  if (eta) return "平台预计 " + formatDateTime(eta).replace(/^(?:预计|预估)/,"");
+  // Preserve the carrier's own timing; never extrapolate or infer a percentage.
+  const message = normalizedText(parcel.latest_event).slice(0,400);
+  const match = message.match(/(?:预计|预估)[于在为【\s]*(今天|今日|明天|明日|后天|\d{1,2}月\d{1,2}日)[】\s]*((?:上午|下午|晚上|中午)?(?:\d{1,2}(?::\d{2}|点|时))?前?)(送达|送到|派送|到达)(?=$|[，。！,!；\s])/);
+  return match ? "物流预计 " + match[1] + match[2] + match[3] : "";
 }
 
 function maskTracking(value) {
@@ -334,12 +391,31 @@ class GuoTraceCard extends HTMLElement {
     return {
       schema: [
         { name: "title", selector: { text: {} } },
+        { name: "theme_preset", selector: { select: { options: [
+          {value:"auto",label:"跟随 Home Assistant"},
+          {value:"ocean",label:"海湾蓝"},
+          {value:"meadow",label:"青松绿"},
+          {value:"apricot",label:"杏仁橙"},
+          {value:"iris",label:"鸢尾紫"},
+          {value:"custom",label:"自定义 · 使用下方颜色"},
+        ] } } },
+        { name: "theme_mode", selector: { select: { options: [
+          {value:"auto",label:"自动切换明暗"},
+          {value:"light",label:"始终浅色"},
+          {value:"dark",label:"始终深色"},
+        ] } } },
         { name: "display_mode", selector: { select: { options: [
           { value: "auto", label: "自动（紧凑单列为概览）" },
           { value: "overview", label: "概览 · 折叠已完成" },
           { value: "full", label: "完整 · 搜索与账号状态" },
+          { value: "map", label: "包裹地图 · 地图与列表" },
           { value: "summary", label: "仅数量 · 适合公共屏幕" },
         ] } } },
+        { name: "show_map", selector: { boolean: {} } },
+        { name: "map_width", selector: { number: { min: 35, max: 75, step: 1, mode: "slider", unit_of_measurement: "%" } } },
+        { name: "map_height", selector: { number: { min: 320, max: 1200, step: 20, mode: "box", unit_of_measurement: "px" } } },
+        { name: "map_columns", selector: { number: { min: 0, max: 4, step: 1, mode: "box" } } },
+        { name: "map_image_size", selector: { number: { min: 28, max: 64, step: 2, mode: "slider", unit_of_measurement: "px" } } },
         { name: "show_details", selector: { boolean: {} } },
         { name: "show_notes", selector: { boolean: {} } },
         { name: "entry_ids", selector: { config_entry: { integration: "guotrace", multiple: true } } },
@@ -531,6 +607,12 @@ class GuoTraceCard extends HTMLElement {
         { name: "accent_color", selector: { color_rgb: {} } },
         { name: "card_background", selector: { color_rgb: {} } },
         { name: "item_background", selector: { color_rgb: {} } },
+        { name: "text_color", selector: { color_rgb: {} } },
+        { name: "muted_color", selector: { color_rgb: {} } },
+        { name: "map_land_color", selector: { color_rgb: {} } },
+        { name: "map_water_color", selector: { color_rgb: {} } },
+        { name: "route_color", selector: { color_rgb: {} } },
+        { name: "planned_color", selector: { color_rgb: {} } },
         { name: "image_size", selector: { number: { min: 40, max: 140, mode: "slider", unit_of_measurement: "px" } } },
         { name: "font_scale", selector: { number: { min: 0.8, max: 1.4, step: 0.05, mode: "slider" } } },
         { name: "border_radius", selector: { number: { min: 0, max: 32, mode: "slider", unit_of_measurement: "px" } } },
@@ -567,6 +649,11 @@ class GuoTraceCard extends HTMLElement {
         completed_days: "已结束订单和包裹保留天数（0 为不限）",
         density: "信息密度",
         display_mode: "卡片模式",
+        show_map: "完整页显示地图切换（需开启位置显示）",
+        map_width: "电脑端地图宽度占比",
+        map_height: "地图高度（窄屏自动收缩）",
+        map_columns: "地图旁卡片列数（0 自动，窄屏自动减少）",
+        map_image_size: "地图商品图片大小（窄屏最大 40 像素）",
         show_details: "点击包裹查看详情和轨迹",
         show_notes: "显示和编辑我的包裹备注",
         layout: "布局模式",
@@ -601,6 +688,14 @@ class GuoTraceCard extends HTMLElement {
         show_group_heading: "显示分组标题与时间线",
         show_completed: "显示已结束订单和包裹（含退款成功、已取消）",
         show_untracked_orders: "显示无运单号订单（含待发货）",
+        theme_preset: "卡片与地图主题",
+        theme_mode: "明暗模式",
+        text_color: "自定义 · 正文颜色",
+        muted_color: "自定义 · 次要文字",
+        map_land_color: "自定义 · 地图陆地",
+        map_water_color: "自定义 · 地图水域",
+        route_color: "自定义 · 扫描路线（留空按包裹区分）",
+        planned_color: "自定义 · 预计方向",
         accent_color: "强调色",
         card_background: "卡片背景色",
         item_background: "包裹项背景色",
@@ -632,6 +727,8 @@ class GuoTraceCard extends HTMLElement {
     this._visibility = "all";
     this._followOnly = false;
     this._accountScope = "direct";
+    this._mapMode = false;
+    this._mapSelection = null;
     this._stateSignature = "";
     this._requestSerial = 0;
     this._onNotesChanged = () => {
@@ -704,7 +801,7 @@ class GuoTraceCard extends HTMLElement {
     const previousNotes = this._config.show_notes;
     const showDetails = boolValue(config.show_details, DEFAULT_CONFIG.show_details);
     const showTimeline = boolValue(config.show_timeline, DEFAULT_CONFIG.show_timeline);
-    const displayMode = ["overview", "full", "summary"].includes(config.display_mode) ? config.display_mode : "auto";
+    const displayMode = ["overview", "full", "summary", "map"].includes(config.display_mode) ? config.display_mode : "auto";
     const overview = displayMode === "overview" || (displayMode === "auto" && layout === "list" && density === "compact");
     const statuses = asArray(config.statuses).map(item => normalizedText(item).toLowerCase());
     const statusTabs = asArray(config.status_tabs).filter(key => Object.hasOwn(STATUS_META, key) && key !== "all");
@@ -714,6 +811,8 @@ class GuoTraceCard extends HTMLElement {
     this._config = {
       ...DEFAULT_CONFIG,
       ...config,
+      theme_preset: Object.hasOwn(PRESETS,config.theme_preset) || config.theme_preset==="custom" ? config.theme_preset : "auto",
+      theme_mode: ["light","dark"].includes(config.theme_mode) ? config.theme_mode : "auto",
       title: normalizedText(config.title ?? DEFAULT_CONFIG.title),
       entry_ids: asArray(config.entry_ids),
       statuses,
@@ -724,6 +823,11 @@ class GuoTraceCard extends HTMLElement {
       completed_days: Math.floor(clampNumber(config.completed_days, DEFAULT_CONFIG.completed_days, 0, 3650)),
       density,
       display_mode: displayMode,
+      show_map: boolValue(config.show_map, true),
+      map_width: Math.round(clampNumber(config.map_width, 62, 35, 75)),
+      map_height: Math.round(clampNumber(config.map_height, 620, 320, 1200)),
+      map_columns: Math.floor(clampNumber(config.map_columns, 0, 0, 4)),
+      map_image_size: Math.round(clampNumber(config.map_image_size, 40, 28, 64)),
       batch_size: Math.floor(clampNumber(config.batch_size, DEFAULT_CONFIG.batch_size, 1, 200)),
       order_batch_size: Math.floor(clampNumber(config.order_batch_size, DEFAULT_CONFIG.order_batch_size, 1, 100)),
       scroll_mode: ["card","page"].includes(config.scroll_mode) ? config.scroll_mode : "auto",
@@ -785,6 +889,8 @@ class GuoTraceCard extends HTMLElement {
       fixed_height: Math.round(clampNumber(config.fixed_height, DEFAULT_CONFIG.fixed_height, 0, 2400)),
       empty_text: normalizedText(config.empty_text ?? DEFAULT_CONFIG.empty_text),
     };
+    this._mapMode = displayMode === "map" && this._canMap;
+    this._mapSelection = null;
     if (summaryChanged || previousNotes !== this._config.show_notes ||
         this._activeAccount !== "all" || JSON.stringify(previousEntries) !== JSON.stringify(this._config.entry_ids)) {
       this._directory = [];
@@ -804,9 +910,11 @@ class GuoTraceCard extends HTMLElement {
 
   set hass(value) {
     const first = !this._hass;
+    const changedTheme = this._hass?.themes?.darkMode !== value?.themes?.darkMode;
     const changedUser = !first && this._hass.user?.id !== value?.user?.id;
     if (this._hass?.connection !== value?.connection) this._legacyNotes = false;
     this._hass = value;
+    if (changedTheme && this._config.theme_mode==="auto") this._applyVisualConfig();
     if (changedUser) {
       this._directory = [];
       this._comparison = null;
@@ -880,6 +988,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._disposeMap();
     this.removeEventListener("touchmove", this._onScrollInput);
     this.removeEventListener("wheel", this._onScrollInput);
     clearTimeout(this._scrollTimer);
@@ -904,11 +1013,20 @@ class GuoTraceCard extends HTMLElement {
     const size = width <= 300 ? "tiny" : width <= 420 ? "narrow" : width < 700 ? "compact" : width < 1000 ? "medium" : "wide";
     card.classList.remove("size-tiny", "size-narrow", "size-compact", "size-medium", "size-wide");
     card.classList.add(`size-${size}`);
+    const list = this.shadowRoot.querySelector(".gt-map-layout .parcel-scroll");
+    if (list) {
+      const {map_columns, min_item_width, item_gap, layout} = this._config;
+      const room = list.clientWidth - (this._config.show_group_heading ? 23 : 6);
+      const minimum = map_columns ? 240 : min_item_width;
+      const fit = Math.max(1, Math.floor((room + item_gap) / (minimum + item_gap)));
+      list.style.setProperty("--gt-map-cols", String(layout === "list" ? 1 : Math.min(map_columns || 4, fit)));
+    }
   }
 
   getCardSize() {
     if (this._config.fixed_height) return Math.ceil(this._config.fixed_height / 50);
     if (this._config.display_mode === "summary") return 4;
+    if (this._mapMode) return Math.ceil((this._config.map_height + 200) / 50);
     if (this._config.card_height) return Math.ceil((this._config.card_height + 160) / 50);
     const count = Math.min(this._visiblePackages().length || 3, 12);
     return Math.max(3, Math.ceil(count * (this._config.density === "compact" ? 0.8 : 1.05)) + 2);
@@ -981,6 +1099,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _resetAccount(id) {
+    this._mapSelection = null;
     this._page = 1;
     this._orderPages.clear();
     this._reloadAfterLoad = false;
@@ -1222,12 +1341,29 @@ class GuoTraceCard extends HTMLElement {
 
   _applyVisualConfig() {
     if (!this.style) return;
-    const accent = cssColor(this._config?.accent_color, DEFAULT_ACCENT);
-    const cardBackground = cssColor(this._config?.card_background);
-    const itemBackground = cssColor(this._config?.item_background);
+    const cfg=this._config;
+    const dark=cfg.theme_mode==="auto"
+      ? !!(this._hass?.themes?.darkMode ?? window.matchMedia?.("(prefers-color-scheme: dark)")?.matches)
+      : cfg.theme_mode==="dark";
+    const visual=cardTheme(cfg,dark);
+    const {accent,base:cardBackground,tile:itemBackground}=visual;
+    this._mapTheme=visual.map;
+    this._mapHandle?.setTheme?.(visual.map);
+    const colors={
+      "--primary-text-color":visual.ink, "--secondary-text-color":visual.muted,
+      "--gt-surface":cardBackground,"--gt-plan":visual.map.planned,
+      "--gt-trace":visual.map.route,"--gt-ink":visual.ink,
+      "--gt-color-scheme":visual.ink?(dark?"dark":"light"):"",
+    };
+    for(const [name,color] of Object.entries(colors)){
+      if(color)this.style.setProperty(name,color);
+      else this.style.removeProperty(name);
+    }
     this.style.setProperty("--gt-accent", accent);
     this.style.setProperty("--gt-image-size", `${this._config?.image_size || DEFAULT_CONFIG.image_size}px`);
     this.style.setProperty("--gt-card-height", this._config?.card_height ? `${this._config.card_height}px` : "none");
+    this.style.setProperty("--map-width", this._config.map_width + "%");
+    this.style.setProperty("--map-height", this._config.map_height + "px");
     this.style.setProperty("--gt-fixed-height", this._config.fixed_height ? `${this._config.fixed_height}px` : "auto");
     this.style.setProperty("--gt-min-item-width", `${this._config?.min_item_width || DEFAULT_CONFIG.min_item_width}px`);
     this.style.setProperty("--gt-max-item-width", `${this._config?.max_item_width || DEFAULT_CONFIG.max_item_width}px`);
@@ -1623,7 +1759,10 @@ class GuoTraceCard extends HTMLElement {
     // Fixed-height cards use one scroller for every section, including orders.
     const scroller = this._config.fixed_height ? ".card-shell" : ".parcel-scroll";
     const scroll = preserve ? this.shadowRoot.querySelector?.(scroller)?.scrollTop || 0 : 0;
-    if (this._config.display_mode === "summary") return this._renderSummary(scroll);
+    if (this._config.display_mode === "summary") {
+      this._disposeMap();
+      return this._renderSummary(scroll);
+    }
     if (this._dialog?.open) {
       this._pendingRender = true;
       return;
@@ -1632,6 +1771,8 @@ class GuoTraceCard extends HTMLElement {
       this._page = 1;
       this._orderPages.clear();
     }
+    this._disposeMap();
+    const map = this._canMap && this._mapMode;
     const root = this.shadowRoot;
     const oldSearch = preserve && root.activeElement?.matches(".search") ? root.activeElement : null;
     const cursor = oldSearch?.selectionStart;
@@ -1725,12 +1866,14 @@ class GuoTraceCard extends HTMLElement {
           ${this._visibilityFilter()}
           ${statusNavigation}
           ${this._warnings(notices, accounts)}
-          ${orders}
+          ${map ? "" : orders}
           ${this._error && this._loaded ? `<div class="inline-warning" role="status">同步暂时失败：${escapeHTML(this._error)}，以下为上次数据。</div>` : ""}
+          ${map ? '<div class="gt-map-layout">' + this._mapShell() : ""}
           <main class="parcel-scroll" aria-busy="${this._loading}">
             ${this._loading && !this._loaded ? this._renderSkeletons() : body}
             ${remaining ? `<button class="more-parcels" type="button">继续显示 ${Math.min(this._config.batch_size, remaining)} 件 · 还剩 ${remaining} 件</button>` : ""}
           </main>
+          ${map ? "</div>" + orders : ""}
           ${this._overview && this._config.show_overview_footer ? `<footer class="overview-foot">
             ${folded ? `<button type="button" class="history-link">已完成 ${folded} 件 · 展开</button>` : `<span>${this._activeStatus === "all" ? "" : "已按状态筛选"}</span>`}
             <a href="/guotrace-packages/packages">查看全部 ›</a>
@@ -1739,7 +1882,9 @@ class GuoTraceCard extends HTMLElement {
         </div>
       </ha-card>`;
     this._applyResponsiveSize(this.getBoundingClientRect().width);
-    this._bindEvents(groups.flatMap(group => group.parcels));
+    const ordered = groups.flatMap(group => group.parcels);
+    this._bindEvents(ordered);
+    if (map && this._loaded) this._mountMap(visible, ordered);
     if (preserve && root.querySelector) {
       const list = root.querySelector(scroller);
       const strip = root.querySelector(".status-strip");
@@ -1840,7 +1985,7 @@ class GuoTraceCard extends HTMLElement {
     const statusLabel = collected ? "已取件" : signed ? "已签收" : meta.label;
     const latestTime = parcelTime(parcel);
     const timeLabel = signed ? "签收时间" : "物流更新时间";
-    const eta = normalizedText(parcel.estimated_delivery || parcel.eta);
+    const eta = this._config.show_eta ? arrivalLabel(parcel) : "";
     const station = normalizedText(parcel.pickup_station || parcel.station);
     const pickupCode = normalizedText(parcel.pickup_code || parcel.code);
     const account = normalizedText(parcel.account_name || parcel.account || parcel.account_alias);
@@ -1869,7 +2014,10 @@ class GuoTraceCard extends HTMLElement {
     const metaRow = carrierBadge || platformBadge || accountBadge || trackingBadge
       ? `<div class="meta-row">${carrierBadge}${platformBadge}${accountBadge}${trackingBadge}</div>`
       : "";
-    const etaLine = this._config.show_eta && eta ? `<div class="eta"><span>预计送达</span><strong>${escapeHTML(formatDateTime(eta) || eta)}</strong></div>` : "";
+    const etaLine = eta ? `<div class="eta"><strong>${escapeHTML(eta)}</strong></div>` : "";
+    const next = normalizedText(parcel.next_station_eta);
+    const nextEta = this._config.show_eta && next && status === "in_transit"
+      ? `<div class="eta">${escapeHTML(/下一站|分拨|转运|中转/.test(next) ? next : "预计到下一站 " + formatDateTime(next))}</div>` : "";
     const latestTimeBlock = this._config.show_latest_time && latestTime
       ? `<time class="latest-time" datetime="${new Date(latestTime).toISOString()}" title="${timeLabel} ${escapeHTML(new Date(latestTime).toLocaleString("zh-CN", {hour12:false}))}">${escapeHTML(formatDateTime(latestTime))}</time>`
       : "";
@@ -1899,10 +2047,12 @@ class GuoTraceCard extends HTMLElement {
         ${!detail && this._notesEnabled && parcel.note && !this._usesNoteTitle(parcel)
           ? `<p class="parcel-note"><b>备注</b>${escapeHTML(parcel.note)}</p>` : ""}
         ${metaRow}
+        ${nextEta}
         ${latestEvent}
         ${hint}
         ${pickup}
         ${timelineBlock}
+        ${this._mapMode && !detail ? '<button type="button" class="gt-locate" disabled>定位中…</button>' : ""}
       </div>
     </article>`;
   }
@@ -1935,10 +2085,92 @@ class GuoTraceCard extends HTMLElement {
     this._dialog = null;
   }
 
+  get _canMap() {
+    return !this._overview && this._config.display_mode !== "summary" &&
+      this._config.show_map && this._config.show_location;
+  }
+
+  _disposeMap() {
+    this._mapHandle?.dispose();
+    this._mapHandle = null;
+    this._mapToken = null;
+  }
+
+  _mapShell() {
+    return `<section class="gt-map" aria-label="包裹地图">
+      <header><strong>包裹地图</strong><span class="gt-map-count" role="status">正在载入本地地图…</span></header>
+      <div class="gt-map-stage">
+        <canvas aria-label="城市轨迹示意图，可通过包裹卡片的城市按钮定位"></canvas>
+        <div class="gt-map-pins"></div>
+        <div class="gt-map-preview" role="tooltip" hidden></div>
+        <div class="gt-zoom">
+          <button type="button" aria-label="放大地图" data-zoom="in">＋</button>
+          <button type="button" aria-label="缩小地图" data-zoom="out">−</button>
+          <button type="button" aria-label="显示所有路线" data-zoom="fit">⌖</button>
+        </div>
+        <small class="gt-atlas">Natural Earth · city-geo</small>
+      </div>
+      <div class="gt-map-key" hidden><span>扫描节点</span><span>计划方向</span>城市示意 · 非实时定位</div>
+      <div class="gt-map-info" aria-live="polite"></div>
+    </section>`;
+  }
+
+  async _mountMap(visible, ordered) {
+    const root = this.shadowRoot;
+    const box = root.querySelector?.(".gt-map");
+    if (!box) return;
+    const token = this._mapToken = {};
+    const current = () => this._mapToken === token && box.isConnected;
+    const nodes = root.querySelectorAll(".parcel-scroll .parcel");
+    const rendered = new Map(ordered.map((p,i) => [p,nodes[i]]));
+    const records = visible.map((parcel,index) => ({
+      parcel, index, node:rendered.get(parcel),
+      id:(parcel.entry_id || parcel.account_id || "") + "/" + (parcel.parcel_id || "local-" + index),
+      title:this._config.show_title ? this._parcelTitle(parcel) : "包裹 " + (index+1),
+      image:this._config.show_images ? safeImageURL(parcel.image_url || parcel.product_image || parcel.product_image_url) : "",
+      status:this._config.show_parcel_status ? STATUS_META[canonicalStatus(parcel)]?.label : "",
+      carrier:this._config.show_carrier ? normalizedText(parcel.carrier || parcel.company || parcel.company_name) : "",
+      updated:this._config.show_latest_time && parcelTime(parcel) ? formatDateTime(parcelTime(parcel)) : "",
+      eta:this._config.show_eta ? arrivalLabel(parcel) : "",
+    }));
+    const list = root.querySelector(".parcel-scroll");
+    const reveal = row => {
+      if (!current()) return;
+      if (!row.node) {
+        this._page = Math.ceil((row.index+1) / this._config.batch_size);
+        this._revealAfterMount = row.id;
+        this._render(true);
+      } else if (list.scrollHeight > list.clientHeight + 1) {
+        list.scrollTop += row.node.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
+      }
+    };
+    try {
+      const {mountMap} = await import("/guotrace/guotrace-map.js?v=" + CARD_VERSION);
+      if (!current()) return;
+      const handle = await mountMap(box, records, {
+        version:CARD_VERSION, current, timestamp, reveal, theme:this._mapTheme, selected:this._mapSelection, size:this._config.map_image_size,
+        dark:this._hass?.themes?.darkMode ?? window.matchMedia?.("(prefers-color-scheme: dark)").matches,
+        save:id=>{ if (current()) this._mapSelection = id; },
+        details:this._config.show_details ? p=>this._openDetails(p) : null,
+      });
+      if (!current()) { handle?.dispose(); return; }
+      this._mapHandle = handle;
+      const pending = records.find(r=>r.id===this._revealAfterMount);
+      this._revealAfterMount = null;
+      if (pending?.node) reveal(pending);
+    } catch {
+      if (!current()) return;
+      box.querySelector(".gt-map-count").textContent = "地图载入失败";
+      box.querySelector(".gt-map-info").textContent = "可继续查看包裹。请检查裹迹安装文件并刷新页面。";
+      box.querySelectorAll("button").forEach(b=>b.disabled=true);
+      nodes.forEach(node=>node.querySelector(".gt-locate")?.remove());
+    }
+  }
   _managementBar(visible) {
     if (!this._loaded || this._config.display_mode === "summary") return "";
     const count = this._pickupItems(visible).length;
-    const list = count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "";
+    const map = this._canMap ? `<button type="button" class="gt-map-switch" aria-pressed="${this._mapMode}">${this._mapMode ? "返回列表" : "包裹地图"}</button>` : "";
+    const list = map + (count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "");
     if (!this._hass?.user?.is_admin || this._overview)
       return list ? `<div class="manage-bar">${list}</div>` : "";
     const hidden = this._payload.hidden_items?.length || 0;
@@ -2309,6 +2541,14 @@ class GuoTraceCard extends HTMLElement {
       unique.add(key);
       return true;
     });
+    if (fetched.length && combined.length > events.length && !recipientSigned &&
+        !result.pickup_confirmed && result.timeline_source !== "matched" &&
+        this._payload.packages?.includes(parcel)) {
+      // Keep newly fetched scans on this account's card until the next snapshot.
+      parcel.timeline = combined;
+      parcel.timeline_source = result.timeline_source || parcel.timeline_source;
+      if (this._mapMode) this._pendingRender = true;
+    }
     section.innerHTML = this._timelineHTML(combined, state, result?.retry_after,
       result?.timeline_source || parcel.timeline_source, result?.carrier, result?.pdd_supplement);
     section.querySelector(".trace-retry")?.addEventListener("click", () => this._loadTimeline(dialog, parcel));
@@ -2516,6 +2756,7 @@ class GuoTraceCard extends HTMLElement {
 
   _openDetails(parcel) {
     if (!parcel || this._dialog) return;
+    if(this._mapMode) this._mapHandle?.locate?.(parcel);
     const showTrace = this._config.show_timeline || this._config.show_event;
     const canHide = this._hass?.user?.is_admin && parcel.visibility_id;
     const links = this._followLinks(parcel);
@@ -2574,6 +2815,11 @@ class GuoTraceCard extends HTMLElement {
 
   _bindEvents(parcels = []) {
     const root = this.shadowRoot;
+    root.querySelector(".gt-map-switch")?.addEventListener("click", () => {
+      this._mapMode = !this._mapMode;
+      this._mapSelection = null;
+      this._render();
+    });
     root.querySelector(".more-parcels")?.addEventListener("click", () => {
       this._page++;
       this._render(true);
@@ -2642,6 +2888,10 @@ class GuoTraceCard extends HTMLElement {
           this._feedbackTimer = setTimeout(() => { this._feedback = ""; this._updateLabel(); }, 3500);
         });
       });
+      if(this._mapMode) row.addEventListener("click",event=>{
+        if(!event.target.closest("button,a,input,summary,select") && !window.getSelection?.()?.toString())
+          row.querySelector(".gt-locate:not(:disabled)")?.click();
+      });
       row.querySelectorAll(".parcel-open, .timeline-open").forEach(button => {
         button.addEventListener("click", () => this._openDetails(parcels[i]));
       });
@@ -2695,7 +2945,7 @@ class GuoTraceCard extends HTMLElement {
       * { box-sizing: border-box; }
       button, select { font: inherit; }
       .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
-      ha-card.guotrace { container-type: inline-size; overflow: hidden; border-radius: var(--gt-border-radius); color: var(--primary-text-color); background: var(--gt-custom-card-background, var(--gt-surface)); }
+      ha-card.guotrace { color-scheme:var(--gt-color-scheme,inherit); display:block; container-type:inline-size; overflow:hidden; border-radius:var(--gt-border-radius); color:var(--primary-text-color); background:var(--gt-custom-card-background, var(--gt-surface)); }
       .totals { padding: 0 var(--gt-card-padding) var(--gt-card-padding); }
       .totals:first-child { padding-top: var(--gt-card-padding); }
       .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: min(2cqw, 12px); }
@@ -3034,6 +3284,79 @@ class GuoTraceCard extends HTMLElement {
         .overview [data-status=pending_shipment] b { font-size:11px; }
         .overview .brand-copy strong { font-size:16px; }
         .overview .card-header { gap:6px; }
+      }
+      .gt-map-layout { display:grid; grid-template-columns:minmax(0,min(var(--map-width),calc(100% - 310px))) minmax(0,1fr); gap:14px; padding:0 var(--gt-card-padding) var(--gt-card-padding); }
+      .gt-map-layout .parcel:has(.gt-locate:not(:disabled)) { cursor:pointer; }
+      .gt-map { display:flex; flex-direction:column; min-width:0; height:var(--map-height); border:1px solid var(--gt-border); border-radius:var(--gt-border-radius); overflow:hidden; background:var(--gt-surface); }
+      .gt-map header, .gt-map-info, .gt-map-key:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; padding:12px 15px; gap:8px; }
+      .gt-map header { justify-content:space-between; font-size:15px; }
+      .gt-map-count, .gt-map-key, .gt-map-info small { font-size:12px; color:var(--gt-muted); }
+      .gt-map-stage { position:relative; flex:1; min-height:128px; background:var(--gt-accent-soft); }
+      .gt-map-stage canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:pan-y pinch-zoom; cursor:grab; }
+      .gt-map-stage canvas:active { cursor:grabbing; }
+      .gt-map-pins { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+      .gt-pin { position:absolute; display:grid; place-items:center; padding:0; width:var(--diameter); height:var(--diameter);
+        background:var(--pin); color:white; border-radius:30%; border:2px solid var(--pin); transform:translate(-50%,-50%);
+        cursor:pointer; pointer-events:auto; box-shadow:0 0 0 2px white,0 3px 10px #0d284d47; }
+      .gt-pin img { width:100%; height:100%; object-fit:cover; position:absolute; inset:0; border-radius:27%; background:white; }
+      .gt-pin.dot { border-radius:50%; width:18px; height:18px; }
+      .gt-pin b { position:absolute; top:-9px; right:-9px; padding:2px 5px; border-radius:12px; border:1px solid white;
+        background:var(--pin); min-width:20px; font-size:11px; line-height:14px; }
+      .gt-pin.gt-cluster { width:var(--diameter); height:var(--diameter); border-radius:50%; border:2px solid white;
+        box-shadow:0 0 0 5px color-mix(in srgb,var(--pin) 25%,transparent),0 3px 12px #172b4d44; }
+      .gt-cluster img { opacity:.16; border-radius:50%; }
+      .gt-pin.gt-cluster b { inset:auto; position:relative; color:white; text-shadow:0 1px 4px #001321; font-size:clamp(12px,calc(var(--diameter)*.4),18px);
+        padding:0; background:none; border:0; font-weight:750; }
+      .gt-pin:hover, .gt-pin:focus-visible { z-index:2; outline:3px solid var(--pin); outline-offset:3px; }
+      .gt-map-preview { position:absolute; z-index:5; width:min(300px,calc(100% - 16px)); padding:12px; color:var(--primary-text-color);
+        box-shadow:0 8px 30px #001b3940; border:1px solid var(--gt-border); border-radius:14px; background:var(--gt-surface);
+        pointer-events:none; max-height:calc(100% - 10px); overflow:hidden; }
+      .gt-map-preview > strong { display:block; font-size:13px; color:var(--gt-accent); }
+      .gt-map-preview > div { display:flex; gap:10px; align-items:center; margin-top:8px; }
+      .gt-map-preview img { flex:none; width:50px; height:50px; border-radius:10px; object-fit:cover; background:white; }
+      .gt-map-preview .copy { flex:1; min-width:0; }
+      .gt-map-preview b, .gt-map-preview small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:13px; }
+      .gt-map-preview small { font-size:12px; margin-top:3px; color:var(--gt-muted); }
+      .gt-map-preview small.estimate { color:var(--gt-accent); }
+      .gt-zoom { position:absolute; right:10px; bottom:12px; display:grid; border-radius:11px; overflow:hidden; box-shadow:0 2px 12px #10223826; }
+      .gt-zoom button { width:36px; height:36px; font-size:20px; background:var(--gt-surface); color:inherit; border:0; cursor:pointer; }
+      .gt-zoom button + button { border-top:1px solid var(--gt-border); }
+      .gt-zoom button:disabled { opacity:.68; cursor:default; color:var(--gt-muted); }
+      .gt-zoom button:not(:disabled):hover { color:var(--gt-accent); }
+      .gt-atlas { position:absolute; bottom:0; left:0; border-radius:0 6px 0 0; background:var(--gt-surface); color:var(--gt-muted); font-size:10px; padding:2px 5px; pointer-events:none; }
+      .gt-map-key:not([hidden]) { padding-block:8px; gap:14px; border-bottom:1px solid var(--gt-border); }
+      .gt-map-key span::before { display:inline-block; width:21px; border-top:3px solid var(--gt-trace,var(--gt-accent)); content:""; margin:0 5px 3px 0; }
+      .gt-map-key span + span::before { border-top:3px dashed var(--gt-plan,#119c87); }
+      .gt-map-info > div { flex:1 1 160px; min-width:0; }
+      .gt-map-info strong { display:block; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .gt-map-info small { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; margin-top:3px; overflow-wrap:anywhere; }
+      .gt-map-info button, .gt-locate { background:var(--gt-accent-soft); border:0; cursor:pointer; color:var(--gt-accent); font-size:13px; padding:7px 10px; border-radius:9px; }
+      .gt-map-layout .parcel-scroll { min-width:0; overflow-y:auto; max-height:var(--map-height); padding:1px 5px 2px 1px; scrollbar-width:thin; }
+      .gt-map-layout .parcel-grid { grid-template-columns:repeat(var(--gt-map-cols,1),minmax(0,1fr)) !important; }
+      .gt-map-layout .parcel { width:100%; max-width:none; container-type:inline-size; }
+      .gt-map-layout .parcel-grid { container-type:inline-size; }
+      @container (max-width:420px) {
+        .gt-map-layout .parcel .parcel-image { width:min(var(--gt-image-size),24cqi); height:min(var(--gt-image-size),24cqi); }
+        .image-top .gt-map-layout .parcel .parcel-image { width:100%; height:clamp(110px,42cqi,150px); }
+      }
+      .gt-map-layout .parcel-title-row { flex-wrap:wrap; }
+      .gt-map-layout .eta, .parcel-detail .eta { display:flex; font-size:12px; overflow-wrap:anywhere; }
+      .gt-map-layout .eta strong, .parcel-detail .eta strong { white-space:normal; }
+      .gt-map-layout .gt-selected { border-color:var(--gt-accent); background:var(--gt-accent-soft); }
+      .gt-locate { position:relative; z-index:2; display:inline-flex; align-items:center; gap:5px; margin-top:7px; padding:5px 9px; font-size:12px; }
+      .gt-locate:not(:disabled)::before { content:""; width:8px; height:8px; background:var(--pin); border-radius:50%; }
+      .gt-locate:disabled { cursor:default; background:none; padding-left:0; color:var(--gt-muted); }
+      .manage-bar .gt-map-switch { background:var(--gt-accent-soft); font-weight:650; }
+      @container (max-width:850px) {
+        .gt-map-layout { grid-template-columns:minmax(0,1fr); padding-inline:min(var(--gt-card-padding),10px); }
+        .gt-map { height:clamp(380px,var(--map-height), min(62dvh,480px)); }
+        .gt-map-layout .parcel-scroll { overflow:visible; max-height:none; padding:0; }
+      }
+      @container (max-width:480px) {
+        .gt-map header, .gt-map-info, .gt-map-key:not([hidden]) { padding:8px 9px; gap:6px; }
+        .gt-map-count, .gt-map-key { font-size:11px; }
+        .gt-map-key span::before { width:13px; }
+        .gt-map-info > div { flex-basis:100%; }
       }
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

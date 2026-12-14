@@ -46,6 +46,9 @@ FILES = (
     "brand/icon.png",
     "brand/icon@2x.png",
     "frontend/guotrace-card.js",
+    "frontend/guotrace-map.js",
+    "frontend/guotrace-atlas.json",
+    "frontend/atlas-license.txt",
     "frontend/guotrace-logo.png",
 )
 CONTENTS = (

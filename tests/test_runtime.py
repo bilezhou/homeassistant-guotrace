@@ -1244,6 +1244,25 @@ async def test_pdd_second_account_uses_own_order_on_missing_trace(runtime):
 
 
 @pytest.mark.asyncio
+async def test_pdd_forecast_is_waybill_scoped_and_does_not_share_private_map(runtime):
+    client = runtime.providers.PinduoduoClient(None, {"access_token": "sample"})
+    number = "DEMO87654321"
+    parcel = runtime.providers.Parcel(account_id="p", account_name="test", tracking_number=number)
+    shipping = {"tracking_number":"DEMO87654322", "gis_trace":{"car_location":"PRIVATE"},
+                "time_forecast":{"time_forecast_desc":"预计明天送达"},
+                "traces":[{"info":"到达","city_name":"苏州市"}]}
+    client._call = AsyncMock(return_value={"result":{"shipping":shipping}})
+    with pytest.raises(runtime.api.CainiaoResponseError):
+        await client._detail(number, parcel=parcel)
+    assert not parcel.estimated_delivery
+    shipping["tracking_number"] = number
+    events = await client._detail(number, parcel=parcel)
+    assert parcel.estimated_delivery == "预计明天送达"
+    assert events[0].location == "苏州市"
+    assert "PRIVATE" not in json.dumps(parcel.as_dict())
+
+
+@pytest.mark.asyncio
 async def test_pdd_station_source_is_data_only_and_retired_on_refresh(runtime):
     client = runtime.providers.PinduoduoClient(None, {"access_token": "sample"})
     number = "DEMO87654321"

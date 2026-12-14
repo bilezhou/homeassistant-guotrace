@@ -9,7 +9,7 @@ import re
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from .api import CainiaoAuthError, CainiaoError, CainiaoRateLimitError, CainiaoVerificationRequired
+from .api import ROUTE_FIELDS, CainiaoAuthError, CainiaoError, CainiaoRateLimitError, CainiaoVerificationRequired
 from .const import (
     CONF_CAINIAO_ENTRY,
     DATA_COORDINATORS,
@@ -201,6 +201,10 @@ class PddSupplement:
                 parcel.carrier = detail["carrier"]
                 parcel.carrier_code = detail.get("carrier_code") or ""
                 changed = True
+            for key in ROUTE_FIELDS:
+                if detail.get(key) and not getattr(parcel, key):
+                    setattr(parcel, key, detail[key])
+                    changed = True
             events = detail.get("timeline") or []
             # Don't attach stale station instructions, even to the details view.
             if events and parcel.latest_time:

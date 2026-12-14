@@ -57,4 +57,6 @@
 | 轨迹每一项 | `time`、`text`、`location`、`status_code` |
 | 无单号订单 | `kind`、`source`、`date`、`account_scope`。完整档增加 `title`、`image_url`、`status` |
 
+完整档还可能包含出发城市 `origin_city`、目的城市 `destination_city`、已扫描城市 `route_cities`、预计途经城市 `predicted_cities` 和下一站预报 `next_station_eta`。这些可选字段取决于平台返回内容。
+
 取件码只在待取且平台允许展示时返回。商品图地址去除查询参数，部分需要签名的图片可能无法直接显示。

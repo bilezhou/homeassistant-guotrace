@@ -82,7 +82,7 @@ def test_release_contents_and_reproducibility(tmp_path):
     expected = {
         path.relative_to(ROOT).as_posix()
         for path in (ROOT / COMPONENT).rglob("*")
-        if path.is_file() and path.suffix in {".py", ".js", ".json", ".png"}
+        if path.is_file() and (path.suffix in {".py", ".js", ".json", ".png"} or path.name == "atlas-license.txt")
     }
     with ZipFile(first) as archive:
         assert set(archive.namelist()) == expected | {

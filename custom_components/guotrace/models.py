@@ -485,6 +485,11 @@ class Parcel:
     account_scope: str = ""
     # Order creation is a fallback for display retention, never a delivery event.
     order_time: str = ""
+    origin_city: str = ""
+    destination_city: str = ""
+    next_station_eta: str = ""
+    route_cities: list[str] = field(default_factory=list)
+    predicted_cities: list[str] = field(default_factory=list)
     # Provider visibility is internal. Never turn a hidden list code back on from detail.
     pickup_withheld: bool = False
 
@@ -535,6 +540,11 @@ class Parcel:
             "latest_location": self.latest_location,
             "latest_time": self.latest_time,
             "estimated_delivery": self.estimated_delivery,
+            **({"origin_city": self.origin_city} if self.origin_city else {}),
+            **({"destination_city": self.destination_city} if self.destination_city else {}),
+            **({"next_station_eta": self.next_station_eta} if self.next_station_eta else {}),
+            **({"route_cities": list(self.route_cities)} if self.route_cities else {}),
+            **({"predicted_cities": list(self.predicted_cities)} if self.predicted_cities else {}),
             "signed_time": self.signed_time,
             **({"order_time": self.order_time} if self.order_time else {}),
             "pickup_code": (

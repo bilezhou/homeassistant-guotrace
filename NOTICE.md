@@ -9,6 +9,10 @@
 
 2026 年 12 月，GuoTrace 贡献者将上述逻辑改写为 Python 异步客户端，增加 Home Assistant 配置流程、多账号隔离、包裹状态统计、诊断和 WebSocket 接口，并实现配套的 Lovelace 卡片。具体修改见仓库提交历史。
 
+## 离线地图数据
+
+地形轮廓和水系取自 [Natural Earth](https://www.naturalearthdata.com/) 1:10m 公共领域数据。城市索引基于 [88250/city-geo](https://github.com/88250/city-geo) 筛选、简化和投影，按木兰宽松许可证第 2 版提供，许可文本随地图一同保存在 `custom_components/guotrace/frontend/atlas-license.txt`。
+
 ## 其他参考与致谢
 
 | 项目 | 参考内容 |

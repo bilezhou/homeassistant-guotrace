@@ -2,6 +2,10 @@
 
 [返回首页](../README.md) · [把卡片放到首页](../docs/start.md#把卡片放到首页) · [每人一张取件卡](../docs/dashboard.md#每人一张取件卡)
 
+## [包裹地图与主题](../docs/dashboard.md#包裹地图)
+
+![多账号路线地图与包裹卡片，内容均为虚构](map-demo.png)
+
 ## 手机与客厅
 
 <p align="center">

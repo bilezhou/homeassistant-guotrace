@@ -371,6 +371,123 @@ def _cainiao_status(row: dict[str, Any]) -> str:
     return _status_text(code or _first(status, ("statusCode",)))
 
 
+ROUTE_FIELDS = ("origin_city", "destination_city", "route_cities", "predicted_cities",
+                "estimated_delivery", "next_station_eta")
+
+
+def _city_name(name: str) -> str:
+    if re.fullmatch(r"[\u3400-\u9fff]{2,14}", name) and not re.search(
+        r"街道|小区|社区|路|村|巷|号|小镇|楼|中心|仓库|门店|园区|快递|收货|地址", name
+    ):
+        return name
+    return ""
+
+
+def _forecast_text(text: str) -> str:
+    if len(text) > 56 or re.search(r"\d{5}|电话|联系|地址|小区|收件|取件码|交易|确认收货|自动收货|https?://", text):
+        return ""
+    if re.search(r"今天|今日|明天|明日|后天|\d{1,2}(?:月|日|点|时|[:/-]\d)", text):
+        return text
+    return ""
+
+
+def _daily_estimate(props: dict[str, Any], day: str) -> str:
+    """Match a dated forecast only to that day's normalized probability."""
+    by_day = _mapping(props.get("PREDICT_EVERY_DAY_PROB_DISTRIBUTION"))
+    if not day or not by_day or len(by_day) > 31:
+        return ""
+    values = {}
+    for key, value in by_day.items():
+        if not re.fullmatch(r"\d{8}", str(key)) or not re.fullmatch(r"(?:0|1)(?:\.\d+)?", str(value)):
+            return ""
+        values[str(key)] = float(value)
+    chance = values.get(day[:10].replace("-", ""))
+    if not chance or chance >= 1 or not 0.98 <= sum(values.values()) <= 1.02:
+        return ""
+    label = ">99.9%" if chance >= .9995 else "<0.1%" if chance < .0005 else f"约{chance * 100:.1f}%"
+    return f" · 当日概率{label}"
+
+
+def _shipment_hints(*containers: dict[str, Any]) -> dict[str, Any]:
+    """Only accept logistics fields. No recipient, phone, street address or GPS."""
+    blocks = [
+        obj for root in containers for obj in (
+            root, _mapping(_mapping(root.get("packageDyn")).get("packageDynInfo")),
+            *(_mapping(root.get(key)) for key in (
+                "dynamicInfo", "dynInfo", "deliveryInfo", "predictInfo", "timeForecast", "time_forecast",
+            ))
+        ) if obj
+    ]
+
+    def city(*keys: str) -> str:
+        for obj in blocks:
+            if name := _city_name(_first(obj, keys)):
+                return name
+        return ""
+
+    def forecast(*keys: str) -> str:
+        for obj in blocks:
+            for key in keys:
+                text = _first(obj, (key,))
+                if not text or len(text) > 56:
+                    continue
+                if text.isdigit():
+                    if len(text) in (10, 13) and (stamp := _cainiao_time(obj, (key,))):
+                        return stamp
+                elif _forecast_text(text):
+                    return text
+        return ""
+
+    result: dict[str, Any] = {
+        "origin_city": city("senderCity", "senderCityName", "sendCity", "originCity", "sender_city"),
+        "destination_city": city("receiverCity", "receiverCityName", "receiveCity", "destinationCity", "receiver_city"),
+        "estimated_delivery": forecast(
+            "estimatedDelivery", "estimatedDeliveryTime", "estimatedDeliveryDesc", "predictDeliveryTime",
+            "estimateTime", "eta", "promiseTime", "time_forecast_desc", "timeForecastDesc",
+            "predictArriveTime", "expectTimeDesc",
+        ),
+        "next_station_eta": forecast("nextStationEta", "nextStationTime", "nextNodeEta", "next_station_eta"),
+    }
+    for root in containers:
+        ext = _mapping(root.get("extPackageAttr"))
+        trace = _mapping(ext.get("TRACE_SERVICE"))
+        for src, dst in (("START_TRACE_CODING", "origin_city"), ("END_TRACE_CODING", "destination_city")):
+            if name := _city_name(_first(_mapping(trace.get(src)), ("cityName",))):
+                result[dst] = name
+        for src, dst in (("PAST_TRACE_CODING", "route_cities"), ("PREDICT_TRACE_CODING", "predicted_cities")):
+            cities: list[str] = []
+            for point in _list(trace.get(src))[:64]:
+                name = _city_name(_first(point, ("cityName",)))
+                if name and (not cities or name != cities[-1]):
+                    cities.append(name)
+            if cities:
+                result[dst] = cities
+        # This is the carrier's delivery estimate. Route progress, next-hop
+        # confidence and the probability of delivery are different quantities.
+        service = ext.get("TEMPORALITY_SERVICE")
+        for item in _list(service) or [_mapping(service)]:
+            if str(item.get("isShow", "")).lower() in ("false", "0"):
+                continue
+            props = _mapping(item.get("properties"))
+            next_time = _cainiao_time(props, ("PREDICT_NEXT_POINT_CALENDAR",))
+            if next_time:
+                result["next_station_eta"] = next_time
+            desc = _forecast_text(_first(item, ("desc",)))
+            if desc and re.search("送达|送到|到货|签收|派送", desc) and not re.search("下一站|转运|中转|分拨", desc):
+                day = _cainiao_time(item, ("date",))
+                if day and re.search("今天|今日|明天|明日|后天", desc):
+                    desc = re.sub("今天|今日|明天|明日|后天", datetime.fromisoformat(day).strftime("%m月%d日"), desc)
+                if day and "%" not in desc and "概率" not in desc and re.search("送达|送到|到货|签收", desc):
+                    if datetime.fromisoformat(day).strftime("%m月%d日") in desc:
+                        desc += _daily_estimate(props, day)
+                result["estimated_delivery"] = desc
+                break
+    if re.search("下一站|分拨|转运|中转", result["estimated_delivery"]):
+        result["next_station_eta"] = result["next_station_eta"] or result["estimated_delivery"]
+        result["estimated_delivery"] = ""
+    return result
+
+
 def _delivery_context(row: dict[str, Any]) -> tuple[str, tuple[str, str] | None]:
     """Keep recipient markers in this fetch only, never in the snapshot.
 
@@ -667,7 +784,6 @@ class CainiaoClient:
         latest = _first(raw, ("lastLogisticDetail", "latestTrace", "latestDesc", "structureLogisticDetail", "latestStatus"))
         signed_time = _cainiao_time(raw, _SIGN_DATES)
         latest_time = _cainiao_time(raw, ("statusTime", "latestTime", "logisticsGmtModified", "updateTime", "gmtModified"))
-        dynamic = _mapping(raw.get("dynamicInfo")) or _mapping(raw.get("dynInfo"))
         parcel = Parcel(
             account_id=self.account_id,
             account_name=account_name,
@@ -682,11 +798,7 @@ class CainiaoClient:
             latest_event=_status_text(latest) or status,
             latest_location=_first(raw, ("latestLocation", "location")),
             latest_time=latest_time or signed_time,
-            estimated_delivery=_first(
-                raw,
-                ("estimatedDelivery", "estimateTime", "eta", "promiseTime"),
-            )
-            or _first(dynamic, ("estimatedDelivery", "estimateTime", "eta", "promiseTime")),
+            **_shipment_hints(raw),
             signed_time=signed_time,
             pickup_code=code,
             pickup_station=station_name,
@@ -763,7 +875,7 @@ class CainiaoClient:
                         TrackingEvent(
                             time=_cainiao_time(item, ("time", "ocurrTimeStr", "occurTimeStr", "statusTime", "gmtCreate")),
                             text=text,
-                            location=_first(item, ("location", "address", "city", "nodeName")),
+                            location=_first(item, ("cityName", "city", "location", "address", "nodeName")),
                             status_code=code,
                         )
                     )
@@ -790,10 +902,7 @@ class CainiaoClient:
             "timeline": timeline,
             "raw_status": raw_status,
             "image_url": _find_image(containers, cainiao=True),
-            "estimated_delivery": next(
-                (value for container in containers if (value := _first(container, ("estimatedDelivery", "estimateTime", "eta", "promiseTime")))),
-                "",
-            ),
+            **_shipment_hints(*containers),
             "signed_time": signed_time,
         }
 
@@ -849,7 +958,8 @@ class CainiaoClient:
         detail = await self._async_detail(tracking_number)
         if detail.get("mail_no") and detail["mail_no"].upper() != tracking_number.upper():
             return {}
-        return {key: detail.get(key) for key in ("carrier", "carrier_code", "timeline")}
+        return {key: detail.get(key) for key in ("carrier", "carrier_code", "timeline", *ROUTE_FIELDS)
+                if key not in ROUTE_FIELDS or detail.get(key)}
 
     async def _async_detail(self, tracking_number: str) -> dict[str, Any]:
         first: dict[str, Any] = {}
@@ -910,7 +1020,6 @@ class CainiaoClient:
         parcel.carrier = parcel.carrier or str(detail.get("carrier") or "")
         parcel.carrier_code = parcel.carrier_code or str(detail.get("carrier_code") or "")
         parcel.image_url = parcel.image_url or str(detail.get("image_url") or "")
-        parcel.estimated_delivery = parcel.estimated_delivery or str(detail.get("estimated_delivery") or "")
         timeline = detail.get("timeline")
         waiting = parcel.canonical_status == ParcelStatus.READY_FOR_PICKUP
         recipient_time = ""
@@ -940,6 +1049,11 @@ class CainiaoClient:
             if cached and parcel.raw_status and not traced_at:
                 return
             parcel.timeline = timeline
+        for key in ROUTE_FIELDS:
+            if cached and (getattr(parcel, key) or key not in ("origin_city", "destination_city", "route_cities")):
+                continue
+            if detail.get(key):
+                setattr(parcel, key, detail[key])
         if number and not cached and not parcel.pickup_withheld and parcel.canonical_status not in COMPLETED_STATUSES:
             parcel.pickup_station = parcel.pickup_station or str(detail.get("pickup_station") or "")
             parcel.pickup_code = parcel.pickup_code or _pickup_code(str(detail.get("pickup_code") or ""), number)
@@ -971,7 +1085,7 @@ class CainiaoClient:
                     {
                         "pageSize": 50,
                         "currentPage": page,
-                        "needTemporality": False,
+                        "needTemporality": True,
                         "needDynInfo": "{'needFindTemporality':true,'needAppointment':true}",
                     },
                 )

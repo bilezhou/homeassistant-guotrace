@@ -451,6 +451,51 @@ test("follow settings isolate account defaults, explicit choices and merged parc
   assert.equal(calls.length,2);
 });
 
+test("map distinguishes observed cities from forecasts and avoids addresses", async () => {
+  const fs = require("node:fs");
+  const file = require.resolve("../custom_components/guotrace/frontend/guotrace-map.js");
+  const {cityIndex,routeFor} = await import("data:text/javascript;base64,"+fs.readFileSync(file).toString("base64"));
+  const {cities} = require("../custom_components/guotrace/frontend/guotrace-atlas.json");
+  const find = cityIndex(cities);
+  const transit = {canonical_status:"in_transit"};
+  assert.equal(find("南京路小区",true),null);
+  assert.equal(find("如有疑问请联系客服【上海】"),null);
+  const path = p => routeFor({...transit,...p},find,Date.parse);
+  const r = path({timeline:[
+    {text:"【福州市】已揽收",time:"2026-12-12"},
+    {text:"快件离开【金华市转运中心】，正在发往宁波市",time:"2026-12-14"},
+    {text:"快件在温州分拨中心",time:"2026-12-13"},
+  ]});
+  assert.deepEqual(r.points.map(p=>p.name),["福州","温州","金华"]);
+  assert.equal(r.current.name,"金华");
+  assert.equal(r.next.name,"宁波");
+  assert.equal(path({latest_event:"正在发往宁波市"}).current,undefined);
+  assert.equal(path({latest_event:"已发货",destination_city:"苏州市"}).points.length,0);
+  const item = {latest_event:"运输中",route_cities:["深圳","深圳市","广州"],predicted_cities:["广州","武汉"],destination_city:"郑州"};
+  assert.deepEqual(path(item).points.map(p=>p.name),["深圳","广州"]);
+  assert.deepEqual(path(item).plan.map(p=>p.name),["武汉","郑州"]);
+  assert.deepEqual(path({...item,canonical_status:"delivered"}).plan,[]);
+  assert.deepEqual(path({latest_event:"已送达，收件人：上海"}).points,[]);
+});
+
+test("map is opt-in on full cards and respects visibility, summary and ETA controls", () => {
+  const view=freshCard();
+  const row={canonical_status:"in_transit",title:"sample",latest_event:"承运商预计【12月15日】到达。"};
+  view.setConfig({display_mode:"map",map_height:77,map_width:91,map_columns:7});
+  assert.equal(view._mapMode,true);
+  assert.deepEqual([view._config.map_width,view._config.map_height,view._config.map_columns],[75,320,4]);
+  assert.match(view.shadowRoot.innerHTML,/class="gt-map-layout"/);
+  assert.match(view._renderParcel(row),/物流预计 12月15日到达/);
+  assert.doesNotMatch(view._renderParcel({...row,latest_event:"预计明天到达上海分拨中心"}),/物流预计/);
+  assert.doesNotMatch(view._renderParcel({...row,canonical_status:"delivered",estimated_delivery:"明天"}),/平台预计/);
+  for (const cfg of [{show_location:false},{show_map:false},{display_mode:"overview"},{display_mode:"summary"}]) {
+    view.setConfig({display_mode:"map",...cfg,show_eta:false});
+    assert.equal(view._mapMode,false);
+    assert.doesNotMatch(view._managementBar(),/gt-map-switch/);
+    assert.doesNotMatch(view._renderParcel({...row,estimated_delivery:"明天"}),/平台预计|物流预计|gt-locate/);
+    assert.doesNotMatch(view.shadowRoot.innerHTML,/class="gt-map-layout"/);
+  }
+});
 test("management controls require an administrator and respect account filters", () => {
   const view=freshCard();
   view.setConfig({display_mode:"full"});
@@ -461,7 +506,8 @@ test("management controls require an administrator and respect account filters",
   ]};
   view._activeAccount="a";
   view._hass={user:{is_admin:false}};
-  assert.equal(view._managementBar(),"");
+  assert.match(view._managementBar(),/gt-map-switch/);
+  assert.doesNotMatch(view._managementBar(),/data-manage|已隐藏|管理包裹|清理异常/);
   view._hass.user.is_admin=true;
   assert.match(view._managementBar(),/清理异常 · 1/);
   assert.match(view._managementBar(),/已隐藏 · 1/);
@@ -1209,6 +1255,23 @@ test("waiting without a returned ticket stays visible without inventing a code",
   assert.ok(!view._renderParcel(waiting).includes("暂未获取取件码"));
 });
 
+
+test("map ignores future place, reconciles route hints and trims passed stops",async ()=>{
+  const fs=require("node:fs");
+  const file=require.resolve("../custom_components/guotrace/frontend/guotrace-map.js");
+  const {cityIndex,routeFor}=await import("data:text/javascript;base64,"+fs.readFileSync(file).toString("base64"));
+  const {cities}=require("../custom_components/guotrace/frontend/guotrace-atlas.json");
+  const find=cityIndex(cities);
+  const route=p=>routeFor({canonical_status:"in_transit",...p},find,Date.parse);
+  assert.equal(route({latest_event:"快件正在发往宁波市",latest_location:"宁波市"}).current,undefined);
+  const r=route({timeline:[{text:"上海市已收寄",time:"2026-12-13"},{text:"分拨记录"},
+    {text:"快递离开金华市，正在发往宁波市",time:"2026-12-14"}],
+    route_cities:["上海"],predicted_cities:["上海","金华","宁波","福州"],destination_city:"宁波"});
+  assert.equal(r.current.name,"金华");
+  assert.deepEqual(r.plan.map(n=>n.name),["宁波"]);
+  assert.equal(route({latest_event:"已到达宁波市",destination_city:"宁波",predicted_cities:["上海"]}).plan.length,0);
+});
+
 test("account recovery offers admins one direct link, never exposes it in hidden alerts", () => {
   const view = freshCard();
   view.setConfig({warning_style:"full"});
@@ -1221,4 +1284,100 @@ test("account recovery offers admins one direct link, never exposes it in hidden
   assert.ok(!view._warnings([{...entries[0],unavailable:false}],entries).includes(target));
   view.setConfig({warning_style:"hidden"});
   assert.equal(view._warnings(entries,entries),"");
+});
+
+async function offlineMap() {
+  const file = require.resolve("../custom_components/guotrace/frontend/guotrace-map.js");
+  return import("data:text/javascript;base64,"+require("node:fs").readFileSync(file).toString("base64"));
+}
+
+test("map always fits all observed cities and stops at national extent on narrow and wide screens",async()=>{
+  const {fitView,boundView,zoomView,CHINA_VIEW:box}=await offlineMap();
+  const {cities}=require("../custom_components/guotrace/frontend/guotrace-atlas.json");
+  const nodes=Object.values(cities).map(([x,y])=>({x,y}));
+  for(const [w,h] of [[282,260],[360,420],[860,480],[1600,300]]){
+    const fit=boundView(fitView(w,h,nodes),w,h);
+    for(const n of nodes) {
+      assert.ok(Math.abs(n.x-fit.x)*fit.zoom<=w/2-fit.pad+.01);
+      assert.ok(Math.abs(n.y-fit.y)*fit.zoom<=h/2-fit.pad+.01);
+    }
+    const national=zoomView(fit,.0001,w,h,0,0);
+    assert.equal(national.zoom,fit.min);
+    assert.equal(national.x,(box.left+box.right)/2);
+    assert.equal(national.y,(box.top+box.bottom)/2);
+    assert.deepEqual(zoomView(national,.5,w,h),national);
+    const dragged=boundView({...national,x:99999,y:99999},w,h);
+    assert.deepEqual(dragged,national);
+    const edge=boundView({...national,x:99999,y:-99999,zoom:2},w,h);
+    assert.ok(edge.x<=box.right && edge.y>=box.top);
+  }
+});
+
+test("zoom holds the city under the cursor and individual fit centres the last scan",async()=>{
+  const {fitView,zoomView}=await offlineMap();
+  const current={x:11950,y:-3200};
+  const v=fitView(800,440,[{x:11640,y:-3100},current,{x:12040,y:-3300}],current,64);
+  assert.equal(v.x,current.x);
+  assert.equal(v.y,current.y);
+  const z=zoomView(v,1.25,800,440,568,183);
+  assert.ok(Math.abs((z.x+168/z.zoom)-(v.x+168/v.zoom))<1e-6);
+  assert.ok(Math.abs((z.y-37/z.zoom)-(v.y-37/v.zoom))<1e-6);
+  assert.equal(zoomView(z,1000,800,440).zoom,10);
+});
+
+test("pixel clusters split as room becomes available and never displace a lone marker",async()=>{
+  const {clusterPins}=await offlineMap();
+  const points=Array.from({length:80},(_,i)=>({x:100+i%10*12,y:60+Math.floor(i/10)*15,node:{name:String(i)},rows:[i]}));
+  for(const size of [28,40,64]){
+    const groups=clusterPins(points,size);
+    assert.ok(groups.length<points.length);
+    assert.deepEqual(groups.flatMap(g=>g.rows).sort((a,b)=>a-b),points.map((_,i)=>i));
+    for(const a of groups) for(const b of groups) if(a!==b)
+      assert.ok(Math.abs(a.x-b.x)>=size+15 || Math.abs(a.y-b.y)>=size+15);
+    const spread=points.map(p=>({...p,x:p.x*10,y:p.y*10}));
+    const singles=clusterPins(spread,size);
+    assert.equal(singles.length,spread.length);
+    assert.ok(singles.every(g=>g.x===spread[g.rows[0]].x && g.y===spread[g.rows[0]].y));
+  }
+  assert.equal(clusterPins([{...points[0],rows:[1,2]}],40)[0].rows.length,2);
+});
+
+test("map keeps a scanned transfer stop between provider anchors and ignores predicted stops already passed",async()=>{
+  const {routeFor,cityIndex}=await offlineMap();
+  const find=cityIndex(require("../custom_components/guotrace/frontend/guotrace-atlas.json").cities);
+  const r=routeFor({canonical_status:"in_transit",origin_city:"福州",route_cities:["金华","福州"],
+    predicted_cities:["福州","温州","宁波"],destination_city:"宁波",
+    timeline:["福州","温州","金华"].map((location,i)=>({location,time:"2026-12-0"+(i+1)}))},find,Date.parse);
+  assert.deepEqual(r.points.map(x=>x.name),["福州","温州","金华"]);
+  assert.deepEqual(r.plan.map(x=>x.name),["宁波"]);
+});
+
+test("themes track HA appearance and clear custom values when returning to automatic mode",()=>{
+  const view = freshCard(), props = new Map();
+  view.style={setProperty:(key,val)=>props.set(key,val),removeProperty:key=>props.delete(key)};
+  const apply=Card.prototype._applyVisualConfig.bind(view);
+  const old=window.CSS;
+  window.CSS={supports:(_,v)=>!!v};
+  try {
+    for(const theme_preset of ["ocean","meadow","apricot","iris"]){
+      view.setConfig({theme_preset});
+      view._hass={themes:{darkMode:false}};
+      apply();
+      const light=[props.get("--gt-surface"),view._mapTheme.palette[1]];
+      view._hass={themes:{darkMode:true}};
+      apply();
+      assert.notEqual(props.get("--gt-surface"),light[0]);
+      assert.notEqual(view._mapTheme.palette[1],light[1]);
+    }
+    view.setConfig({theme_preset:"custom",theme_mode:"light",route_color:[25,60,100],map_land_color:"#f0ffee"});
+    apply();
+    assert.equal(view._mapTheme.route,"rgb(25,60,100)");
+    assert.equal(view._mapTheme.palette[1],"#f0ffee");
+    assert.equal(props.get("--gt-color-scheme"),"light");
+    view.setConfig({theme_preset:"invalid"});
+    apply();
+    assert.equal(view._config.theme_preset,"auto");
+    assert.equal(props.has("--primary-text-color"),false);
+    assert.equal(props.has("--gt-surface"),false);
+  } finally {window.CSS=old;}
 });

@@ -46,6 +46,7 @@ from .api import (
     _list,
     _mapping,
     _pickup_code,
+    _shipment_hints,
     _pickup_withheld,
     _station_fields,
     cookie_identity,
@@ -206,7 +207,7 @@ def _embedded_timeline(row: dict[str, Any]) -> list[TrackingEvent]:
                         time=_first(event, ("time", "ftime", "timestamp", "operateTime", "msgTime",
                                             "operate_time", "msg_time")),
                         text=text,
-                        location=_first(event, ("location", "address")),
+                        location=_first(event, ("cityName", "city_name", "city", "location", "address")),
                     ))
             if events:
                 return events
@@ -376,7 +377,8 @@ class PinduoduoClient(BaseProvider):
     @staticmethod
     def _trace_events(payload: dict, tracking: str, ref: _OrderLookup | None) -> list[TrackingEvent]:
         data, result = _mapping(payload.get("data")), _mapping(payload.get("result"))
-        for section in (payload, data, result, _mapping(data.get("result")), _mapping(result.get("data"))):
+        sections = (payload, data, result, _mapping(data.get("result")), _mapping(result.get("data")))
+        for section in sections:
             for part in (section, _mapping(section.get("shipping")), _mapping(section.get("logistics"))):
                 number = _first(part, _TRACKING_KEYS)
                 order = _first(part, ("order_sn", "orderSn"))
@@ -384,12 +386,14 @@ class PinduoduoClient(BaseProvider):
                     raise CainiaoResponseError("拼多多返回的运单与请求不一致")
                 if ref and order and order != ref.order_sn:
                     raise CainiaoResponseError("拼多多返回的订单与请求不一致")
+        for section in sections:
             events = _embedded_timeline(section)
             if events:
                 return events
         return []
 
-    async def _detail(self, tracking: str, ref: _OrderLookup | None = None) -> list[TrackingEvent]:
+    async def _detail(self, tracking: str, ref: _OrderLookup | None = None,
+                      parcel: Parcel | None = None) -> list[TrackingEvent]:
         """Keep the working waybill path and retry missing data by owner order."""
         if not _valid_tracking(tracking):
             return []
@@ -402,6 +406,7 @@ class PinduoduoClient(BaseProvider):
                 raise
         else:
             events = self._trace_events(payload, tracking, None)
+            self._apply_forecast(parcel, payload)
             if events or not ref:
                 return events
         if ref.tracking != tracking.upper():
@@ -410,7 +415,19 @@ class PinduoduoClient(BaseProvider):
             "order_sn": ref.order_sn, "source_type": ref.source_type,
             "query_type": 1, "entry_source": None,
         })
-        return self._trace_events(payload, tracking, ref)
+        events = self._trace_events(payload, tracking, ref)
+        self._apply_forecast(parcel, payload)
+        return events
+
+    @staticmethod
+    def _apply_forecast(parcel: Parcel | None, payload: dict) -> None:
+        if parcel is None:
+            return
+        for section in (payload, _mapping(payload.get("data")), _mapping(payload.get("result"))):
+            hints = _shipment_hints(section, _mapping(section.get("shipping")), _mapping(section.get("logistics")))
+            for key, value in hints.items():
+                if value:
+                    setattr(parcel, key, value)
 
     def _index_orders(
         self, rows: list[dict[str, Any]], account_name: str,
@@ -636,6 +653,7 @@ class PinduoduoClient(BaseProvider):
                 else:
                     item.raw_status = prompt
             item.timeline = item.timeline or _embedded_timeline(row)
+            self._apply_forecast(item, row)
             if item.pickup_withheld:
                 item.pickup_code = ""
             elif code and not item.pickup_code and item.raw_status != "已签收":
@@ -710,6 +728,7 @@ class PinduoduoClient(BaseProvider):
                     image_url=_find_image(raw),
                     raw_status=_first(raw, ("status_desc", "statusDesc", "status", "shipping_status")) or ("待取件" if code else ""),
                     timeline=_embedded_timeline(raw),
+                    **_shipment_hints(raw, _mapping(raw.get("shipping"))),
                     latest_event=_first(raw, ("latest", "track_info", "trackInfo", "status_desc", "statusDesc")),
                     latest_time=_first(raw, ("update_time", "updateTime", "time")),
                     pickup_code=code,
@@ -762,7 +781,7 @@ class PinduoduoClient(BaseProvider):
         ]:
             try:
                 events = await self._detail(
-                    parcel.tracking_number, lookups.get(parcel.tracking_number.upper())
+                    parcel.tracking_number, lookups.get(parcel.tracking_number.upper()), parcel
                 )
                 parcel.timeline = events or parcel.timeline
                 parcel.refresh_status()
