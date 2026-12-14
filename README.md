@@ -31,7 +31,7 @@
 </p>
 
 1. 点「一键添加到 HACS」，搜索并下载 **GuoTrace**，然后**重启 Home Assistant**。
-2. 点「一键添加裹迹集成」，选平台、填昵称。**优先用 Cookie 登录，扫码仅供实验**。丰巢用短信验证。
+2. 点「一键添加裹迹集成」，选平台，昵称可留空。点首屏的[快捷登录](docs/troubleshooting.md#登录方式怎么选)查看官网与复制步骤。**优先用 Cookie 登录，扫码仅供实验**。丰巢用短信验证。
 3. 登录成功后，在默认仪表盘存储模式下，侧边栏会自动出现 **裹迹**。每个账号单独添加一次。
 
 [安装图解](docs/start.md) · [手动安装](docs/start.md#手动安装) · [登录方法](docs/troubleshooting.md#登录方式怎么选) · [升级](docs/start.md#升级裹迹)
@@ -40,6 +40,7 @@
 
 - **查快递**　打开「裹迹」，点[取件清单](docs/dashboard.md#在哪里看取件码)按驿站看码，点包裹看轨迹或[添加备注](docs/dashboard.md#我的包裹备注)。
 - **每人一张卡**　在仪表盘点「编辑 → 添加卡片 → 裹迹」，每张卡[只选一个账号](docs/dashboard.md#每人一张取件卡)，无需来回切换。
+- **读取实体明细**　在账号的「配置」里开启[实体包裹明细](docs/entities.md)，用模板读取运输中、待取等各组包裹。
 - **到站播报**　导入蓝图后创建自动化，选择账号、「新增待取件」和通知设备，保存并启用。[小爱音箱图解](docs/automation.md#有快递到驿站时让小爱提醒)
 
 <a href="https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbilezhou%2Fhomeassistant-guotrace%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fguotrace%2Fparcel_updates.yaml"><img src="assets/add-blueprint.svg" width="200" alt="一键导入提醒蓝图"></a>
@@ -51,7 +52,7 @@
 <details>
 <summary>侧边栏找不到裹迹，或卡片加载失败？</summary>
 
-先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.9.5`。
+先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.9.6`。
 
 </details>
 

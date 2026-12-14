@@ -548,31 +548,29 @@ class Parcel:
         }
 
 
-def count_statuses(parcels: Iterable[Parcel | dict[str, Any]]) -> dict[str, int]:
-    """Compute all counts from the same normalized detail set."""
+def status_groups(status: ParcelStatus) -> tuple[str, ...]:
+    """A parcel always belongs to its own status, total and at most one aggregate."""
+    if status in ACTIVE_STATUSES:
+        return ("total", "active", status.value)
+    if status in COMPLETED_STATUSES:
+        return ("total", "completed", status.value)
+    if status in PROBLEM_STATUSES and status != ParcelStatus.EXCEPTION:
+        return ("total", "exception", status.value)
+    return ("total", status.value)
 
-    values: list[ParcelStatus] = []
+
+def count_statuses(parcels: Iterable[Parcel | dict[str, Any]]) -> dict[str, int]:
+    """Compute counts with the same membership rules as entity details."""
+    counts = dict.fromkeys(("total", "active", "completed", *(s.value for s in ParcelStatus)), 0)
     for parcel in parcels:
         raw = parcel.canonical_status if isinstance(parcel, Parcel) else parcel.get("canonical_status", "unknown")
         try:
-            values.append(raw if isinstance(raw, ParcelStatus) else ParcelStatus(str(raw)))
+            status = raw if isinstance(raw, ParcelStatus) else ParcelStatus(str(raw))
         except ValueError:
-            values.append(ParcelStatus.UNKNOWN)
-    return {
-        "total": len(values),
-        "active": sum(value in ACTIVE_STATUSES for value in values),
-        "pending_shipment": values.count(ParcelStatus.PENDING_SHIPMENT),
-        "in_transit": values.count(ParcelStatus.IN_TRANSIT),
-        "out_for_delivery": values.count(ParcelStatus.OUT_FOR_DELIVERY),
-        "ready_for_pickup": values.count(ParcelStatus.READY_FOR_PICKUP),
-        "completed": sum(value in COMPLETED_STATUSES for value in values),
-        "delivered": values.count(ParcelStatus.DELIVERED),
-        "picked_up": values.count(ParcelStatus.PICKED_UP),
-        "exception": sum(value in PROBLEM_STATUSES for value in values),
-        "returned": values.count(ParcelStatus.RETURNED),
-        "cancelled": values.count(ParcelStatus.CANCELLED),
-        "unknown": values.count(ParcelStatus.UNKNOWN),
-    }
+            status = ParcelStatus.UNKNOWN
+        for group in status_groups(status):
+            counts[group] += 1
+    return counts
 
 
 @dataclass(slots=True)
@@ -597,9 +595,12 @@ class ParcelSnapshot:
 
     def sensor_counts(self, include_other_scopes: bool) -> dict[str, int]:
         """Wider counting is opt-in and never reassigns a shipment to an owner."""
-        if include_other_scopes is True and self.platform in ("cainiao", "taobao"):
-            return count_statuses(self.parcels)
-        return self.counts
+        return count_statuses(p for p in self.parcels if self.in_sensor_scope(p.account_scope, include_other_scopes))
+
+    def in_sensor_scope(self, scope: str, include_other_scopes: bool) -> bool:
+        return scope in ("", "direct") or (
+            include_other_scopes is True and self.platform in ("cainiao", "taobao")
+        )
 
     def scope_summary(self) -> dict[str, dict[str, int]]:
         """Aggregate pre-filter totals without retaining recipient information."""

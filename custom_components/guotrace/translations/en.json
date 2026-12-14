@@ -4,30 +4,34 @@
     "step": {
       "user": {
         "title": "Add a parcel platform account",
-        "description": "Choose a platform and label. Cookie import is the default. QR sign-in is experimental and off by default. Fengchao uses SMS.",
+        "description": "Add each account once. The next screen links to the official site and explains Cookie import. QR is experimental. Fengchao uses SMS. To renew an account use Reconfigure on the existing entry.",
         "data": {
           "platform": "Platform",
           "account_name": "Account label"
+        },
+        "data_description": {
+          "account_name": "Optional. Leave blank for a platform label or give each family member a distinct name."
         }
       },
       "credentials": {
         "title": "Import Cookie · {platform} · {account_name}",
-        "description": "Paste the Cookie into your own trusted Home Assistant. To use an alternative, leave the field blank and enable the switch below. A supplied Cookie always takes priority.",
+        "description": "**[Quick login · Open {platform}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.",
         "data": {
           "cookie": "Cookie (recommended)",
           "phone_numbers": "Xiaomi bound phone numbers (optional)",
           "use_experimental_qr": "Try QR sign-in (experimental)",
-          "use_web_login": "Import from the official orders page"
+          "use_web_login": "Show import examples (optional)"
         },
         "data_description": {
-          "cookie": "Paste a complete Cookie header or its value. Pinduoduo also accepts a token for pickup stations only. Xiaomi requires cUserId and the assistant service token from the same session.",
-          "use_experimental_qr": "QR codes may expire or require additional verification. You can return to Cookie import.",
-          "use_web_login": "Open instructions for pasting a cURL request from the JD or Pinduoduo orders page."
+          "cookie": "Paste a full value or Cookie header. Filled credentials take priority. No switch is required.",
+          "use_experimental_qr": "Leave Cookie empty, enable this and submit. Switch back to Cookie if QR fails.",
+          "use_web_login": "A single order-page cURL request also works above. For examples, leave the field empty, turn this on and submit.",
+          "phone_numbers": "Enter only bound phone numbers, separated by commas."
         }
       },
       "taobao_qr": {
         "title": "Scan to sign in to {platform} (experimental)",
-        "description": "QR sign-in is experimental. Cookie import is recommended. If scanning fails, select “Switch to cookie import” and submit. Distinct codes shown in this window: {qr_count}. Scan with Mobile Taobao and confirm, then submit here with Generate a new QR code off. To replace a code, enable that switch and submit. If no code is shown, submit once to retry.",
+        "description": "[Open {platform}]({login_url}) · QR sign-in is experimental. Cookie import is recommended. If scanning fails, select “Switch to cookie import” and submit. Distinct codes shown in this window: {qr_count}. Scan with Mobile Taobao and confirm, then submit here with Generate a new QR code off. To replace a code, enable that switch and submit. If no code is shown, submit once to retry.",
         "data": {
           "qr_code": "Official sign-in QR code",
           "renew_qr": "Generate a new QR code",
@@ -38,46 +42,49 @@
         "title": "Fengchao SMS sign-in",
         "data": {
           "phone": "Phone number"
-        }
+        },
+        "description": "[Open Fengchao]({login_url}) · Verify by SMS here. No Cookie needed. Enter your receiving number, submit, then enter the code."
       },
       "fengchao_sms": {
         "title": "Enter Fengchao code",
-        "description": "The code was sent to {phone}.",
+        "description": "[Open Fengchao]({login_url}) · Verify by SMS here. No Cookie needed.\n\nThe code was sent to {phone}. Enter the code only here.",
         "data": {
           "sms_code": "SMS code"
         }
       },
       "reauth_confirm": {
         "title": "Update {account_name} · Cookie",
-        "description": "Use the same {platform} account as before. Paste the Cookie into your own trusted Home Assistant. To use an alternative, leave the field blank and enable the switch below. A supplied Cookie always takes priority.",
+        "description": "Use the original account to keep the existing entities and settings.\n\n**[Quick login · Open {platform}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.",
         "data": {
           "cookie": "Cookie (recommended)",
           "phone_numbers": "Xiaomi bound phone numbers (optional)",
           "use_experimental_qr": "Try QR sign-in (experimental)",
-          "use_web_login": "Import from the official orders page"
+          "use_web_login": "Show import examples (optional)"
         },
         "data_description": {
-          "cookie": "Paste a complete Cookie header or its value. Pinduoduo also accepts a token for pickup stations only. Xiaomi requires cUserId and the assistant service token from the same session.",
-          "use_experimental_qr": "QR codes may expire or require additional verification. You can return to Cookie import.",
-          "use_web_login": "Open instructions for pasting a cURL request from the JD or Pinduoduo orders page."
+          "cookie": "Paste a full value or Cookie header. Filled credentials take priority. No switch is required.",
+          "use_experimental_qr": "Leave Cookie empty, enable this and submit. Switch back to Cookie if QR fails.",
+          "use_web_login": "A single order-page cURL request also works above. For examples, leave the field empty, turn this on and submit.",
+          "phone_numbers": "Enter only bound phone numbers, separated by commas."
         }
       },
       "reauth_fengchao": {
         "title": "Sign in to Fengchao again",
         "data": {
           "phone": "Phone number"
-        }
+        },
+        "description": "[Open Fengchao]({login_url}) · Verify by SMS here. No Cookie needed. Enter your receiving number, submit, then enter the code."
       },
       "reauth_fengchao_sms": {
         "title": "Enter Fengchao code",
-        "description": "The code was sent to {phone}.",
+        "description": "[Open Fengchao]({login_url}) · Verify by SMS here. No Cookie needed.\n\nThe code was sent to {phone}. Enter the code only here.",
         "data": {
           "sms_code": "SMS code"
         }
       },
       "xiaomi_qr": {
         "title": "Xiaomi parcels · {account_name} (experimental)",
-        "description": "QR sign-in is experimental. Cookie import is recommended. If scanning fails, select “Switch to cookie import” and submit. Scan with Xiaomi Account or Xiaomi Home and confirm assistant access. Enter only linked numbers if needed. If the code expires, turn on Generate a new QR code and submit. If no code is visible, submit once for a new code.",
+        "description": "[Open {platform}]({login_url}) · QR sign-in is experimental. Cookie import is recommended. If scanning fails, select “Switch to cookie import” and submit. Scan with Xiaomi Account or Xiaomi Home and confirm assistant access. Enter only linked numbers if needed. If the code expires, turn on Generate a new QR code and submit. If no code is visible, submit once for a new code.",
         "data": {
           "qr_code": "Xiaomi sign-in code",
           "phone_numbers": "Linked phone numbers (optional)",
@@ -90,7 +97,7 @@
       },
       "web_login": {
         "title": "Quick sign-in · {account_name}",
-        "description": "1. [Open the {platform} orders page]({login_url}) and sign in. Check that your orders are visible.\n2. Open F12 → Network, reload and select the orders page document. In Request Headers, copy the Cookie value. You can also use Copy as cURL.\n3. Paste only into your own Home Assistant over a trusted connection. Never run or share this text. JD desktop saves the full order page Cookie.",
+        "description": "**[Quick login · Open {platform}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.\n\n**Alternative** Right-click the order request → Copy → Copy as cURL and paste below. Parsed as text only. Never run it in a terminal. Example format is Cookie: name=value.",
         "data": {
           "cookie": "Orders request or Cookie (paste only)"
         }
@@ -134,12 +141,16 @@
       "qr_repeated": "Taobao returned a code already shown or expired. It has been hidden. Wait a moment and submit again. You can switch to cookie import.",
       "qr_unavailable": "Taobao did not return an unused QR code. Reopen the setup later or use manual import. You can switch to cookie import.",
       "xiaomi_parcel_4001": "Xiaomi Express rejected the parcel list request (4001). Check parcel access in the official app. If this persists, report only the error code, versions and sign-in steps.",
-      "cookie_required": "Paste a Cookie or explicitly select the alternative sign-in method."
+      "cookie_required": "Paste a Cookie or explicitly select the alternative sign-in method.",
+      "pdd_station_unavailable": "The pickup service returned HTTP 424 and no orders could be verified. Check your orders using the link above, copy the complete Cookie or try later. Keep this entry."
     },
     "abort": {
-      "already_configured": "This platform account is already configured",
-      "reauth_successful": "Sign-in refreshed",
+      "already_configured": "Already added. Use Reconfigure to renew it, or switch accounts on the official site before adding another.",
+      "reauth_successful": "Login updated. Open GuoTrace in the sidebar for account status and the last sync time.",
       "reauth_failed": "The entry was not found"
+    },
+    "create_entry": {
+      "default": "Account added. Open GuoTrace in the sidebar to check synchronization. Refresh the page if missing. To include parcels in automations, choose Entity parcel details in the account options."
     }
   },
   "options": {
@@ -151,11 +162,13 @@
           "detail_limit": "Tracking details per update",
           "include_other_scopes": "Include linked and unconfirmed parcels in sensors",
           "cainiao_entry_id": "Cainiao account for missing Pinduoduo tracking",
-          "configure_courier": "Configure shared tracking API"
+          "configure_courier": "Configure shared tracking API",
+          "parcel_attributes": "Entity parcel details"
         },
         "data_description": {
           "include_other_scopes": "Off by default. Counts include all shipments returned for this account when enabled. Count-based automations may fire. Card groups and parcel events stay separate.",
-          "cainiao_entry_id": "Optional. Only the waybill is sent to Cainiao with the selected session. Open a parcel for an on-demand lookup. Set details per update to zero for manual use only."
+          "cainiao_entry_id": "Optional. Only the waybill is sent to Cainiao with the selected session. Open a parcel for an on-demand lookup. Set details per update to zero for manual use only.",
+          "parcel_attributes": "Counts preserves existing totals. Masked includes status, carrier, masked tracking and times. Full exposes products, waybills, pickup codes and tracking including possible addresses and phone numbers to entity readers. Hidden parcels are omitted."
         }
       },
       "courier": {
@@ -204,6 +217,18 @@
       },
       "last_update": {
         "name": "Last update"
+      },
+      "pending_shipment": {
+        "name": "Pending shipment"
+      }
+    }
+  },
+  "selector": {
+    "parcel_attributes": {
+      "options": {
+        "counts": "Counts only (default)",
+        "masked": "Masked details",
+        "full": "Full details (sensitive)"
       }
     }
   }

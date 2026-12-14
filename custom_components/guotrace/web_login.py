@@ -7,12 +7,11 @@ from urllib.parse import unquote, urlsplit
 
 from .api import CainiaoAuthError, format_cookie_header, parse_cookie_header
 from .const import (
-    CONF_ACCESS_TOKEN, CONF_COOKIE, PLATFORM_CAINIAO, PLATFORM_JD, PLATFORM_PDD, PLATFORM_TAOBAO,
+    CONF_ACCESS_TOKEN, CONF_COOKIE, PLATFORM_CAINIAO, PLATFORM_JD, PLATFORM_PDD, PLATFORM_TAOBAO, PROVIDERS,
 )
 
 LOGIN_PAGES = {
-    PLATFORM_JD: "https://order.jd.com/center/list.action",
-    PLATFORM_PDD: "https://mobile.yangkeduo.com/orders.html",
+    key: PROVIDERS[key]["configuration_url"] for key in (PLATFORM_JD, PLATFORM_PDD)
 }
 _DOMAINS = {
     PLATFORM_TAOBAO: ("taobao.com",),

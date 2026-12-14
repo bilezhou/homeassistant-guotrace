@@ -9,7 +9,7 @@ from datetime import timedelta
 
 DOMAIN = "guotrace"
 NAME = "裹迹 · GuoTrace"
-VERSION = "0.9.5"
+VERSION = "0.9.6"
 
 PLATFORMS = ["sensor"]
 
@@ -25,6 +25,7 @@ CONF_USER_ID = "user_id"
 CONF_PHONE_NUMBERS = "phone_numbers"
 CONF_DETAIL_LIMIT = "detail_limit"
 CONF_CAINIAO_ENTRY = "cainiao_entry_id"
+CONF_PARCEL_ATTRIBUTES = "parcel_attributes"
 CONF_INCLUDE_OTHER_SCOPES = "include_other_scopes"
 DATA_COURIER = "courier"
 COURIER_SERVICES = {"kuaidi100": "快递100", "kdniao": "快递鸟 1002", "kdniao_8001": "快递鸟 8001"}
@@ -51,12 +52,12 @@ PROVIDERS: dict[str, dict[str, str]] = {
     PLATFORM_JD: {
         "name": "京东订单",
         "default_account": "我的京东",
-        "configuration_url": "https://trade.m.jd.com/order/orderlist_jdm.shtml",
+        "configuration_url": "https://order.jd.com/center/list.action",
     },
     PLATFORM_PDD: {
         "name": "拼多多",
         "default_account": "我的拼多多",
-        "configuration_url": "https://m.pinduoduo.net/mdkd/package?tab=ID_CODE",
+        "configuration_url": "https://mobile.yangkeduo.com/orders.html",
     },
     PLATFORM_FENGCHAO: {
         "name": "丰巢",

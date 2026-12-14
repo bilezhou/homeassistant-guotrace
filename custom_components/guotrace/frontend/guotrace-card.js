@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.5";
+const CARD_VERSION = "0.9.6";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1596,10 +1596,16 @@ class GuoTraceCard extends HTMLElement {
     if (scroll) this.shadowRoot.querySelector(".card-shell").scrollTop = scroll;
   }
 
+  _accountSettings() {
+    return this._hass?.user?.is_admin
+      ? '<a class="account-settings" href="/config/integrations/integration/guotrace">打开裹迹设置</a>'
+      : "";
+  }
+
   _warnings(notices, accounts) {
     const style = this._config.warning_style;
     if (style === "hidden" || !notices.length) return "";
-    const rows = notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}</div>`).join("");
+    const rows = notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}${a.unavailable || a.reauth ? " " + this._accountSettings() : ""}</div>`).join("");
     if (style === "full" || (style === "auto" && !this._overview)) return rows;
     return `<details class="sync-notices" data-key="sync-notices">
       <summary>${notices.length} 个账号需核对 · 部分数据可能未更新</summary>${rows}
@@ -1906,6 +1912,9 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _renderEmpty() {
+    if (this._loaded && !this._accounts().length && this._hass?.user?.is_admin) {
+      return `<div class="quiet">暂无可用账号。请添加账号，或从原账号菜单点「重新配置」。 ${this._accountSettings()}</div>`;
+    }
     if (this._loaded && this._activeAccount !== "all" && !this._accounts().length) {
       return '<div class="quiet">当前账号暂无可用数据，请检查账号状态或切换账号。</div>';
     }
@@ -2759,6 +2768,7 @@ class GuoTraceCard extends HTMLElement {
       .more-parcels:hover, .more-orders:hover { background:var(--gt-accent-soft); }
       .sync-notices { margin:0 var(--gt-card-padding) 8px; }
       .sync-notices summary { cursor:pointer; color:var(--warning-color,#bc7900); font-size:13px; padding:6px 0; }
+      .account-settings { color:var(--primary-color); white-space:nowrap; text-underline-offset:3px; }
       .sync-notices .inline-warning { margin:4px 0; }
       .order-note { margin: 0 var(--gt-card-padding) 12px; padding: 10px 12px; border-radius: 12px; background: var(--gt-accent-soft); font-size: calc(13px * var(--gt-font-scale)); overflow-wrap: anywhere; }
       .order-note summary { cursor: pointer; font-weight: 600; }

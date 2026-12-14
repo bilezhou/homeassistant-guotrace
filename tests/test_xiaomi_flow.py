@@ -317,3 +317,72 @@ def test_095_manual_session_refresh_reuses_existing_entry(flow_module,platform):
         flow.async_abort=lambda **kw: kw
         assert (await flow.async_step_reconfigure())["reason"]=="reauth_failed"
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("platform", ["cainiao", "taobao", "jd", "pdd", "xiaomi", "fengchao"])
+def test_first_screen_contract(flow_module, platform):
+    """All entry points use the same direct, provider-specific official page."""
+    import json
+    from pathlib import Path
+
+    request = {
+        "cainiao": "h5api.m.taobao.com", "taobao": "h5api.m.taobao.com",
+        "pdd": "orders.html", "jd": "list.action", "xiaomi": "cUserId",
+    }
+    expected = {
+        "cainiao": "https://h5.m.taobao.com/mlapp/olist.html",
+        "taobao": "https://h5.m.taobao.com/mlapp/olist.html",
+        "pdd": "https://mobile.yangkeduo.com/orders.html",
+        "jd": "https://order.jd.com/center/list.action",
+        "xiaomi": "https://account.xiaomi.com/",
+        "fengchao": "https://www.fcbox.com/",
+    }
+    paths = Path(flow_module.__file__).parent
+    for language, file in [("zh-Hans", paths / "strings.json"),
+                           ("zh-Hans", paths / "translations/zh-Hans.json"),
+                           ("en", paths / "translations/en.json")]:
+        doc = json.loads(file.read_text(encoding="utf-8"))
+        entry = SimpleNamespace(title="Demo", domain="guotrace", data={"platform": platform})
+        flow = flow_module.GuoTraceConfigFlow()
+        flow.hass = SimpleNamespace(
+            config=SimpleNamespace(language=language),
+            config_entries=SimpleNamespace(async_get_entry=lambda _: entry),
+        )
+        flow.context = {"entry_id": "test"}
+        forms = [asyncio.run(flow.async_step_user({"platform": platform}))]
+        if platform != "fengchao":
+            assert forms[0]["description_placeholders"]["account_name"] == flow_module.PROVIDERS[platform]["default_account"]
+            forms.append(asyncio.run(flow.async_step_credentials({})))
+            assert forms[-1]["errors"] == {"cookie": "cookie_required"}
+        forms.extend([asyncio.run(flow.async_step_reconfigure()), asyncio.run(flow.async_step_reauth({}))])
+        if platform in ("pdd", "jd"):
+            forms.append(asyncio.run(flow.async_step_web_login()))
+        for form in forms:
+            values = form["description_placeholders"]
+            step = doc["config"]["step"][form["step_id"]]
+            text = step["description"].format(**values)
+            assert f"]({expected[platform]})" in text
+            if platform != "fengchao":
+                assert request[platform] in text and "F12" in text and "Cookie" in text
+                assert ("cUserId" in text) == (platform == "xiaomi")
+                assert ("PDDAccessToken" in text) == (platform == "pdd")
+            else:
+                assert "F12" not in text and "cookie" not in step["data"]
+        for key in ("taobao_qr", "xiaomi_qr", "fengchao_sms", "reauth_fengchao_sms"):
+            assert "]({login_url})" in doc["config"]["step"][key]["description"]
+        assert set(doc["selector"]["parcel_attributes"]["options"]) == {"counts", "masked", "full"}
+        assert "pending_shipment" in doc["entity"]["sensor"]
+
+
+def test_pdd_shortcut_supports_request_or_cookie_without_switch(flow_module):
+    text = "PDDAccessToken=sample; pdd_user_id=demo; other=unused"
+    link = "https://mobile.yangkeduo.com/orders.html"
+    req = f"curl '{link}' -H 'Cookie: {text}'"
+    for raw in (req, "Cookie: " + text, text):
+        assert flow_module._credential_data("pdd", {"cookie": raw}) == {
+            "access_token": "sample", "cookie": "PDDAccessToken=sample; pdd_user_id=demo",
+        }
+    with pytest.raises(flow_module.SessionImportError, match="web_wrong_site"):
+        flow_module._credential_data("pdd", {"cookie": req.replace("yangkeduo.com", "example.org")})
+    assert flow_module._credential_data("pdd", {"cookie": "sample=="}) == {"access_token": "sample=="}
+    assert flow_module._flow_error(flow_module.StationServiceUnavailable("test")) == "pdd_station_unavailable"

@@ -47,6 +47,7 @@ from .const import (
     CONF_COOKIE,
     CONF_DETAIL_LIMIT,
     CONF_INCLUDE_OTHER_SCOPES,
+    CONF_PARCEL_ATTRIBUTES,
     CONF_PHONE,
     CONF_PHONE_NUMBERS,
     CONF_PLATFORM,
@@ -69,6 +70,7 @@ from .const import COURIER_SERVICES as SERVICES, DATA_COURIER
 from .providers import (
     FengchaoChallenge,
     FengchaoClient,
+    StationServiceUnavailable,
     XiaomiSessionRejected,
     async_validate_provider,
     web_account_id,
@@ -83,7 +85,7 @@ _QR_PLATFORMS = {PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI}
 
 def _platform_schema(
     platform: str = DEFAULT_PLATFORM,
-    account_name: str = DEFAULT_ACCOUNT_NAME,
+    account_name: str = "",
 ) -> vol.Schema:
     return vol.Schema(
         {
@@ -96,7 +98,7 @@ def _platform_schema(
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             ),
-            vol.Required(CONF_ACCOUNT_NAME, default=account_name): TextSelector(
+            vol.Optional(CONF_ACCOUNT_NAME, default=account_name): TextSelector(
                 TextSelectorConfig()
             ),
         }
@@ -125,6 +127,8 @@ def _flow_error(error: Exception) -> str:
         raise error
     if isinstance(error, ValueError) and str(error) == "wrong_account":
         return "wrong_account"
+    if isinstance(error, StationServiceUnavailable):
+        return "pdd_station_unavailable"
     if isinstance(error, CainiaoVerificationRequired):
         return "verification_required"
     if isinstance(error, SessionImportError):
@@ -162,11 +166,13 @@ def _credential_data(platform: str, user_input: dict[str, Any]) -> dict[str, Any
     raw = str(user_input.get(CONF_COOKIE, ""))
     if platform in (PLATFORM_JD, PLATFORM_TAOBAO, PLATFORM_CAINIAO):
         return import_session(platform, raw)
-    value = manual_cookie(raw)
     if platform == PLATFORM_PDD:
-        if not value.startswith("PDDAccessToken=") and ";" not in value and "=" not in value.rstrip("="):
-            return {CONF_ACCESS_TOKEN: value}
-        return {CONF_COOKIE: value}
+        # Keep the legacy bare token path. Both forms parse browser requests identically.
+        value = raw.strip()
+        if value and not any(c.isspace() or c in ";:" for c in value) and "=" not in value.rstrip("="):
+            return {CONF_ACCESS_TOKEN: manual_cookie(value)}
+        return import_session(platform, raw)
+    value = manual_cookie(raw)
     if platform == PLATFORM_XIAOMI:
         return {
             CONF_COOKIE: value,
@@ -222,12 +228,44 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._platform = str(user_input[CONF_PLATFORM])
             default_name = PROVIDERS[self._platform]["default_account"]
-            name = str(user_input[CONF_ACCOUNT_NAME]).strip()
-            self._account_name = default_name if not name or name == DEFAULT_ACCOUNT_NAME else name
+            name = str(user_input.get(CONF_ACCOUNT_NAME) or "").strip()
+            self._account_name = name or default_name
             if self._platform == PLATFORM_FENGCHAO:
                 return await self.async_step_fengchao()
             return await self.async_step_credentials()
         return self.async_show_form(step_id="user", data_schema=_platform_schema())
+
+    def _login_help(self) -> dict[str, str]:
+        """Keep the official entry and the exact request to copy on every login screen."""
+        platform = self._platform
+        language = getattr(getattr(getattr(self, "hass", None), "config", None), "language", "zh-Hans")
+        english = str(language).startswith("en")
+        taobao = (
+            "登录淘宝并确认能看到自己的包裹。选 h5api.m.taobao.com 中返回包裹列表的请求。若页面跳转，请从「我的淘宝 → 已买到的宝贝 → 查看物流」进入。",
+            "Sign in to Taobao and check your parcels. Select the parcel list request to h5api.m.taobao.com. If redirected, go to My Taobao → Purchases → Logistics.",
+        )
+        hints = {
+            PLATFORM_CAINIAO: taobao,
+            PLATFORM_TAOBAO: taobao,
+            PLATFORM_JD: (
+                "确认能看到本人的京东订单。选 order.jd.com 的 list.action 文档请求，复制完整 Cookie。电脑版需同时有 thor 和 pin。",
+                "Check your JD orders. Select the list.action document on order.jd.com. Copy the full Cookie including thor and pin on desktop.",
+            ),
+            PLATFORM_PDD: (
+                "确认能看到本人的全部订单。选 orders.html 文档请求，复制包含 PDDAccessToken 和 pdd_user_id 或 pdduid 的完整 Cookie。仅填令牌只能查驿站。",
+                "Check All Orders. Select the orders.html document. Copy the Cookie with PDDAccessToken and pdd_user_id or pdduid. A token alone only checks pickup stations.",
+            ),
+            PLATFORM_XIAOMI: (
+                "官网可核对小米账号，普通登录不一定有快递权限。仅从已授权的小米助手请求复制同一次登录的 cUserId 和 assistant_serviceToken 或 serviceToken。没有这些字段可尝试下方实验扫码。",
+                "The site checks your Xiaomi account. For parcels, select an authorized Xiaomi Assistant request with cUserId and assistant_serviceToken or serviceToken from the same session. If unavailable, try experimental QR.",
+            ),
+        }
+        return {
+            "platform": PROVIDERS[platform]["name"],
+            "account_name": self._account_name,
+            "login_url": PROVIDERS[platform]["configuration_url"],
+            "request_hint": hints[platform][int(english)],
+        }
 
     async def async_step_web_login(
         self, user_input: dict[str, Any] | None = None
@@ -256,11 +294,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
             }),
             errors=errors,
-            description_placeholders={
-                "platform": PROVIDERS[self._platform]["name"],
-                "account_name": self._account_name,
-                "login_url": LOGIN_PAGES[self._platform],
-            },
+            description_placeholders=self._login_help(),
         )
 
     def _qr_schema(self) -> vol.Schema:
@@ -424,8 +458,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=self._qr_schema(),
             errors=errors,
             description_placeholders={
-                "platform": PROVIDERS[self._platform]["name"],
-                "account_name": self._account_name,
+                **self._login_help(),
                 **({"qr_count": str(len(self._shown_codes))} if step == "taobao_qr" else {}),
             },
         )
@@ -503,10 +536,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id=step,
             data_schema=_cookie_schema(self._platform, self._phones),
             errors=errors,
-            description_placeholders={
-                "platform": PROVIDERS[self._platform]["name"],
-                "account_name": self._reauth_entry.title if self._reauth_entry else self._account_name,
-            },
+            description_placeholders=self._login_help(),
         )
 
     async def async_step_fengchao(
@@ -527,6 +557,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_fengchao_sms()
         return self.async_show_form(
             step_id="fengchao",
+            description_placeholders={"login_url": PROVIDERS[PLATFORM_FENGCHAO]["configuration_url"]},
             data_schema=vol.Schema(
                 {vol.Required(CONF_PHONE): TextSelector(TextSelectorConfig())}
             ),
@@ -563,14 +594,11 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
-            description_placeholders={"phone": self._fengchao_challenge.phone},
+            description_placeholders={
+                "phone": self._fengchao_challenge.phone,
+                "login_url": PROVIDERS[PLATFORM_FENGCHAO]["configuration_url"],
+            },
         )
-
-    async def async_step_reconfigure(
-        self, user_input: dict[str, Any] | None = None,
-    ) -> config_entries.ConfigFlowResult:
-        """Let a user refresh a configured account without losing entities."""
-        return await self.async_step_reauth({})
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
@@ -593,7 +621,10 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._platform = str(
             self._reauth_entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM)
         )
-        self._account_name = self._reauth_entry.title
+        self._account_name = (
+            getattr(self._reauth_entry, "options", {}).get(CONF_ACCOUNT_NAME)
+            or self._reauth_entry.title
+        )
         if self._platform == PLATFORM_FENGCHAO:
             return await self.async_step_reauth_fengchao()
         if self._platform == PLATFORM_XIAOMI:
@@ -648,6 +679,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_reauth_fengchao_sms()
         return self.async_show_form(
             step_id="reauth_fengchao",
+            description_placeholders={"login_url": PROVIDERS[PLATFORM_FENGCHAO]["configuration_url"]},
             data_schema=vol.Schema(
                 {vol.Required(CONF_PHONE): TextSelector(TextSelectorConfig())}
             ),
@@ -684,7 +716,10 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
-            description_placeholders={"phone": self._fengchao_challenge.phone},
+            description_placeholders={
+                "phone": self._fengchao_challenge.phone,
+                "login_url": PROVIDERS[PLATFORM_FENGCHAO]["configuration_url"],
+            },
         )
 
     @staticmethod
@@ -758,6 +793,16 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
                             max=MAX_DETAIL_LIMIT,
                             step=1,
                             mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_PARCEL_ATTRIBUTES,
+                        default=options.get(CONF_PARCEL_ATTRIBUTES, "counts"),
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=["counts", "masked", "full"],
+                            translation_key="parcel_attributes",
+                            mode=SelectSelectorMode.DROPDOWN,
                         )
                     ),
                     **self._lookup_options(),

@@ -287,6 +287,8 @@ class CourierFallback:
             if len(self.cache) >= 512:
                 self.cache.pop(next(iter(self.cache)))
             self.cache[shipment_key(parcel)] = (monotonic() + ttl, result)
+            if events and not automatic:
+                self.hass.bus.async_fire(EVENT_VISIBILITY)
             return result
 
     async def poll(self, _now):

@@ -1564,3 +1564,125 @@ async def test_094_jd_last_verified_rotation_is_persisted(runtime):
     runtime.GuoTraceCoordinator._save_credentials(c)
     data=c.hass.config_entries.async_update_entry.call_args.kwargs["data"]
     assert data.get("jd_last_rotation") and data["cookie"]==c.client._cookie
+
+
+@pytest.fixture
+def sensor_module(runtime, monkeypatch):
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True, kw_only=True)
+    class Description:
+        key: str
+        translation_key: str
+        icon: str
+        device_class: str = ""
+        entity_category: str = ""
+
+    class Entity:
+        def __init__(self, coordinator):
+            self.coordinator = coordinator
+            self.hass = coordinator.hass
+            self.async_write_ha_state = MagicMock()
+
+    monkeypatch.setitem(sys.modules, "homeassistant.components.sensor", SimpleNamespace(
+        SensorEntity=type("SensorEntity", (), {}), SensorEntityDescription=Description,
+        SensorDeviceClass=SimpleNamespace(TIMESTAMP="timestamp"),
+    ))
+    monkeypatch.setitem(sys.modules, "homeassistant.helpers.entity_platform",
+                        SimpleNamespace(AddConfigEntryEntitiesCallback=object))
+    monkeypatch.setitem(sys.modules, "homeassistant.const",
+                        SimpleNamespace(EntityCategory=SimpleNamespace(DIAGNOSTIC="diagnostic")))
+    monkeypatch.setitem(sys.modules, f"{runtime.__name__}.entity", SimpleNamespace(GuoTraceEntity=Entity))
+    monkeypatch.setattr(sys.modules["homeassistant.core"], "callback", lambda f: f, raising=False)
+    return import_module(f"{runtime.__name__}.sensor")
+
+
+def test_account_details_contract(runtime, sensor_module):
+    m = runtime.models
+    s = sensor_module
+    parcels = [
+        m.Parcel("demo", "Account", f"EXAMPLE{i:08}", canonical_status=status, title="item name",
+                 latest_event="event text", latest_location="private place", carrier="Carrier",
+                 order_key=f"order{i}", image_url="https://example.org/photo.jpg?token=secret",
+                 pickup_code="example-code", timeline=[m.TrackingEvent(time="12:00", text="timeline text")])
+        for i, status in enumerate(m.ParcelStatus)
+    ]
+    parcels.append(replace(parcels[0], tracking_number="LINKED000", account_scope="linked"))
+    orders = [
+        {"kind": "pending_shipment", "order_key": "new", "title": "pending", "cookie": "secret"},
+        {"kind": "pending_shipment", "order_key": "new"},
+        {"kind": "pending_shipment", "order_key": "order0"},
+        {"kind": "order", "order_key": "old", "title": "no tracking"},
+        {"kind": "order", "account_scope": "linked", "order_key": "related"},
+    ]
+    data = m.ParcelSnapshot("demo", "Account", parcels, "2026-01-01T08:00:00Z", untracked_orders=orders)
+    entry = SimpleNamespace(entry_id="account", data={"cookie": "secret"}, options={}, async_on_unload=MagicMock())
+    visibility = SimpleNamespace(hidden=frozenset())
+    bus = MagicMock()
+    hass = SimpleNamespace(data={"guotrace": {s.DATA_VISIBILITY: visibility}}, bus=bus)
+    coord = entry.runtime_data = SimpleNamespace(hass=hass, entry=entry, data=data)
+    hass.data["guotrace"][s.DATA_COORDINATORS] = {"account": coord}
+    entry.options["parcel_attributes"] = "full"
+    entities = []
+    asyncio.run(s.async_setup_entry(hass, entry, entities.extend))
+    sensors = {e.entity_description.key: e for e in entities}
+    assert len(sensors) == 10
+    assert sensors["active"].native_value == 4
+    assert sensors["completed"].native_value == 2
+    assert sensors["exception"].native_value == 3
+    for key, entity in sensors.items():
+        attrs = entity.extra_state_attributes
+        if key == "last_update":
+            assert "parcels" not in attrs
+            continue
+        assert attrs["parcel_count"] == len(attrs["parcels"]) == entity.native_value
+        assert attrs["hidden_count"] == 0 and attrs["parcel_schema"] == 1
+        assert "secret" not in json.dumps(attrs) and "order_key" not in json.dumps(attrs)
+        assert not any(row["tracking_number"] == "LINKED000" for row in attrs["parcels"])
+        for row in attrs["parcels"]:
+            assert row["timeline"][0]["text"] == "timeline text"
+            assert row["image_url"] == "https://example.org/photo.jpg"
+            assert bool(row["pickup_code"]) == (row["canonical_status"] == "ready_for_pickup")
+        assert {"parcels", "untracked_orders"} <= entity._unrecorded_attributes
+    transit = sensors["in_transit"]
+    assert [r["canonical_status"] for r in transit.extra_state_attributes["parcels"]] == ["in_transit"]
+    total = sensors["total"]
+    assert total.extra_state_attributes["untracked_count"] == 2
+    assert sensors["pending_shipment"].extra_state_attributes["untracked_count"] == 1
+    entry.options["include_other_scopes"] = True
+    assert total.native_value == total.extra_state_attributes["parcel_count"] == 11
+    visibility.hidden = frozenset({s.shipment_key(parcels[1]), "order0", "new"})
+    bus.async_listen.call_args.args[1](None)
+    transit.async_write_ha_state.assert_called_once()
+    assert transit.extra_state_attributes["parcels"] == [] and transit.native_value == 1
+    assert transit.extra_state_attributes["hidden_count"] == 1
+    assert sensors["pending_shipment"].extra_state_attributes["untracked_orders"] == []
+    visibility.hidden = frozenset()
+    assert len(transit.extra_state_attributes["parcels"]) == 1
+    entry.options["parcel_attributes"] = "masked"
+    masked = json.dumps(total.extra_state_attributes)
+    for token in ("item name", "private place", "timeline text", "example-code", "event text",
+                  "tracking_number\": \"EXAMPLE", "EXAMPLE00000001", "no tracking", "secret"):
+        assert token not in masked
+    for option in ("counts", "invalid", None):
+        entry.options["parcel_attributes"] = option
+        assert "parcels" not in total.extra_state_attributes
+    entry.options["parcel_attributes"] = "full"
+    coord.data = replace(data, parcels=[replace(parcels[1], canonical_status=m.ParcelStatus.DELIVERED)])
+    assert transit.extra_state_attributes["parcels"] == [] and transit.native_value == 0
+    assert sensors["completed"].native_value == 1
+    coord.data = replace(data, parcels=[replace(parcels[3], pickup_withheld=True)])
+    assert total.extra_state_attributes["parcels"][0]["pickup_code"] == ""
+    coord.data = replace(data, parcels=[replace(parcels[1], tracking_number=str(i)) for i in range(650)])
+    assert len(transit.extra_state_attributes["parcels"]) == 650
+    cache = MagicMock(service="test")
+    cache.cached.return_value = {"carrier": "Test", "timeline_source": "test", "timeline": [{"text": "cached"}]}
+    hass.data["guotrace"][s.DATA_COURIER] = cache
+    coord.data = replace(data, parcels=[replace(parcels[1], timeline=[])])
+    assert transit.extra_state_attributes["parcels"][0]["timeline"][0]["text"] == "cached"
+    cache.resolve.assert_not_called()
+    cache.cached.return_value = None
+    bus.async_listen.call_args.args[1](None)
+    assert transit.extra_state_attributes["parcels"][0]["timeline"] == []
+    coord.data = None
+    assert total.extra_state_attributes == {} and total.native_value is None

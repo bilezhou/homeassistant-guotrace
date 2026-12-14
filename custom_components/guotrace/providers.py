@@ -749,7 +749,7 @@ class PinduoduoClient(BaseProvider):
         else:
             missing.append("购物订单")
         # A failed station feed is never proof of an empty account.
-        if station_failure and (not complete_front or not recent):
+        if station_failure and not (parcels or pending or (complete_front and recent)):
             raise StationServiceUnavailable(
                 "拼多多驿站暂不可用（HTTP 424），订单页也未返回可核对的列表。"
                 "请先在官方订单页检查登录，必要时在原账号菜单选择重新配置。"

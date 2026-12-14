@@ -1208,3 +1208,17 @@ test("waiting without a returned ticket stays visible without inventing a code",
   view.setConfig({show_pickup:false});
   assert.ok(!view._renderParcel(waiting).includes("暂未获取取件码"));
 });
+
+test("account recovery offers admins one direct link, never exposes it in hidden alerts", () => {
+  const view = freshCard();
+  view.setConfig({warning_style:"full"});
+  const entries = [{entry_id:"demo",platform:"jd",unavailable:true,warning:"no data"}];
+  const target = 'href="/config/integrations/integration/guotrace"';
+  view._hass = {user:{is_admin:false}};
+  assert.ok(!view._warnings(entries,entries).includes(target));
+  view._hass.user.is_admin = true;
+  assert.ok(view._warnings(entries,entries).includes(target));
+  assert.ok(!view._warnings([{...entries[0],unavailable:false}],entries).includes(target));
+  view.setConfig({warning_style:"hidden"});
+  assert.equal(view._warnings(entries,entries),"");
+});

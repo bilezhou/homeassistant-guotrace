@@ -649,3 +649,16 @@ def test_pdd_station_dependency_rejects_false_empty_and_auth_bypass(modules):
         with pytest.raises(err):
             asyncio.run(pdd.async_fetch_snapshot("example",detail_limit=0))
         pdd._orders.assert_not_awaited()
+
+
+def test_pdd_active_order_survives_station_and_recent_tab_outage(modules):
+    pdd = modules.providers.PinduoduoClient(None, {"cookie": "PDDAccessToken=demo; pdd_user_id=1"})
+    pdd._session = SimpleNamespace(request=lambda *a, **k: MockResponse({}, status=424))
+    pdd._orders = AsyncMock(side_effect=[
+        [{"trackingNumber": "DEMO12345888", "orderSn": "demo-22",
+          "orderStatusPrompt": "待收货", "shippingTime": "1700000000"}],
+        [], modules.api.CainiaoConnectionError("temporary"),
+    ])
+    data = asyncio.run(pdd.async_fetch_snapshot("example", detail_limit=0))
+    assert data.partial and "424" in data.warning
+    assert [p.tracking_number for p in data.parcels] == ["DEMO12345888"]

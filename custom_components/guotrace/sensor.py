@@ -1,20 +1,26 @@
-"""Summary sensors for automation-friendly parcel counts."""
+"""Account-scoped parcel counts and optional, live-only automation details."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_INCLUDE_OTHER_SCOPES, DOMAIN, PLATFORM_CAINIAO, PLATFORM_JD, PLATFORM_TAOBAO
+from .const import (
+    CONF_INCLUDE_OTHER_SCOPES, CONF_PARCEL_ATTRIBUTES, DATA_COORDINATORS, DATA_COURIER, DOMAIN,
+    PLATFORM_CAINIAO, PLATFORM_JD, PLATFORM_TAOBAO,
+)
 from .coordinator import GuoTraceCoordinator
 from .entity import GuoTraceEntity
+from .models import Parcel, ParcelSnapshot, ParcelStatus, mask_tracking_number, status_groups
+from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, hidden_orders, shipment_key
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,6 +33,10 @@ class GuoTraceSensorDescription(SensorEntityDescription):
 SENSORS: tuple[GuoTraceSensorDescription, ...] = (
     GuoTraceSensorDescription(key="total", translation_key="total", count_key="total", icon="mdi:package-variant"),
     GuoTraceSensorDescription(key="active", translation_key="active", count_key="active", icon="mdi:truck-fast-outline"),
+    GuoTraceSensorDescription(
+        key="pending_shipment", translation_key="pending_shipment",
+        count_key="pending_shipment", icon="mdi:package-variant-closed",
+    ),
     GuoTraceSensorDescription(key="in_transit", translation_key="in_transit", count_key="in_transit", icon="mdi:truck-delivery-outline"),
     GuoTraceSensorDescription(key="out_for_delivery", translation_key="out_for_delivery", count_key="out_for_delivery", icon="mdi:truck-check-outline"),
     GuoTraceSensorDescription(key="ready_for_pickup", translation_key="ready_for_pickup", count_key="ready_for_pickup", icon="mdi:package-variant-closed-check"),
@@ -43,6 +53,131 @@ SENSORS: tuple[GuoTraceSensorDescription, ...] = (
 )
 
 
+def _image(value: str) -> str:
+    """Expose a product image without user info, signed query or fragment."""
+    try:
+        url = urlsplit(value)
+        if url.scheme == "https" and url.hostname and url.username is None:
+            return url._replace(query="", fragment="").geturl()
+    except ValueError:
+        pass
+    return ""
+
+
+def _parcel_detail(parcel: Parcel, mode: str) -> dict[str, Any]:
+    if mode == "full":
+        # Serialize the normalized model, never client/session objects or personal notes.
+        row = parcel.as_dict(include_sensitive=True)
+        row["image_url"] = _image(parcel.image_url)
+        if parcel.pickup_withheld or parcel.canonical_status != ParcelStatus.READY_FOR_PICKUP:
+            row["pickup_code"] = ""
+        row.setdefault("account_scope", "direct")
+        row.setdefault("order_time", "")
+        row.setdefault("timeline_source", "")
+        return row
+    # No free-form events or locations here. Even a single scan may contain a phone number.
+    return {
+        "parcel_id": parcel.parcel_id,
+        "source": parcel.source,
+        "account_scope": parcel.account_scope or "direct",
+        "carrier": parcel.carrier,
+        "masked_tracking_number": mask_tracking_number(parcel.tracking_number),
+        "canonical_status": parcel.canonical_status.value,
+        "latest_time": parcel.latest_time,
+        "signed_time": parcel.signed_time,
+        "order_time": parcel.order_time,
+    }
+
+
+class _AccountDetails:
+    """Build each row once per account snapshot and share it among matching sensors."""
+
+    def __init__(self, coordinator: GuoTraceCoordinator) -> None:
+        self.coordinator = coordinator
+        self.snapshot: ParcelSnapshot | None = None
+        self.signature: tuple = ()
+        self.groups: dict[str, list[dict[str, Any]]] = {}
+        self.hidden_counts: dict[str, int] = {}
+        self.orders: list[dict[str, str]] = []
+
+    def attributes(self, data: ParcelSnapshot, key: str) -> dict[str, Any]:
+        options = self.coordinator.entry.options
+        mode = options.get(CONF_PARCEL_ATTRIBUTES, "counts")
+        if mode not in ("masked", "full"):
+            return {"parcel_attributes": "counts"}
+        domain = self.coordinator.hass.data.get(DOMAIN, {})
+        visibility = domain.get(DATA_VISIBILITY)
+        hidden = visibility.hidden if visibility else frozenset()
+        include = options.get(CONF_INCLUDE_OTHER_SCOPES) is True
+        signature = (data.revision, mode, include, hidden)
+        if data is not self.snapshot or signature != self.signature:
+            linked = hidden_orders(domain.get(DATA_COORDINATORS, {}), hidden)
+            self._index(data, mode, include, hidden, set(linked))
+            self.snapshot, self.signature = data, signature
+        rows = self.groups.get(key, [])
+        result = {
+            "parcel_attributes": mode,
+            "parcel_schema": 1,
+            "parcels": rows,
+            "parcel_count": len(rows),
+            "hidden_count": self.hidden_counts.get(key, 0),
+        }
+        if key in ("total", "pending_shipment"):
+            orders = self.orders if key == "total" else [
+                order for order in self.orders if order["kind"] == "pending_shipment"
+            ]
+            result.update(untracked_orders=orders, untracked_count=len(orders))
+        return result
+
+    def _index(
+        self, data: ParcelSnapshot, mode: str, include: bool,
+        hidden: frozenset[str], linked: set[str],
+    ) -> None:
+        self.groups, self.hidden_counts, self.orders = {}, {}, []
+        courier = self.coordinator.hass.data.get(DOMAIN, {}).get(DATA_COURIER)
+        hidden_shipments = hidden.union(linked)
+        shipped = {p.order_key for p in data.parcels if p.order_key}
+        for parcel in data.parcels:
+            if not data.in_sensor_scope(parcel.account_scope, include):
+                continue
+            groups = status_groups(parcel.canonical_status)
+            if hidden and (parcel.order_key in hidden or shipment_key(parcel) in hidden_shipments):
+                for group in groups:
+                    self.hidden_counts[group] = self.hidden_counts.get(group, 0) + 1
+                continue
+            row = _parcel_detail(parcel, mode)
+            # Reuse the same cached fallback as the card. Reading a sensor never runs a query.
+            if mode == "full" and not row["timeline"] and courier and courier.service != "off":
+                extra = courier.cached(parcel)
+                if extra and extra.get("timeline"):
+                    row["timeline"] = extra["timeline"]
+                    row["timeline_source"] = extra["timeline_source"]
+                    row["carrier"] = row["carrier"] or extra["carrier"]
+            for group in groups:
+                self.groups.setdefault(group, []).append(row)
+        for order in data.untracked_orders:
+            order_key = order.get("order_key")
+            if order_key and (order_key in hidden or order_key in shipped):
+                continue
+            scope = order.get("account_scope") or "direct"
+            if not data.in_sensor_scope(scope, include):
+                continue
+            if order_key:
+                shipped.add(order_key)
+            info = {
+                "kind": order.get("kind", "order"),
+                "date": order.get("date", ""),
+                "source": order.get("source", data.platform),
+                "account_scope": scope,
+            }
+            if mode == "full":
+                info.update(
+                    title=order.get("title", ""), status=order.get("status", ""),
+                    image_url=_image(order.get("image_url", "")),
+                )
+            self.orders.append(info)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -51,24 +186,38 @@ async def async_setup_entry(
     """Set up summary sensors for one account."""
 
     coordinator: GuoTraceCoordinator = entry.runtime_data
-    async_add_entities(
-        GuoTraceSensor(coordinator, entry, description) for description in SENSORS
-    )
+    details = _AccountDetails(coordinator)
+    entities = [GuoTraceSensor(coordinator, entry, description, details) for description in SENSORS]
+    async_add_entities(entities)
+
+    @callback
+    def visibility_changed(_event) -> None:
+        # Update state immediately, without requesting a new provider sync or alert.
+        details.snapshot = None
+        for entity in entities:
+            if entity.hass is not None and entity.entity_description.count_key:
+                entity.async_write_ha_state()
+
+    if entry.options.get(CONF_PARCEL_ATTRIBUTES) in ("masked", "full"):
+        entry.async_on_unload(hass.bus.async_listen(EVENT_VISIBILITY, visibility_changed))
 
 
 class GuoTraceSensor(GuoTraceEntity, SensorEntity):
     """One count or diagnostic value from the latest fresh snapshot."""
 
     entity_description: GuoTraceSensorDescription
+    _unrecorded_attributes = frozenset({"parcels", "untracked_orders"})
 
     def __init__(
         self,
         coordinator: GuoTraceCoordinator,
         entry: ConfigEntry,
         description: GuoTraceSensorDescription,
+        details: _AccountDetails | None = None,
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
+        self._details = details or _AccountDetails(coordinator)
         self._attr_unique_id = f"{entry.data.get('account_id', entry.entry_id)}_{description.key}"
 
     @property
@@ -93,6 +242,8 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
             return {}
         return {
             "integration": DOMAIN,
+            **(self._details.attributes(data, self.entity_description.count_key)
+               if self.entity_description.count_key else {}),
             "entry_id": self.coordinator.entry.entry_id,
             "guotrace_entry_id": self.coordinator.entry.entry_id,
             "account_name": data.account_name,

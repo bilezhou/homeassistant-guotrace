@@ -75,6 +75,21 @@ async def main(directory: str) -> None:
             assert attrs["scope_ready_for_pickup"] == {"direct": 0, "linked": 1, "uncertain": 1}
             assert "EXAMPLE" not in str(attrs)
             assert vol.Schema(config_flow.GuoTraceOptionsFlow._lookup_options(selector_test))({}) == entry.options
+        # Check the public option values with real HA selectors and entities.
+        selector_test.config_entry.title = "demo"
+        selector_test.async_show_form = lambda **kw: kw
+        selector_test._lookup_options = lambda: config_flow.GuoTraceOptionsFlow._lookup_options(selector_test)
+        form = await config_flow.GuoTraceOptionsFlow.async_step_init(selector_test)
+        assert form["data_schema"]({})["parcel_attributes"] == "counts"
+        coord.hass = hass
+        entry.options = form["data_schema"]({"parcel_attributes": "full", "include_other_scopes": True})
+        pickup = entities["ready_for_pickup"]
+        attrs = pickup.extra_state_attributes
+        assert len(attrs["parcels"]) == pickup.native_value == 2
+        assert {r["tracking_number"] for r in attrs["parcels"]} == {p.tracking_number for p in packages}
+        assert {"parcels", "untracked_orders"} <= pickup._unrecorded_attributes
+        entry.options = form["data_schema"]({"parcel_attributes": "masked", "include_other_scopes": True})
+        assert all("tracking_number" not in r for r in pickup.extra_state_attributes["parcels"])
     from custom_components.guotrace.courier import CourierFallback
     courier = CourierFallback(hass)
     hass.data.setdefault("guotrace", {})["courier"] = courier

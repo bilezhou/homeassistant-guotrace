@@ -10,7 +10,7 @@
 
 1. 已安装 HACS 的用户点[添加裹迹仓库](https://my.home-assistant.io/redirect/hacs_repository/?owner=bilezhou&repository=homeassistant-guotrace&category=integration)，确认后在 HACS 搜索 `GuoTrace` 并**下载**。首次使用 My Home Assistant 时填写平时访问自己 HA 的地址。按钮打不开或没有安装 HACS 时，见[手动安装](#手动安装)。
 2. 备份配置，在方便短暂停止自动化时重启 Home Assistant。服务恢复后点[添加裹迹集成](https://my.home-assistant.io/redirect/config_flow_start/?domain=guotrace)，也可以在 **设置 → 设备与服务 → 添加集成** 搜索「裹迹」。
-3. 选择平台，给账号起名，例如「日常」。推荐在自己的可信 HA 内导入 Cookie，丰巢使用短信。扫码仅供实验。[按平台查看登录步骤](troubleshooting.md#登录方式怎么选)
+3. 选择平台，昵称可留空。点「快捷登录」打开官网，按当前平台提示复制 Cookie，回到自己的可信 HA 粘贴并提交。丰巢直接用短信，扫码仅供实验。[按平台查看登录步骤](troubleshooting.md#登录方式怎么选)
 4. 需要第二个账号时再次添加裹迹，使用另一个昵称，例如「家庭」。重新认证已有账号时保持原账号即可。
 
 ## 手动安装
