@@ -146,10 +146,23 @@ def _flow_error(error: Exception) -> str:
     return "unknown"
 
 
+def _import_error(platform: str, error: Exception) -> str:
+    key = _flow_error(error)
+    if key == "invalid_auth" and isinstance(error, CainiaoAuthError):
+        if platform == PLATFORM_JD:
+            return "web_jd_rejected"
+        if platform in (PLATFORM_TAOBAO, PLATFORM_CAINIAO):
+            return "web_taobao_rejected"
+    return key
+
+
 def _credential_data(platform: str, user_input: dict[str, Any]) -> dict[str, Any]:
     """Normalize form fields without persisting transient values."""
 
-    value = manual_cookie(str(user_input.get(CONF_COOKIE, "")))
+    raw = str(user_input.get(CONF_COOKIE, ""))
+    if platform in (PLATFORM_JD, PLATFORM_TAOBAO, PLATFORM_CAINIAO):
+        return import_session(platform, raw)
+    value = manual_cookie(raw)
     if platform == PLATFORM_PDD:
         if not value.startswith("PDDAccessToken=") and ";" not in value and "=" not in value.rstrip("="):
             return {CONF_ACCESS_TOKEN: value}
@@ -234,7 +247,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         self._platform, self._account_name, credentials
                     )
                 except Exception as err:
-                    errors["base"] = _flow_error(err)
+                    errors["base"] = _import_error(self._platform, err)
         return self.async_show_form(
             step_id="web_login",
             data_schema=vol.Schema({
@@ -464,15 +477,17 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._phones = str(user_input.get(CONF_PHONE_NUMBERS, self._phones)).strip()
             if str(user_input.get(CONF_COOKIE) or "").strip():
                 # Never fall through to a QR request on invalid credentials.
+                parsed = False
                 try:
                     credentials = _credential_data(self._platform, user_input)
+                    parsed = True
                     if self._reauth_entry is not None:
                         return await self._async_finish_reauth(credentials)
                     return await self._async_create_provider_entry(
                         self._platform, self._account_name, credentials
                     )
                 except Exception as err:
-                    errors["base"] = _flow_error(err)
+                    errors["base"] = _import_error(self._platform, err) if parsed else _flow_error(err)
                     if errors["base"] == "unknown":
                         _LOGGER.warning("GuoTrace validation failed (%s)", type(err).__name__)
             elif self._platform in _QR_PLATFORMS and user_input.get("use_experimental_qr"):

@@ -1436,3 +1436,98 @@ async def test_pdd_untracked_history_is_not_pending(runtime):
     await runtime.websocket.websocket_packages(hass, conn, {"id": 1, "summary_only": True})
     assert conn.send_result.call_args.args[1]["pending_orders"] == 1
     assert "closed" not in json.dumps(conn.send_result.call_args.args[1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+async def test_pdd_confirmed_station_event_updates_active_counts(runtime, monkeypatch, manual):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    row = pdd.data.parcels[0]
+    row.canonical_status = runtime.models.ParcelStatus.IN_TRANSIT
+    row.latest_event, row.raw_status, row.pickup_code = "待收货", "运输中", ""
+    row.latest_time = "2026-12-11T09:00:00+08:00"
+    detail = clients["cn"].async_shipping_detail.return_value
+    detail["timeline"] = [
+        runtime.models.TrackingEvent(text="已送达菜鸟驿站，请取件",time="2026-12-11T12:00:00+08:00"),
+        runtime.models.TrackingEvent(text="已揽收",time="2026-12-11T08:00:00+08:00"),
+    ]
+    if manual:
+        pdd.async_set_updated_data = MagicMock(side_effect=lambda value:setattr(pdd, "data", value))
+        result = await pdd.async_timeline(row.parcel_id)
+        assert result["timeline_source"] == "cainiao"
+    else:
+        assert await pdd.supplement.enrich(pdd.data, 2)
+    new = pdd.data.parcels[0]
+    assert pdd.data.counts["ready_for_pickup"] == 1 and not pdd.data.counts["in_transit"]
+    assert new.source=="pdd" and not new.pickup_code and new.title==row.title
+    assert new.parcel_id == row.parcel_id and new.timeline_source == "cainiao"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,event,stamp", [
+    ("delivered", "已送达菜鸟驿站，请取件", "2026-12-14"),
+    ("in_transit", "已送达菜鸟驿站，请取件", "2026-12-10"),
+    ("out_for_delivery", "正在派送，预计送达驿站", "2026-12-14"),
+    ("in_transit", "到达分拨中心", "2026-12-14"),
+    ("in_transit", "驿站尚未入库，请勿前往", "2026-12-14"),
+    ("in_transit", "已送达菜鸟驿站，请取件", ""),
+    ("in_transit", "已在驿站完成取件，您已取件", "2026-12-14"),
+])
+async def test_pdd_no_false_station_promotion(runtime,monkeypatch,status,event,stamp):
+    pdd,clients,_=paired_accounts(runtime,monkeypatch)
+    row=pdd.data.parcels[0]
+    row.canonical_status=runtime.models.ParcelStatus(status)
+    row.latest_event, row.latest_time, row.pickup_code = "待收货","2026-12-13",""
+    clients["cn"].async_shipping_detail.return_value["timeline"]=[runtime.models.TrackingEvent(text=event,time=stamp)]
+    await pdd.supplement.enrich(pdd.data,1)
+    assert not pdd.data.counts["ready_for_pickup"] and not row.pickup_code
+    assert row.canonical_status.value==status
+
+
+
+def test_dedup_prefers_waiting_record_with_code_without_transferring_ownership(runtime):
+    base = {"tracking_number": "DEMO12345678", "canonical_status": "ready_for_pickup"}
+    a = dict(base, _entry_id="a", timeline=[{}, {}, {}])
+    b = dict(base, _entry_id="b", pickup_code="A-43")
+    for rows in ([a, b], [b, a]):
+        winner, = runtime.websocket._deduplicate([r.copy() for r in rows])
+        assert winner["entry_id"] == "b" and winner["pickup_code"] == "A-43"
+        closed, = runtime.websocket._deduplicate([dict(a, canonical_status="picked_up"), b.copy()])
+        assert not closed.get("pickup_code") and closed["entry_id"] == "a"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["taobao", "cainiao"])
+async def test_waiting_detail_no_timeline_can_supply_code_to_same_snapshot_only(runtime, platform):
+    entry = SimpleNamespace(title="demo", data={"platform": platform, "cookie": "unb=demo"},
+                            options={}, async_on_unload=MagicMock())
+    coord = runtime.GuoTraceCoordinator(SimpleNamespace(), entry)
+    coord.data = snapshot(runtime, "current", "ready_for_pickup")
+    coord.async_set_updated_data = MagicMock(side_effect=lambda data: setattr(coord, "data", data))
+    p = coord.data.parcels[0]
+    p.source, p.raw_status, p.pickup_code = platform, "待取件", ""
+    client = getattr(coord.client, "_cainiao", coord.client)
+    client._async_detail = AsyncMock(return_value={"mail_no": p.tracking_number, "pickup_code": "B-842"})
+    result = await coord.async_timeline(p.parcel_id)
+    assert result["pickup_available"] and "B-842" not in str(result)
+    assert coord.data.parcels[0].as_dict()["pickup_code"] == "B-842"
+
+
+@pytest.mark.asyncio
+async def test_pdd_history_ref_retained_for_station_duplicate(runtime):
+    pdd = runtime.providers.PinduoduoClient(None, {"cookie": "PDDAccessToken=demo; pdd_user_id=2"})
+    tracking = "TEST12345678"
+    pdd._orders = AsyncMock(return_value=[])
+    pdd._call = AsyncMock(side_effect=[
+        {"success": True, "result": {"combine_list": [{"list": [{"tracking_number": tracking}]}]}},
+        {}, {"data": {"result": {"shipping": {"tracking_number": tracking, "track_list": [
+            {"track_info": "second account trace"}]}}}},
+    ])
+    snap = await pdd.async_fetch_snapshot("sample", detail_limit=0)
+    row = {"trackingNumber": tracking, "orderSn": "123-456", "shippingTime": "1720000000"}
+    records = pdd._index_orders([row], "sample")
+    ref = runtime.providers._OrderLookup.from_row(row)
+    pdd.accept_history("complete", 2, records, {pdd._order_key(row): ref})
+    assert len(pdd.with_history(snap).parcels) == 1
+    assert (await pdd.async_timeline(tracking))[0].text == "second account trace"
+    assert pdd._call.call_args.args[1]["order_sn"] == "123-456"

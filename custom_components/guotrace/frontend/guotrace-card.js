@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.2";
+const CARD_VERSION = "0.9.3";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1867,8 +1867,9 @@ class GuoTraceCard extends HTMLElement {
     const latestTimeBlock = this._config.show_latest_time && latestTime
       ? `<time class="latest-time" datetime="${new Date(latestTime).toISOString()}" title="${timeLabel} ${escapeHTML(new Date(latestTime).toLocaleString("zh-CN", {hour12:false}))}">${escapeHTML(formatDateTime(latestTime))}</time>`
       : "";
-    const pickup = this._config.show_pickup && status !== "delivered" && (station || pickupCode)
-      ? `<div class="pickup"><span class="pickup-icon" aria-hidden="true">⌂</span><span>${station ? escapeHTML(station) : "待取包裹"}</span>${pickupCode ? `<button class="copy-pickup" type="button" aria-label="取件码 ${escapeHTML(pickupCode)}" title="复制取件码"><strong>${escapeHTML(pickupCode)}</strong></button>` : ""}</div>`
+    const waiting = status === "ready_for_pickup";
+    const pickup = this._config.show_pickup && (waiting || (station && !["delivered", "exception"].includes(status)))
+      ? `<div class="pickup"><span class="pickup-icon" aria-hidden="true">⌂</span><span>${station ? escapeHTML(station) : "待取包裹"}</span>${waiting && pickupCode ? `<button class="copy-pickup" type="button" aria-label="取件码 ${escapeHTML(pickupCode)}" title="复制取件码"><strong>${escapeHTML(pickupCode)}</strong></button>` : waiting ? "<small>暂未获取取件码，请查看驿站通知或官方 App</small>" : ""}</div>`
       : "";
     const latestEvent = this._config.show_event
       ? `<p class="latest-event">${escapeHTML(latest)}${this._config.show_location && location ? `<small>${escapeHTML(location)}</small>` : ""}</p>`
@@ -2261,6 +2262,14 @@ class GuoTraceCard extends HTMLElement {
     }
     if (this._dialog !== dialog || !dialog.open) return;
     const recipientSigned = result?.completion_status === "delivered";
+    if ((result?.pickup_available || result?.station_arrival) && result.timeline_source !== "matched") {
+      this._pendingRender = true;
+      this._reloadSnapshot();
+      const hint = dialog.querySelector(".pickup small");
+      if (hint && result.pickup_available) hint.textContent = "已获取取件码，返回列表查看";
+      const label = dialog.querySelector(".status-label");
+      if (label && result.station_arrival) label.textContent = "待取件";
+    }
     if ((result?.pickup_confirmed || recipientSigned) && result.timeline_source !== "matched") {
       dialog.querySelector(".pickup")?.remove();
       const status = dialog.querySelector(".status-label");
@@ -2801,6 +2810,8 @@ class GuoTraceCard extends HTMLElement {
       .eta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gt-accent); font-size: calc(11px * var(--gt-font-scale)); }
       .pickup { margin-top: 9px; min-height: 34px; display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 10px; color: var(--primary-text-color); background: var(--gt-accent-soft); font-size: 12px; }
       .pickup-icon { color: var(--gt-accent); font-weight: 800; }
+      .pickup { flex-wrap:wrap; }
+      .pickup small { flex-basis:100%; color:var(--secondary-text-color); line-height:1.5; font-size:12px; }
       .pickup span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pickup strong { margin-left: auto; color: var(--gt-accent); font-size: 16px; letter-spacing: .08em; white-space: nowrap; }
       .copy-pickup { position:relative;z-index:2;cursor:pointer;border:0;background:none;margin-left:auto;padding:3px;user-select:text;max-width:100%; }

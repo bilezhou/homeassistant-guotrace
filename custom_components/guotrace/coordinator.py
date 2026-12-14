@@ -48,7 +48,7 @@ from .const import (
 from .follows import DATA_FOLLOWS, can_follow
 from .models import ParcelSnapshot, ParcelStatus
 from .providers import ParcelProvider, PinduoduoClient, create_provider_client
-from .supplement import PddSupplement
+from .supplement import PddSupplement, station_arrival
 from .visibility import DATA_VISIBILITY, hidden_orders
 
 _LOGGER = logging.getLogger(__name__)
@@ -187,9 +187,13 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             self._next_lookup = now + 1
             failed = False
             no_trace = False
+            code = ""
             try:
                 async with asyncio.timeout(18):
-                    events = await self.client.async_timeline(parcel.tracking_number)
+                    if recheck_pickup and not parcel.pickup_code:
+                        events, code = await self.client.async_pickup_detail(parcel)
+                    else:
+                        events = await self.client.async_timeline(parcel.tracking_number)
             except CainiaoVerificationRequired:
                 return {"state": "verification"}
             except CainiaoAuthError:
@@ -216,6 +220,11 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                     else:
                         supplement["completion_status"] = updated.canonical_status.value
                         supplement["completion_time"] = updated.signed_time
+            if code and not supplement and any(p is parcel for p in self.data.parcels):
+                parcels = [replace(p, pickup_code=code) if p is parcel else p for p in self.data.parcels]
+                self._revision += 1
+                self.async_set_updated_data(replace(self.data, parcels=parcels, revision=self._revision))
+                supplement["pickup_available"] = True
             if not supplement and len(events or []) < 2:
                 extra = await self.supplement.lookup(parcel)
                 if self._unloaded:
@@ -227,6 +236,17 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                     return {"state": "unavailable"}
             if events is None:
                 return {"state": "unsupported"}
+            if self.platform == PLATFORM_PDD and self.last_update_success:
+                if updated := station_arrival(parcel, events, paired=bool(supplement)):
+                    supplement["station_arrival"] = True
+                    parcels = [updated if p is parcel else p for p in self.data.parcels]
+                    if self._recent_snapshot is not None:
+                        recent = self._recent_snapshot
+                        self._recent_snapshot = replace(recent, parcels=[
+                            updated if p.parcel_id == updated.parcel_id else p for p in recent.parcels
+                        ])
+                    self._revision += 1
+                    self.async_set_updated_data(replace(self.data, parcels=parcels, revision=self._revision))
             result = {
                 "state": "ready" if events else ("no_trace" if no_trace else "empty"),
                 "timeline": [event.as_dict() for event in events],
@@ -284,6 +304,9 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 return
             self._revision += 1
             updated = client.with_history(self._recent_snapshot)
+            await self.supplement.enrich(updated, 0)
+            if self._unloaded:
+                return
             # Background pagination is not a batch of newly arrived parcels.
             self.parcel_changes.compare(updated, baseline=True)
             self.async_set_updated_data(replace(updated, revision=self._revision))
@@ -324,11 +347,11 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             else:
                 self._jd_valid_until = monotonic() + 3600
         limit = int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT))
-        await self.supplement.enrich(snapshot, limit)
         if isinstance(self.client, PinduoduoClient):
             self._recent_snapshot = snapshot
             self._schedule_history(self.client)
             snapshot = self.client.with_history(snapshot)
+        await self.supplement.enrich(snapshot, limit)
         self._timeline_cache.clear()
         self._revision += 1
         notice = snapshot.coverage_notice(self.data)

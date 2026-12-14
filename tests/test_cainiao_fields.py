@@ -336,3 +336,39 @@ def test_receiver_markers_stay_local_across_pages_and_are_not_reused(client):
     ]}})
     fresh = asyncio.run(client.async_fetch_snapshot("test", detail_limit=0))
     assert [p.account_scope for p in fresh.parcels] == ["linked", "linked", "direct"]
+
+
+
+@pytest.mark.parametrize("key", ["pickupCode", "pickUpCode", "stationOrderPickUpCode", "pickup_code"])
+def test_code_after_placeholder_and_no_account_auth_value(client, key):
+    raw = {"mailNo": "SAMPLE123456", "packageStation": {"authCode": "NEED_SMS", "showPickupCode": True},
+           "authCode": "not-a-parcel-field", "feature": {key: "B-4-2233"}}
+    parcel = client._parse_package(raw, "example")
+    assert parcel.as_dict()["pickup_code"] == "B-4-2233"
+    assert not parcel.as_dict(include_sensitive=False)["pickup_code"]
+    raw["feature"][key] = "****"
+    assert not client._parse_package(raw, "example").pickup_code
+
+
+def test_pickup_detail_binds_to_waybill_and_does_not_reuse_hidden_or_cached_code(client):
+    waybill = "SAMPLE123456"
+    raw = {"mailNo": waybill, "lastLogisticDetail": "已放入驿站，等待取件"}
+    parcel = client._parse_package(raw, "demo")
+    payload = {"data": {"result": [
+        {"mailNo": "OTHER999999", "pickupCode": "OTHER"},
+        {"mailNo": waybill, "package_station": {"pickup_code": "A-923", "point_name": "测试站"}},
+    ]}}
+    detail = client._parse_detail(payload, waybill)
+    assert client._parse_detail(payload, "MISSING123") == {}
+    client._apply_detail(parcel, detail, cached=True)
+    assert not parcel.pickup_code
+    client._apply_detail(parcel, detail)
+    assert parcel.as_dict()["pickup_code"] == "A-923" and parcel.pickup_station == "测试站"
+    hidden = client._parse_package({**raw, "showPickupCode": False}, "demo")
+    client._apply_detail(hidden, detail)
+    assert not hidden.pickup_code
+    other = client._parse_package({**raw, "mailNo": "OTHER999999"}, "demo")
+    client._apply_detail(other, detail)
+    assert not other.pickup_code
+    client._async_detail = AsyncMock(return_value=detail)
+    assert "pickup_code" not in asyncio.run(client.async_shipping_detail(waybill))

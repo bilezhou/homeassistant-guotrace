@@ -24,7 +24,7 @@
           "use_web_login": "官网登录并快捷导入"
         },
         "data_description": {
-          "cookie": "可粘贴 Cookie 请求头或完整值。拼多多单独填令牌只能查询驿站。小米需同一次登录的 cUserId 和 assistant_serviceToken 或 serviceToken。",
+          "cookie": "可粘贴 Cookie 请求头或完整值。淘宝、菜鸟和京东也可粘贴对应官网单条请求的 cURL 文本。拼多多单独填令牌只能查询驿站。小米需同一次登录的 cUserId 和 assistant_serviceToken 或 serviceToken。",
           "phone_numbers": "多个手机号用逗号分隔；仅填写本人账号已绑定号码",
           "use_experimental_qr": "扫码可能过期或需要额外验证，失败后可直接切回 Cookie 登录。",
           "use_web_login": "查看如何从京东或拼多多的订单页复制请求并粘贴导入。"
@@ -63,7 +63,7 @@
           "use_web_login": "官网登录并快捷导入"
         },
         "data_description": {
-          "cookie": "可粘贴 Cookie 请求头或完整值。拼多多单独填令牌只能查询驿站。小米需同一次登录的 cUserId 和 assistant_serviceToken 或 serviceToken。",
+          "cookie": "可粘贴 Cookie 请求头或完整值。淘宝、菜鸟和京东也可粘贴对应官网单条请求的 cURL 文本。拼多多单独填令牌只能查询驿站。小米需同一次登录的 cUserId 和 assistant_serviceToken 或 serviceToken。",
           "use_experimental_qr": "扫码可能过期或需要额外验证，失败后可直接切回 Cookie 登录。",
           "use_web_login": "查看如何从京东或拼多多的订单页复制请求并粘贴导入。"
         }
@@ -124,6 +124,10 @@
       "web_missing_session": "请粘贴订单页 Cookie 或单条订单请求，长度不超过 65536 个字符。",
       "web_wrong_site": "请求地址与当前平台不匹配。请在所选平台的官方 HTTPS 订单页重新复制。",
       "web_no_cookie": "没有读到登录信息。请先确认能看到订单，刷新后在订单页「文档」请求的「请求标头」中复制 Cookie 的值。",
+      "web_taobao_incomplete": "没读到淘宝登录字段。请用电脑登录淘宝，打开能显示本人包裹的物流页，刷新后复制该页请求标头中的完整 Cookie。",
+      "web_mixed_accounts": "同一条请求里出现不同的京东账号。请只保留一个登录账号，刷新订单页后重新复制。",
+      "web_taobao_rejected": "已识别 Cookie，但菜鸟未接受本次会话。请确认淘宝物流页能打开本人包裹，完成网页验证后重新复制。",
+      "web_jd_rejected": "已识别京东登录字段，但订单页没有接受本次会话。请在原浏览器打开我的订单，完成验证并重新复制。如仍失败，可换用另一端的完整 Cookie。",
       "web_jd_incomplete": "京东登录信息不完整。请复制订单页完整 Cookie。裹迹识别电脑版需要 thor 和 pin，手机版需要 pt_key 和 pt_pin。",
       "web_pdd_incomplete": "拼多多登录信息不完整。请检查订单页 Cookie 是否含 PDDAccessToken，切勿把它发给他人。",
       "qr_parcel_token_failed": "淘宝已确认扫码，菜鸟包裹服务未能更新令牌。请稍后再试或使用手动导入。已能同步的账号无需删除。 建议改用 Cookie 登录。",

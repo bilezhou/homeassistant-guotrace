@@ -1196,3 +1196,15 @@ test("automation IDs are account-specific and only available to admins on direct
   assert.equal(v._automationId({...row,tracking_number:""}),"");
   assert.ok(!v._automationId({...row,linked_accounts:[{entry_id:"a"},{entry_id:"b"}]}).includes(row.parcel_id));
 });
+
+
+
+test("waiting without a returned ticket stays visible without inventing a code", () => {
+  const view = freshCard();
+  view.setConfig({});
+  const waiting = {canonical_status:"ready_for_pickup"};
+  assert.match(view._renderParcel(waiting), /暂未获取取件码/);
+  assert.ok(!view._renderParcel({...waiting,canonical_status:"picked_up",pickup_code:"oldticket"}).includes("oldticket"));
+  view.setConfig({show_pickup:false});
+  assert.ok(!view._renderParcel(waiting).includes("暂未获取取件码"));
+});

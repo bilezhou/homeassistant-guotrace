@@ -21,7 +21,7 @@ from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 from .visibility import hidden_orders as _hidden_orders
 
 
-def _completeness(package: dict[str, Any]) -> tuple[int, int, int]:
+def _completeness(package: dict[str, Any]) -> tuple[int, bool, int, int]:
     status_weight = {
         "picked_up": 9,
         "delivered": 8,
@@ -36,6 +36,7 @@ def _completeness(package: dict[str, Any]) -> tuple[int, int, int]:
     }.get(str(package.get("canonical_status")), 0)
     return (
         status_weight,
+        package.get("canonical_status") == "ready_for_pickup" and bool(package.get("pickup_code")),
         len(package.get("timeline") or []),
         sum(
             bool(package.get(key))
@@ -91,7 +92,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             merged[key] = target = replacement
         else:
             for field, value in source.items():
-                if not target.get(field) and value:
+                if field not in {"pickup_code", "pickup_station"} and not target.get(field) and value:
                     target[field] = value
     return list(merged.values())
 

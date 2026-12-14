@@ -588,3 +588,21 @@ def test_jd_dynamic_shell_recovers_and_respects_login_check(modules, monkeypatch
                   modules.api.CainiaoRateLimitError, modules.api.CainiaoVerificationRequired):
         with pytest.raises(error):
             read()
+
+
+def test_pdd_station_explicit_fields_and_embedded_events(modules):
+    client = modules.providers.PinduoduoClient(None, {"cookie":"PDDAccessToken=example; pdd_user_id=123"})
+    station={"combineTrackList":[
+        {"trackingNumber":"TEST1234561","pickup_code":"7-2-3","stationName":"测试驿站"},
+        {"trackingNumber":"TEST1234562","pickCode":"***","statusDesc":"待取件"},
+        {"trackingNumber":"TEST1234563","pickupCode":"TEST1234563","statusDesc":"已取件"},
+    ]}
+    client._call = AsyncMock(return_value={"success":True, "result":{"combineList":[station]}})
+    client._orders = AsyncMock(return_value=[{
+        "trackingNumber":"TEST1234564","orderStatusPrompt":"待收货","shippingTime":"1790000000",
+        "track_list":[{"track_info":"已暂存于快递柜，请取件","time":"1790000010"}],
+    }])
+    snap=asyncio.run(client.async_fetch_snapshot("demo",detail_limit=0))
+    assert snap.counts["ready_for_pickup"]==3
+    assert [p.pickup_code for p in snap.parcels]==["7-2-3","","",""]
+    assert snap.parcels[0].pickup_station=="测试驿站"

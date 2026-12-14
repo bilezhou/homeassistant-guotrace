@@ -252,9 +252,49 @@ def _pickup_code(value: str, tracking_number: str = "") -> str:
         return ""
     if tracking_number and code.casefold() == tracking_number.casefold():
         return ""
-    if len(code) > 32:
+    if len(code) > 32 or re.search(r"[*＊•\r\n]|请查看|暂无|查看取件码|验证码|待生成", code):
         return ""
     return code
+
+
+_MAIL_KEYS = ("mailNo", "mail_no", "waybillNo", "trackingNumber", "tracking_number")
+_PICKUP_KEYS = (
+    "stationOrderPickUpCode", "stationOrderPickupCode", "station_order_pick_up_code",
+    "pickUpCode", "pickupCode", "pickup_code", "pick_code", "pickCode", "take_code",
+)
+
+
+def _pickup_withheld(row: dict[str, Any]) -> bool:
+    return any(
+        _first(part, ("showPickupCode", "showPickUpCode")).lower() in {"0", "false"}
+        for part in (row, *(_mapping(row.get(key)) for key in (
+            "packageStation", "package_station", "stationInfo", "pickupInfo", "pickUpInfo",
+            "feature", "featureObj",
+        )))
+    )
+
+
+def _station_fields(row: dict[str, Any], tracking: str) -> tuple[str, str]:
+    """Read only this shipment's advertised pickup fields, never a login authCode."""
+    station_keys = ("packageStation", "package_station", "stationInfo", "pickupInfo", "pickUpInfo")
+    parts = [(_mapping(row.get(k)), True) for k in station_keys]
+    parts.extend((_mapping(row.get(k)), False) for k in ("feature", "featureObj"))
+    parts.append((row, False))
+    code = station = ""
+    for part, is_station in parts:
+        number = _first(part, _MAIL_KEYS)
+        if not part or (number and number.upper() != tracking.upper()):
+            continue
+        if is_station:
+            station = station or _first(part, ("pointName", "point_name", "stationName", "station_name", "name"))
+        keys = (*_PICKUP_KEYS, "authCode", "auth_code", "showPickupCode") if is_station else _PICKUP_KEYS
+        for key in keys:
+            candidate = _first(part, (key,))
+            if candidate == "1" and key == "showPickupCode":
+                continue
+            if not code and (value := _pickup_code(candidate, tracking)):
+                code = value
+    return ("" if _pickup_withheld(row) else code), station
 
 
 def _parse_datetime(value: str, *, default_tz: timezone = timezone.utc) -> datetime | None:
@@ -596,7 +636,7 @@ class CainiaoClient:
             or tracking in {_first(raw, ("tradeId",)), _first(raw, ("orderId",))}
         ):
             return None
-        station = _mapping(raw.get("packageStation"))
+        code, station_name = _station_fields(raw, tracking)
         feature = _mapping(raw.get("feature"))
         items = _list(raw.get("packageItem"))
         first_item = items[0] if items else {}
@@ -620,11 +660,6 @@ class CainiaoClient:
         carrier_code = _first(raw, ("partnerCode", "tpCode", "cpCode", "companyCode")) or _first(carrier_info, ("cpCode", "code"))
         title = _first(feature, ("recommendPackageTitle", "recommend_package_title")) or _first(
             first_item, ("itemTitle", "item_title", "goodsName", "title")
-        )
-        code = _pickup_code(
-            _first(station, ("authCode", "auth_code", "showPickupCode", "pickUpCode", "pickupCode"))
-            or _first(feature, ("stationOrderPickUpCode", "station_order_pick_up_code")),
-            tracking,
         )
         status = _cainiao_status(raw)
         latest = _first(raw, ("lastLogisticDetail", "latestTrace", "latestDesc", "structureLogisticDetail", "latestStatus"))
@@ -652,7 +687,8 @@ class CainiaoClient:
             or _first(dynamic, ("estimatedDelivery", "estimateTime", "eta", "promiseTime")),
             signed_time=signed_time,
             pickup_code=code,
-            pickup_station=_first(station, ("pointName", "point_name", "stationName", "name")),
+            pickup_station=station_name,
+            pickup_withheld=_pickup_withheld(raw),
             first_seen_at=_cainiao_time(raw, ("logisticsGmtCreated", "createTime", "gmtCreate")),
             last_seen_at=datetime.now(timezone.utc).isoformat(),
         )
@@ -660,24 +696,39 @@ class CainiaoClient:
         return parcel
 
     @staticmethod
-    def _parse_detail(root: dict[str, Any]) -> dict[str, Any]:
+    def _parse_detail(root: dict[str, Any], tracking: str = "") -> dict[str, Any]:
         data = _mapping(root.get("data"))
         payload = _mapping(data.get("data")) or data
         containers: list[dict[str, Any]] = []
         result_list = _list(payload.get("result"))
-        if result_list:
+        if len(result_list) > 1:
+            matches = [row for row in result_list if tracking and _first(row, _MAIL_KEYS).upper() == tracking.upper()]
+            if len(matches) != 1:
+                return {}
+            containers.append(matches[0])
+        elif result_list:
             containers.append(result_list[0])
         result_mapping = _mapping(payload.get("result"))
         if result_mapping:
             containers.append(result_mapping)
-        containers.extend((payload, data))
+        if len(result_list) <= 1:
+            containers.extend((payload, data))
+        numbers = {_first(row, _MAIL_KEYS).upper() for row in containers} - {""}
+        if len(numbers) > 1 or (tracking and numbers and tracking.upper() not in numbers):
+            return {}
+        mail_no = next(iter(numbers), "")
+        code = station = ""
+        if mail_no and not any(_pickup_withheld(row) for row in containers):
+            for row in containers:
+                value, name = _station_fields(row, mail_no)
+                code = code or value
+                station = station or name
         carriers = list(containers)
         for container in containers:
             companies = _list(container.get("companyList"))
-            mail_no = _first(container, ("mailNo",))
             carriers.extend(
                 row for row in companies
-                if len(companies) == 1 or (mail_no and row.get("mailNo") == mail_no)
+                if len(companies) == 1 or (mail_no and _first(row, _MAIL_KEYS).upper() == mail_no)
             )
         company = next(
             (
@@ -729,7 +780,9 @@ class CainiaoClient:
             if signed:
                 signed_time = signed.time
         return {
-            "mail_no": next((v for row in containers if (v := _first(row, ("mailNo", "mail_no", "waybillNo")))), ""),
+            "mail_no": mail_no,
+            "pickup_code": code,
+            "pickup_station": station,
             "carrier": company,
             "carrier_code": carrier_code,
             "timeline": timeline,
@@ -741,6 +794,22 @@ class CainiaoClient:
             ),
             "signed_time": signed_time,
         }
+
+    async def async_pickup_detail(self, parcel: Parcel) -> tuple[list[TrackingEvent], str]:
+        """Return a code only for the selected waybill in its own account."""
+        detail = await self._async_detail(parcel.tracking_number)
+        number = str(detail.get("mail_no") or "").upper()
+        if number and number != parcel.tracking_number.upper():
+            return [], ""
+        events = detail.get("timeline") or []
+        if not number or parcel.pickup_withheld or parcel.pickup_code:
+            return events, ""
+        latest = newest_event(events)
+        listed = _parse_datetime(parcel.latest_time)
+        traced = _parse_datetime(latest.time) if latest else None
+        if latest and (not traced or (listed and traced < listed) or _recipient_signature(latest.text)):
+            return events, ""
+        return events, _pickup_code(str(detail.get("pickup_code") or ""), number)
 
     async def async_timeline(self, tracking_number: str) -> list[TrackingEvent]:
         """Read a selected shipment after checking its waybill."""
@@ -782,7 +851,7 @@ class CainiaoClient:
         first: dict[str, Any] = {}
         try:
             primary = await self._async_call(MTOP_DETAIL_API, {"mailNo": tracking_number})
-            first = self._parse_detail(primary)
+            first = self._parse_detail(primary, tracking_number)
             if first.get("timeline"):
                 return first
         except (CainiaoAuthError, CainiaoVerificationRequired, CainiaoRateLimitError):
@@ -819,7 +888,7 @@ class CainiaoClient:
                     "ignoreInvalidNode": True,
                 },
             )
-            second = self._parse_detail(alternate)
+            second = self._parse_detail(alternate, tracking_number)
             for key, value in first.items():
                 if not second.get(key) and value:
                     second[key] = value
@@ -831,6 +900,9 @@ class CainiaoClient:
 
     @staticmethod
     def _apply_detail(parcel: Parcel, detail: dict[str, Any], *, cached: bool = False) -> None:
+        number = str(detail.get("mail_no") or "").upper()
+        if number and number != parcel.tracking_number.upper():
+            return
         parcel.carrier = parcel.carrier or str(detail.get("carrier") or "")
         parcel.carrier_code = parcel.carrier_code or str(detail.get("carrier_code") or "")
         parcel.image_url = parcel.image_url or str(detail.get("image_url") or "")
@@ -864,6 +936,9 @@ class CainiaoClient:
             if cached and parcel.raw_status and not traced_at:
                 return
             parcel.timeline = timeline
+        if number and not cached and not parcel.pickup_withheld and parcel.canonical_status not in COMPLETED_STATUSES:
+            parcel.pickup_station = parcel.pickup_station or str(detail.get("pickup_station") or "")
+            parcel.pickup_code = parcel.pickup_code or _pickup_code(str(detail.get("pickup_code") or ""), number)
         parcel.signed_time = recipient_time or parcel.signed_time or str(detail.get("signed_time") or "")
         detail_status = str(detail.get("raw_status") or "")
         if detail_status and (not cached or not parcel.raw_status):

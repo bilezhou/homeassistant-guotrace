@@ -283,3 +283,21 @@ def test_fengchao_skips_cookie_and_qr(flow_module):
     flow.async_step_fengchao = AsyncMock(return_value="sms")
     result = asyncio.run(flow.async_step_user({"platform": "fengchao", "account_name": "Demo"}))
     assert result == "sms"
+
+
+
+def test_official_paste_diagnostics(flow_module):
+    parse = lambda name, text: flow_module._credential_data(name, {"cookie": text})
+    request = "curl 'https://h5api.m.taobao.com/example' -H 'Cookie: unb=mock; cookie2=sample' --data 'never'"
+    for name in ("taobao", "cainiao"):
+        assert parse(name, request) == {"cookie": "unb=mock; cookie2=sample"}
+    assert parse("jd", "Cookie：pin=demo; thor=sample") == {"cookie": "pin=demo; thor=sample"}
+    for name, value, expected in (
+        ("taobao", request.replace("taobao.com", "taobao.com.invalid"), "web_wrong_site"),
+        ("cainiao", "random=abc", "web_taobao_incomplete"),
+        ("jd", "pt_key=demo", "web_jd_incomplete"),
+        ("jd", "pt_key=demo; pt_pin=a; pin=b; thor=demo", "web_mixed_accounts"),
+    ):
+        with pytest.raises(flow_module.SessionImportError) as exc:
+            parse(name, value)
+        assert flow_module._flow_error(exc.value) == expected and value not in str(exc.value)

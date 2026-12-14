@@ -46,6 +46,8 @@ from .api import (
     _list,
     _mapping,
     _pickup_code,
+    _pickup_withheld,
+    _station_fields,
     cookie_identity,
     format_cookie_header,
     parse_cookie_header,
@@ -145,7 +147,7 @@ def web_account_id(platform: str, credentials: Any) -> str:
     """Prefer the same stable identity for new sessions on the same site."""
     cookies = parse_cookie_header(str(credentials.get(CONF_COOKIE, "")))
     if platform == PLATFORM_JD:
-        pin = cookies.get("pt_pin") if cookies.get("pt_key") else cookies.get("pin")
+        pin = (cookies.get("pt_pin") if cookies.get("pt_key") else "") or cookies.get("pin")
         if pin:
             return _opaque_account_id(platform, "pin=" + unquote(pin))
     elif platform == PLATFORM_PDD:
@@ -194,13 +196,15 @@ def _snapshot(
 def _embedded_timeline(row: dict[str, Any]) -> list[TrackingEvent]:
     """Read explicit logistics arrays on this shipment, never unrelated order text."""
     for part in (row, _mapping(row.get("shipping")), _mapping(row.get("logistics"))):
-        for key in ("traces", "traceList", "trackList", "logisticsTraceList", "trackingEvents"):
+        for key in ("traces", "traceList", "trackList", "logisticsTraceList", "trackingEvents",
+                    "trace_list", "track_list", "logistics_trace_list", "tracking_events"):
             events = []
             for event in _list(part.get(key))[:100]:
-                text = _first(event, ("info", "desc", "content", "context", "text", "trackInfo"))
+                text = _first(event, ("info", "desc", "content", "context", "text", "trackInfo", "track_info"))
                 if text:
                     events.append(TrackingEvent(
-                        time=_first(event, ("time", "ftime", "timestamp", "operateTime", "msgTime")),
+                        time=_first(event, ("time", "ftime", "timestamp", "operateTime", "msgTime",
+                                            "operate_time", "msg_time")),
                         text=text,
                         location=_first(event, ("location", "address")),
                     ))
@@ -364,7 +368,8 @@ class PinduoduoClient(BaseProvider):
 
     @staticmethod
     def _trace_events(payload: dict, tracking: str, ref: _OrderLookup | None) -> list[TrackingEvent]:
-        for section in (payload, _mapping(payload.get("data")), _mapping(payload.get("result"))):
+        data, result = _mapping(payload.get("data")), _mapping(payload.get("result"))
+        for section in (payload, data, result, _mapping(data.get("result")), _mapping(result.get("data"))):
             for part in (section, _mapping(section.get("shipping")), _mapping(section.get("logistics"))):
                 number = _first(part, _TRACKING_KEYS)
                 order = _first(part, ("order_sn", "orderSn"))
@@ -476,12 +481,12 @@ class PinduoduoClient(BaseProvider):
         for order in records.values():
             if isinstance(order, Parcel):
                 key = order.tracking_number.upper()
+                ref = self._history_lookups.get(order.order_key)
+                if ref and ref.tracking == key:
+                    self._lookups.setdefault(key, ref)
                 if key not in seen:
                     seen.add(key)
                     parcels.append(replace(order))
-                    ref = self._history_lookups.get(order.order_key)
-                    if ref and ref.tracking == key:
-                        self._lookups[key] = ref
             else:
                 untracked.append(order)
         untracked.sort(key=lambda row: row["date"], reverse=True)
@@ -601,6 +606,9 @@ class PinduoduoClient(BaseProvider):
             item.title = item.title or _first(product, ("goodsName", "goods_name"))
             item.image_url = item.image_url or _find_image(product)
             item.carrier = item.carrier or _first(row, ("shippingName", "shipping_name"))
+            code, station = _station_fields(row, tracking)
+            item.pickup_withheld = item.pickup_withheld or _pickup_withheld(row)
+            item.pickup_station = item.pickup_station or station
             prompt = _first(row, ("orderStatusPrompt", "order_status_prompt", "statusDesc"))
             received = _first(row, ("receiveTime", "receive_time"))
             sent = _first(row, ("shippingTime", "shipping_time"))
@@ -620,8 +628,12 @@ class PinduoduoClient(BaseProvider):
                     item.latest_time = sent
                 else:
                     item.raw_status = prompt
-            item.refresh_status()
             item.timeline = item.timeline or _embedded_timeline(row)
+            if item.pickup_withheld:
+                item.pickup_code = ""
+            elif code and not item.pickup_code and item.raw_status != "已签收":
+                item.pickup_code = code
+            item.refresh_status()
 
     async def async_fetch_snapshot(
         self,
@@ -640,7 +652,7 @@ class PinduoduoClient(BaseProvider):
             },
         )
         result = _mapping(payload.get("result"))
-        combined = result.get("combine_list")
+        combined = result.get("combine_list", result.get("combineList"))
         # An authenticated, empty station response omits combine_list entirely.
         if (combined is None and payload.get("success") is True
                 and str(result.get("count")) == "0"):
@@ -653,18 +665,20 @@ class PinduoduoClient(BaseProvider):
         parcels: list[Parcel] = []
         lookups: dict[str, _OrderLookup] = {}
         for group in groups:
-            if not any(isinstance(group.get(key), list) for key in ("combine_track_list", "list")):
+            keys = ("combine_track_list", "combineTrackList", "list")
+            if not any(isinstance(group.get(key), list) for key in keys):
                 raise CainiaoResponseError("拼多多包裹列表无效")
-            rows = _list(group.get("combine_track_list")) or _list(group.get("list"))
-            if (group.get("combine_track_list") or group.get("list")) and not any(
-                _valid_tracking(_first(item, ("tracking_number", "mail_no"))) for item in rows
+            rows = next((_list(group[k]) for k in keys if group.get(k)), [])
+            number_keys = ("tracking_number", "mail_no", "trackingNumber", "mailNo", "waybillNo")
+            if any(group.get(k) for k in keys) and not any(
+                _valid_tracking(_first(item, number_keys)) for item in rows
             ):
                 raise CainiaoResponseError("无法识别拼多多运单字段")
             for raw in rows:
-                tracking = _first(raw, ("tracking_number", "mail_no"))
-                if not _valid_tracking(tracking):
+                tracking = _first(raw, number_keys)
+                if not _valid_tracking(tracking) or tracking == _first(raw, ("order_sn", "orderSn")):
                     continue
-                code = _pickup_code(_first(raw, ("pick_code", "pickupCode")), tracking)
+                code, station_name = _station_fields(raw, tracking)
                 if ref := _OrderLookup.from_row(raw):
                     lookups[ref.tracking] = ref
                 parcel = Parcel(
@@ -676,12 +690,14 @@ class PinduoduoClient(BaseProvider):
                     or _first(_mapping(raw.get("shipping")), ("shipping_name", "name")),
                     title=_first(raw, ("goods_name", "goodsName", "product_name")),
                     image_url=_find_image(raw),
-                    raw_status=_first(raw, ("status_desc", "status", "shipping_status")) or ("待取件" if code else ""),
+                    raw_status=_first(raw, ("status_desc", "statusDesc", "status", "shipping_status")) or ("待取件" if code else ""),
                     timeline=_embedded_timeline(raw),
-                    latest_event=_first(raw, ("latest", "track_info", "status_desc")),
-                    latest_time=_first(raw, ("update_time", "time")),
+                    latest_event=_first(raw, ("latest", "track_info", "trackInfo", "status_desc", "statusDesc")),
+                    latest_time=_first(raw, ("update_time", "updateTime", "time")),
                     pickup_code=code,
-                    pickup_station=_first(group, ("company_name", "station_name", "address")),
+                    pickup_withheld=_pickup_withheld(raw),
+                    pickup_station=station_name or _first(raw, ("station_name", "stationName", "pickup_station", "pickupStation"))
+                    or _first(group, ("station_name", "stationName", "company_name", "address")),
                     last_seen_at=_now(),
                 )
                 parcel.refresh_status()
@@ -1264,6 +1280,9 @@ class TaobaoClient(BaseProvider):
 
     async def async_shipping_detail(self, tracking: str) -> dict[str, Any]:
         return await self._cainiao.async_shipping_detail(tracking)
+
+    async def async_pickup_detail(self, parcel: Parcel) -> tuple[list[TrackingEvent], str]:
+        return await self._cainiao.async_pickup_detail(parcel)
 
     def confirmed_pickup(self, parcel: Parcel, events: list[TrackingEvent]) -> Parcel | None:
         return self._cainiao.confirmed_pickup(parcel, events)

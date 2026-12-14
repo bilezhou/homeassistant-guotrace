@@ -423,6 +423,8 @@ class Parcel:
     account_scope: str = ""
     # Order creation is a fallback for display retention, never a delivery event.
     order_time: str = ""
+    # Provider visibility is internal. Never turn a hidden list code back on from detail.
+    pickup_withheld: bool = False
 
     @property
     def parcel_id(self) -> str:

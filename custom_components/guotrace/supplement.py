@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import logging
 import re
 from time import monotonic
@@ -17,13 +18,39 @@ from .const import (
     PLATFORM_PDD,
     PLATFORM_TAOBAO,
 )
-from .models import COMPLETED_STATUSES, Parcel, ParcelSnapshot, newest_event
+from .models import (
+    COMPLETED_STATUSES, Parcel, ParcelSnapshot, ParcelStatus, _parse_event_time,
+    newest_event, normalize_status,
+)
 from .visibility import DATA_VISIBILITY, shipment_key
 
 if TYPE_CHECKING:
     from .coordinator import GuoTraceCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def station_arrival(parcel, events, *, paired=True):
+    """Promote active PDD shipments only on a current, explicit pickup milestone."""
+    if parcel.source != PLATFORM_PDD or parcel.canonical_status not in (
+        ParcelStatus.IN_TRANSIT, ParcelStatus.OUT_FOR_DELIVERY, ParcelStatus.UNKNOWN,
+    ):
+        return None
+    latest = newest_event(events)
+    if not latest or normalize_status("", latest.text) != ParcelStatus.READY_FOR_PICKUP:
+        return None
+    if any(term in latest.text for term in ("尚未", "还未", "未入库", "请勿前往", "等待入库")):
+        return None
+    before = _parse_event_time(parcel.latest_time)
+    after = _parse_event_time(latest.time)
+    if before and (not after or after < before):
+        return None
+    # A relay must not transfer another account's pickup code, title or address.
+    return replace(
+        parcel, canonical_status=ParcelStatus.READY_FOR_PICKUP,
+        latest_event=latest.text, latest_time=latest.time or parcel.latest_time,
+        timeline=list(events), timeline_source="cainiao" if paired else "",
+    )
 
 
 class PddSupplement:
@@ -125,7 +152,7 @@ class PddSupplement:
         return detail
 
     async def enrich(self, snapshot: ParcelSnapshot, limit: int) -> bool:
-        """Backfill a bounded rotating selection, without replacing the marketplace state."""
+        """Backfill a bounded selection and honor current station scans on active parcels."""
         if not self._paired():
             return False
         live = {p.parcel_id for p in snapshot.parcels}
@@ -151,6 +178,18 @@ class PddSupplement:
                 parcel.carrier_code = detail.get("carrier_code") or ""
                 changed = True
             events = detail.get("timeline") or []
+            # Don't attach stale station instructions, even to the details view.
+            if events and parcel.latest_time:
+                stamp = _parse_event_time(newest_event(events).time)
+                known = _parse_event_time(parcel.latest_time)
+                if known and stamp and stamp < known:
+                    continue
+            if updated := station_arrival(parcel, events):
+                parcel.canonical_status = updated.canonical_status
+                parcel.latest_event, parcel.latest_time = updated.latest_event, updated.latest_time
+                parcel.timeline, parcel.timeline_source = updated.timeline, updated.timeline_source
+                changed = True
+                continue
             if len(events) <= len(parcel.timeline):
                 continue
             parcel.timeline = list(events)

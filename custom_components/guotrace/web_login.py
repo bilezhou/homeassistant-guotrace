@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .api import CainiaoAuthError, format_cookie_header, parse_cookie_header
-from .const import CONF_ACCESS_TOKEN, CONF_COOKIE, PLATFORM_JD, PLATFORM_PDD
+from .const import (
+    CONF_ACCESS_TOKEN, CONF_COOKIE, PLATFORM_CAINIAO, PLATFORM_JD, PLATFORM_PDD, PLATFORM_TAOBAO,
+)
 
 LOGIN_PAGES = {
     PLATFORM_JD: "https://order.jd.com/center/list.action",
     PLATFORM_PDD: "https://mobile.yangkeduo.com/orders.html",
 }
 _DOMAINS = {
+    PLATFORM_TAOBAO: ("taobao.com",),
+    PLATFORM_CAINIAO: ("taobao.com",),
     PLATFORM_JD: ("jd.com",),
     PLATFORM_PDD: ("pinduoduo.com", "pinduoduo.net", "yangkeduo.com"),
 }
@@ -89,14 +93,14 @@ def _browser_headers(platform: str, value: str) -> dict[str, str]:
 def import_session(platform: str, value: str) -> dict[str, str]:
     """Discard the URL, unrelated headers, and body. Never contact a pasted URL."""
     value = value.strip()
-    if not value or len(value) > 65536 or platform not in LOGIN_PAGES:
+    if not value or len(value) > 65536 or platform not in _DOMAINS:
         raise SessionImportError("web_missing_session")
     headers: dict[str, str] = {}
     if re.match(r"(?i)^curl(?:\.exe)?\s", value):
         # DevTools cURL (bash or cmd). Never run commands or read files.
         if '^"' in value:
             value = re.sub(r'\^(["&%|<>()^])', r'\1', value)
-        value = value.replace("^\r\n", " ").replace("\\\n", " ")
+        value = re.sub(r"[\\^]\r?\n", " ", value)
         url = re.match(r"""(?i)^curl(?:\.exe)?\s+['"]?(https://[^'"\s]+)""", value)
         if not url:
             raise SessionImportError("web_wrong_site")
@@ -113,10 +117,22 @@ def import_session(platform: str, value: str) -> dict[str, str]:
     else:
         headers = _browser_headers(platform, value)
     raw_cookie = headers.get("cookie", "")
+    if any(ord(c) < 32 and c != "\t" for c in raw_cookie):
+        raise SessionImportError("web_no_cookie")
     cookies = parse_cookie_header(raw_cookie)
     if not cookies and not (platform == PLATFORM_PDD and headers.get("accesstoken")):
         raise SessionImportError("web_no_cookie")
+    if platform in (PLATFORM_TAOBAO, PLATFORM_CAINIAO):
+        if not any(cookies.get(k) for k in (
+            "unb", "lgc", "tracknick", "_nk_", "uid", "user_id", "cookie2", "_m_h5_tk",
+            "sgcookie", "cookie17", "cookie1", "uc1", "_tb_token_",
+        )):
+            raise SessionImportError("web_taobao_incomplete")
+        return {CONF_COOKIE: raw_cookie}
     if platform == PLATFORM_JD:
+        if all(cookies.get(k) for k in ("pt_key", "pt_pin", "thor", "pin")):
+            if unquote(cookies["pin"]) != unquote(cookies["pt_pin"]):
+                raise SessionImportError("web_mixed_accounts")
         for pair in (("pt_key", "pt_pin"), ("thor", "pin")):
             if all(cookies.get(name) for name in pair):
                 # A desktop JD session is the complete order-page Cookie.
