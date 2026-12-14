@@ -12,7 +12,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN, PLATFORM_JD
+from .const import CONF_INCLUDE_OTHER_SCOPES, DOMAIN, PLATFORM_CAINIAO, PLATFORM_JD, PLATFORM_TAOBAO
 from .coordinator import GuoTraceCoordinator
 from .entity import GuoTraceEntity
 
@@ -79,7 +79,8 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
         if self.entity_description.count_key is not None:
             if data.platform == PLATFORM_JD and data.partial and not data.parcels:
                 return None
-            return data.counts.get(self.entity_description.count_key, 0)
+            include = self.coordinator.entry.options.get(CONF_INCLUDE_OTHER_SCOPES) is True
+            return data.sensor_counts(include).get(self.entity_description.count_key, 0)
         try:
             return datetime.fromisoformat(data.updated_at.replace("Z", "+00:00"))
         except ValueError:
@@ -100,6 +101,9 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
             "partial": data.partial,
             "stale": data.stale,
             "warning": data.warning,
+            **({"sensor_scope": "all" if self.coordinator.entry.options.get(CONF_INCLUDE_OTHER_SCOPES) is True
+                else "direct"} if data.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) else {}),
+            **(data.scope_summary() if self.entity_description.key == "last_update" else {}),
             **({"order_summary": data.order_summary} if data.order_summary else {}),
             **({"cainiao_supplemented": sum(p.timeline_source == "cainiao" for p in data.parcels)}
                if data.platform == "pdd" and self.entity_description.key == "last_update" else {}),

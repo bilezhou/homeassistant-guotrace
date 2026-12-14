@@ -14,11 +14,15 @@ from .api import (
 )
 from .const import (
     CONF_DETAIL_LIMIT,
+    CONF_INCLUDE_OTHER_SCOPES,
     CONF_PLATFORM,
     DEFAULT_DETAIL_LIMIT,
     DEFAULT_PLATFORM,
     MAX_DETAIL_LIMIT,
     MIN_DETAIL_LIMIT,
+    PLATFORM_CAINIAO,
+    PLATFORM_PDD,
+    PLATFORM_TAOBAO,
     PROVIDERS,
     VERSION,
 )
@@ -46,11 +50,14 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
     snapshot = getattr(coordinator, "data", None)
     platform = entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM)
     limit = entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT)
+    include = entry.options.get(CONF_INCLUDE_OTHER_SCOPES) is True
     return {
         "integration_version": VERSION,
         "entry": {
             "version": entry.version,
             "platform": platform if platform in PROVIDERS else "unknown",
+            **({"sensor_scope": "all" if include else "direct"}
+               if platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) else {}),
             "detail_limit": (
                 limit
                 if isinstance(limit, int) and MIN_DETAIL_LIMIT <= limit <= MAX_DETAIL_LIMIT
@@ -60,6 +67,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         "sync": {
             "success": getattr(coordinator, "last_update_success", None),
             "error": _error_category(getattr(coordinator, "last_exception", None)),
+            **({"pdd_supplement": coordinator.supplement.status()}
+               if platform == PLATFORM_PDD and coordinator is not None else {}),
         },
         "snapshot": None
         if snapshot is None
@@ -67,7 +76,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             "revision": snapshot.revision,
             "partial": bool(snapshot.partial),
             "has_warning": bool(snapshot.warning),
-            "counts": snapshot.counts,
+            "counts": snapshot.sensor_counts(include),
+            **snapshot.scope_summary(),
             "with_image": sum(bool(parcel.image_url) for parcel in snapshot.parcels),
             "with_pickup_code": sum(bool(parcel.pickup_code) for parcel in snapshot.parcels),
             "with_timeline": sum(bool(parcel.timeline) for parcel in snapshot.parcels),

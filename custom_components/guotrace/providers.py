@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 from typing import Any, Protocol
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 import uuid
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
@@ -251,6 +251,8 @@ class BaseProvider:
                     raise CainiaoResponseError("响应超过大小限制")
                 if response.status in (401, 403):
                     raise CainiaoAuthError(f"{provider_name(self.platform)}会话失效或需要官方验证")
+                if response.status == 429 and self.platform == PLATFORM_PDD:
+                    raise CainiaoRateLimitError("拼多多访问频繁，请稍后再试")
                 if response.status < 200 or response.status >= 300:
                     raise CainiaoConnectionError(f"{provider_name(self.platform)}接口 HTTP {response.status}")
                 try:
@@ -264,6 +266,35 @@ class BaseProvider:
             raise
         except (ClientError, TimeoutError) as err:
             raise CainiaoConnectionError(f"连接{provider_name(self.platform)}失败") from err
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _OrderLookup:
+    """Private PDD query parameters, never part of a parcel or HA storage."""
+
+    tracking: str
+    order_sn: str
+    source_type: int | None
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> _OrderLookup | None:
+        tracking = _first(row, ("trackingNumber", "tracking_number", "mailNo", "mail_no"))
+        if not _valid_tracking(tracking):
+            return None
+        # Only extract parameters. Never follow a link from the response.
+        jump = _first(row, ("jump_url", "jumpUrl"))
+        try:
+            params = parse_qs(urlparse(jump).query, max_num_fields=64) if jump else {}
+        except ValueError:
+            params = {}
+        sn = _first(row, ("orderSn", "order_sn")) or params.get("order_sn", [""])[0]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", sn) or sn.lower() in {
+            "0", "-1", "null", "none", "undefined", tracking.lower(),
+        }:
+            return None
+        kind = _first(row, ("sourceType", "source_type")) or params.get("source_type", [""])[0]
+        source = int(kind) if re.fullmatch(r"[0-9]{1,9}", kind) else None
+        return cls(tracking.upper(), sn, source or None)
 
 
 class PinduoduoClient(BaseProvider):
@@ -286,6 +317,8 @@ class PinduoduoClient(BaseProvider):
         self._recent: dict[str, Parcel | dict[str, str]] = {}
         self._recent_ok = self.needs_history = False
         self._history: dict[str, Parcel | dict[str, str]] = {}
+        self._lookups: dict[str, _OrderLookup] = {}
+        self._history_lookups: dict[str, _OrderLookup] = {}
         self.history_pages = 0
         self.history_state = "idle"
 
@@ -327,18 +360,45 @@ class PinduoduoClient(BaseProvider):
         )
 
     async def async_timeline(self, tracking: str) -> list[TrackingEvent]:
-        return await self._detail(tracking)
+        return await self._detail(tracking, self._lookups.get(tracking.upper()))
 
-    async def _detail(self, tracking: str) -> list[TrackingEvent]:
-        payload = await self._call(
-            f"/api/express/shipping/track?tracking_number={tracking}&entry_source=9",
-            None,
-        )
+    @staticmethod
+    def _trace_events(payload: dict, tracking: str, ref: _OrderLookup | None) -> list[TrackingEvent]:
         for section in (payload, _mapping(payload.get("data")), _mapping(payload.get("result"))):
+            for part in (section, _mapping(section.get("shipping")), _mapping(section.get("logistics"))):
+                number = _first(part, _TRACKING_KEYS)
+                order = _first(part, ("order_sn", "orderSn"))
+                if number and number.upper() != tracking.upper():
+                    raise CainiaoResponseError("拼多多返回的运单与请求不一致")
+                if ref and order and order != ref.order_sn:
+                    raise CainiaoResponseError("拼多多返回的订单与请求不一致")
             events = _embedded_timeline(section)
             if events:
                 return events
         return []
+
+    async def _detail(self, tracking: str, ref: _OrderLookup | None = None) -> list[TrackingEvent]:
+        """Keep the working waybill path and retry missing data by owner order."""
+        if not _valid_tracking(tracking):
+            return []
+        try:
+            payload = await self._call(
+                f"/api/express/shipping/track?tracking_number={tracking}&entry_source=9", None
+            )
+        except CainiaoResponseError:
+            if not ref:
+                raise
+        else:
+            events = self._trace_events(payload, tracking, None)
+            if events or not ref:
+                return events
+        if ref.tracking != tracking.upper():
+            return []
+        payload = await self._call("/api/express/dsd/trackbox/shipping/track", {
+            "order_sn": ref.order_sn, "source_type": ref.source_type,
+            "query_type": 1, "entry_source": None,
+        })
+        return self._trace_events(payload, tracking, ref)
 
     def _index_orders(
         self, rows: list[dict[str, Any]], account_name: str,
@@ -374,24 +434,29 @@ class PinduoduoClient(BaseProvider):
                 }
         return result
 
-    def read_history(self, account_name: str, stop) -> tuple[str, int, dict]:
+    def read_history(self, account_name: str, stop) -> tuple[str, int, dict, dict]:
         """Blocking reader for a background task. Never pass a caller-supplied URL."""
         result = _render_orders("pdd", {"uid": self._uid, "token": self._token}, stop=stop)
         state = result.get("state", "interrupted")
         if state not in ("complete", "repeated", "interrupted"):
-            return state, 0, {}
+            return state, 0, {}, {}
         rows = _list(result.get("rows"))
         index = self._index_orders(rows, account_name)
         if len(index) != len(rows) or not index:
             state = "interrupted"
-        return state, int(result.get("pages", 0)), index
+        refs = {self._order_key(row): ref for row in rows if (ref := _OrderLookup.from_row(row))}
+        return state, int(result.get("pages", 0)), index, refs
 
-    def accept_history(self, state: str, pages: int, records: dict) -> None:
+    def accept_history(self, state: str, pages: int, records: dict, refs: dict | None = None) -> None:
         """Replace complete history, but do not lose previous pages after a stall."""
         self.history_state = state
         self.history_pages = pages
         if state in ("complete", "mismatch", "login", "check", "redirect"):
             self._history.clear()
+            self._history_lookups.clear()
+        for key in records:
+            self._history_lookups.pop(key, None)
+        self._history_lookups.update(refs or {})
         self._history.update(records)
 
     def with_history(self, fresh: ParcelSnapshot) -> ParcelSnapshot:
@@ -406,6 +471,7 @@ class PinduoduoClient(BaseProvider):
         records = {**self._history, **self._recent}
         parcels = list(fresh.parcels)
         seen = {item.tracking_number.upper() for item in parcels}
+        self._lookups = {k: ref for k, ref in self._lookups.items() if k in seen}
         untracked = []
         for order in records.values():
             if isinstance(order, Parcel):
@@ -413,6 +479,9 @@ class PinduoduoClient(BaseProvider):
                 if key not in seen:
                     seen.add(key)
                     parcels.append(replace(order))
+                    ref = self._history_lookups.get(order.order_key)
+                    if ref and ref.tracking == key:
+                        self._lookups[key] = ref
             else:
                 untracked.append(order)
         untracked.sort(key=lambda row: row["date"], reverse=True)
@@ -582,6 +651,7 @@ class PinduoduoClient(BaseProvider):
         if len(groups) != len(combined):
             raise CainiaoResponseError("拼多多包裹分组无效")
         parcels: list[Parcel] = []
+        lookups: dict[str, _OrderLookup] = {}
         for group in groups:
             if not any(isinstance(group.get(key), list) for key in ("combine_track_list", "list")):
                 raise CainiaoResponseError("拼多多包裹列表无效")
@@ -595,6 +665,8 @@ class PinduoduoClient(BaseProvider):
                 if not _valid_tracking(tracking):
                     continue
                 code = _pickup_code(_first(raw, ("pick_code", "pickupCode")), tracking)
+                if ref := _OrderLookup.from_row(raw):
+                    lookups[ref.tracking] = ref
                 parcel = Parcel(
                     account_id=self.account_id,
                     account_name=account_name,
@@ -642,16 +714,25 @@ class PinduoduoClient(BaseProvider):
                     missing.append(label)
         else:
             missing.append("购物订单")
+        for row in recent:
+            if ref := _OrderLookup.from_row(row):
+                lookups.setdefault(ref.tracking, ref)
         for parcel in [item for item in parcels if item.canonical_status not in COMPLETED_STATUSES][
             : max(0, detail_limit)
         ]:
             try:
-                parcel.timeline = await self._detail(parcel.tracking_number) or parcel.timeline
+                events = await self._detail(
+                    parcel.tracking_number, lookups.get(parcel.tracking_number.upper())
+                )
+                parcel.timeline = events or parcel.timeline
                 parcel.refresh_status()
             except CainiaoAuthError:
                 raise
+            except CainiaoRateLimitError:
+                missing.append("部分物流轨迹（访问频繁）")
+                break
             except CainiaoError as err:
-                _LOGGER.debug("Unable to enrich Pinduoduo parcel %s: %s", parcel.parcel_id, err)
+                _LOGGER.debug("Pinduoduo detail unavailable (%s)", type(err).__name__)
         snapshot = _snapshot(
             self.platform,
             self.account_id,
@@ -660,11 +741,13 @@ class PinduoduoClient(BaseProvider):
             partial=bool(missing),
             warning=("拼多多未读取到" + "、".join(missing) + "，仅显示已同步的记录。") if missing else "",
         )
+        self._lookups = lookups
         self._recent = self._index_orders(recent, account_name)
         self._recent_ok = complete_front
         self.needs_history = complete_front and more
         if complete_front and not more:
             self._history.clear()
+            self._history_lookups.clear()
             self.history_pages = 1
             self.history_state = "complete"
         if self.history_state == "complete" and more:

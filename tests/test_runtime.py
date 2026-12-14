@@ -1191,6 +1191,129 @@ async def test_scoped_hidden_and_pending_do_not_leak_between_tabs(runtime):
     assert [o["title"] for o in linked["accounts"][0]["untracked_orders"]] == ["separate"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "taobao"])
+async def test_no_direct_shipment_explains_zero_and_allows_count_opt_in(runtime, platform):
+    client = runtime.api.CainiaoClient(None, "unb=demo")
+    client._async_call = AsyncMock(return_value={"data": {"packages": [
+        {"mailNo": "TEST1234567", "type": 2, "featureObj": {"bindingType": 1},
+         "logisticsStatusDesc": "待取件"},
+        {"mailNo": "TEST1234568", "type": 2, "featureObj": {"bindingType": 0, "binding": True},
+         "logisticsStatusDesc": "待取件"},
+    ]}})
+    snap = await client.async_fetch_snapshot("private", detail_limit=0)
+    snap.platform = platform
+    entry = SimpleNamespace(data={"platform": platform}, options={}, version=2,
+                            runtime_data=SimpleNamespace(data=snap, last_update_success=True))
+    report = runtime.diagnostics.async_get_config_entry_diagnostics
+    info = (await report(None, entry))["snapshot"]
+    assert info["counts"]["total"] == 0
+    assert info["scope_counts"] == {"direct": 0, "linked": 1, "uncertain": 1}
+    assert info["scope_ready_for_pickup"] == info["scope_counts"]
+    assert "private" not in json.dumps(info) and "TEST" not in json.dumps(info)
+    entry.options["include_other_scopes"] = True
+    info = (await report(None, entry))["snapshot"]
+    assert info["counts"]["total"] == info["counts"]["active"] == info["counts"]["ready_for_pickup"] == 2
+    assert snap.counts["total"] == 0
+    assert [p.account_scope for p in snap.parcels] == ["uncertain", "linked"]
+
+
+@pytest.mark.asyncio
+async def test_pdd_second_account_uses_own_order_on_missing_trace(runtime):
+    tracking = "TEST12345678"
+    for index in (1, 2):
+        pdd = runtime.providers.PinduoduoClient(
+            None, {"cookie": f"PDDAccessToken=example; pdd_user_id={index}"}
+        )
+        sn = f"123456-PRIVATE{index}"
+        pdd._orders = AsyncMock(return_value=[{"trackingNumber": tracking, "orderSn": sn}])
+        success = {"result": {"shipping": {"tracking_number": tracking, "traces": [{"info": f"ok{index}"}]}}}
+        pdd._call = AsyncMock(side_effect=[
+            {"success": True, "result": {"count": 0}},
+            *([runtime.api.CainiaoResponseError("not available")] if index == 2 else []),
+            success,
+        ])
+        snap = await pdd.async_fetch_snapshot("demo", detail_limit=0)
+        assert sn not in repr(snap) and sn not in json.dumps(snap.parcels[0].as_dict())
+        events = await pdd.async_timeline(tracking)
+        assert events[0].text == f"ok{index}"
+        assert pdd._call.await_count == index + 1
+        if index == 2:
+            assert pdd._call.call_args.args == ("/api/express/dsd/trackbox/shipping/track",
+                {"order_sn": sn, "source_type": None, "entry_source": None, "query_type": 1})
+
+
+@pytest.mark.asyncio
+async def test_pdd_station_source_is_data_only_and_retired_on_refresh(runtime):
+    client = runtime.providers.PinduoduoClient(None, {"access_token": "sample"})
+    number = "DEMO87654321"
+    row = {"tracking_number": number, "pick_code": "1-2-3",
+           "jump_url": "https://invalid.example/ignore?order_sn=1234-56789&source_type=9"}
+    client._call = AsyncMock(side_effect=[
+        {"success": True, "result": {"combine_list": [{"list": [row]}]}},
+        {"shipping": {"traces": []}},
+        {"shipping": {"tracking_number": number, "traces": [{"info": "已放入驿站"}]}},
+        {"success": True, "result": {"count": 0}},
+        {},
+    ])
+    snap = await client.async_fetch_snapshot("demo", detail_limit=1)
+    assert snap.parcels[0].timeline[0].text == "已放入驿站"
+    assert snap.parcels[0].pickup_code == "1-2-3"
+    assert "1234-56789" not in repr(snap)
+    assert client._call.call_args.args[0] == "/api/express/dsd/trackbox/shipping/track"
+    assert client._call.call_args.args[1]["source_type"] == 9
+    await client.async_fetch_snapshot("demo", detail_limit=0)
+    assert not await client.async_timeline(number)
+    assert client._call.await_count == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["CainiaoAuthError", "CainiaoRateLimitError",
+                                   "CainiaoVerificationRequired", "CainiaoConnectionError"])
+async def test_pdd_no_second_call_on_login_throttle_or_network_error(runtime, error):
+    client = runtime.providers.PinduoduoClient(None, {"access_token": "example"})
+    ref = runtime.providers._OrderLookup("TEST12345678", "321-123", None)
+    failure = getattr(runtime.api, error)
+    client._call = AsyncMock(side_effect=failure("test"))
+    with pytest.raises(failure):
+        await client._detail(ref.tracking, ref)
+    assert client._call.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", [{"tracking_number": "OTHER12345"}, {"order_sn": "other"}])
+async def test_pdd_wrong_shipment_rejected(runtime, mismatch):
+    client = runtime.providers.PinduoduoClient(None, {"access_token": "example"})
+    ref = runtime.providers._OrderLookup("TEST12345678", "321-123", None)
+    client._call = AsyncMock(side_effect=[
+        {}, {"data": {"shipping": {**mismatch, "traces": [{"info": "wrong"}]}}},
+    ])
+    with pytest.raises(runtime.api.CainiaoResponseError):
+        await client._detail(ref.tracking, ref)
+
+
+@pytest.mark.asyncio
+async def test_pdd_unavailable_supplement_distinct_from_empty_and_off(runtime, monkeypatch):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    parcel = pdd.data.parcels[0]
+    clients["cn"].async_shipping_detail.return_value = {}
+    cn = domain[runtime.DATA_COORDINATORS]["cn"]
+    for state in ("ready", "paused", "unavailable", "off"):
+        pdd._timeline_cache.clear()
+        pdd.supplement.clear()
+        pdd._next_lookup = 0
+        if state == "paused":
+            cn._supplement_after = float("inf")
+        if state == "unavailable":
+            cn.last_update_success = False
+        if state == "off":
+            pdd.supplement.entry_id = "off"
+        result = await pdd.async_timeline(parcel.parcel_id)
+        assert result == {"state": "no_trace", "timeline": [], "pdd_supplement": state}
+    clients["cn"].async_shipping_detail.assert_awaited_once()
+    clients["unrelated"].async_shipping_detail.assert_not_awaited()
+
+
 def order_coord(runtime, platform):
     cookie = ("PDDAccessToken=example; pdd_user_id=123" if platform == "pdd"
               else "thor=example; pin=demo")
@@ -1235,6 +1358,12 @@ async def test_history_is_background_distinct_and_per_account(runtime, monkeypat
     }
     assert coord.data.counts["total"] == 160
     assert coord.data.parcels[0].image_url == "https://example.com/img"
+    historical = coord.data.parcels[0]
+    client._call.side_effect = [{}, {"shipping": {"traces": [{"info": "signed"}]}},
+                                {"success": True, "result": {"count": 0}}]
+    result = await coord.async_timeline(historical.parcel_id)
+    assert result["timeline"][0]["text"] == "signed"
+    assert client._call.call_args.args[1]["order_sn"] == "20"
     assert not any("order_sn" in order for order in coord.data.untracked_orders)
     assert coord.data.revision == 2
     assert (await coord._async_update_data()).counts["total"] == 160
@@ -1245,6 +1374,7 @@ async def test_history_is_background_distinct_and_per_account(runtime, monkeypat
     assert client.with_history(coord._recent_snapshot).counts["total"] == 160
     client.accept_history("mismatch", 0, {})
     assert client.with_history(coord._recent_snapshot).counts["total"] == 0
+    assert not client._history_lookups and not client._lookups
     coord._stop_lookups()
     assert coord._history_stop.is_set()
 

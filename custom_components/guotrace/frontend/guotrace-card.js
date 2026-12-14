@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.1";
+const CARD_VERSION = "0.9.2";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1372,7 +1372,9 @@ class GuoTraceCard extends HTMLElement {
       const tabs = [["direct", "本账号"], ["linked", "关联号码"], ["uncertain", "待确认"]];
       const current = this._accountScope;
       const help = current === "linked" ? "菜鸟通过绑定号码返回的包裹，不计入本账号。" :
-        current === "uncertain" ? "菜鸟提供的信息不足以确认归属，暂不计入本账号。" : "";
+        current === "uncertain" ? "菜鸟提供的信息不足以确认归属，暂不计入本账号。" :
+        !counts.direct && (counts.linked || counts.uncertain)
+          ? "已同步的包裹都在「关联号码」或「待确认」。点上方分组查看，可在裹迹账号配置中调整传感器统计范围。" : "";
       const buttons = tabs.map(([key, label]) => {
         const pending = Number(this._payload.scope_orders?.[key]) || 0;
         const orders = this._config.show_untracked_orders && pending > 0 ? ` · 待发货 ${pending}` : "";
@@ -2190,7 +2192,7 @@ class GuoTraceCard extends HTMLElement {
     };
   }
 
-  _timelineHTML(events, state = "ready", retry = 0, source = "", carrier = "") {
+  _timelineHTML(events, state = "ready", retry = 0, source = "", carrier = "", supplement = "") {
     const rows = events.filter(e => e && typeof e === "object");
     if (rows.every(e => timestamp(e.time))) rows.sort((a, b) => timestamp(b.time) - timestamp(a.time));
     const messages = {
@@ -2207,7 +2209,14 @@ class GuoTraceCard extends HTMLElement {
       api_empty: "第三方本次未返回轨迹，稍后可再试。",
       unavailable: "暂时无法查询物流，请稍后重试。",
     };
-    const note = Object.hasOwn(messages, state) ? messages[state] : "";
+    const hints = {
+      off: "这个拼多多账号未开启补查。可在「设置 → 设备与服务 → 裹迹」中单独配置该账号的菜鸟或淘宝补查。",
+      unavailable: "该账号配置的补查来源不可用，请检查所选菜鸟或淘宝账号的同步状态。",
+      paused: "菜鸟补查已暂停，请稍后重试，或检查所选账号是否需要验证。",
+      ready: "已配置菜鸟补查，当前仍无轨迹。请在拼多多订单详情中核对物流。",
+    };
+    const note = !rows.length && ["no_trace", "empty"].includes(state) && Object.hasOwn(hints, supplement)
+      ? messages[state] + hints[supplement] : Object.hasOwn(messages, state) ? messages[state] : "";
     const provider = source === "cainiao" ? "菜鸟补查" : source === "matched" ? "同运单轨迹" :
       Object.hasOwn(COURIER_APIS, source) ? COURIER_APIS[source] : "";
     const attribution = provider ? `<span>${provider}${carrier ? " · " + escapeHTML(carrier) : ""}</span>` : "";
@@ -2282,7 +2291,8 @@ class GuoTraceCard extends HTMLElement {
       unique.add(key);
       return true;
     });
-    section.innerHTML = this._timelineHTML(combined, state, result?.retry_after, result?.timeline_source || parcel.timeline_source, result?.carrier);
+    section.innerHTML = this._timelineHTML(combined, state, result?.retry_after,
+      result?.timeline_source || parcel.timeline_source, result?.carrier, result?.pdd_supplement);
     section.querySelector(".trace-retry")?.addEventListener("click", () => this._loadTimeline(dialog, parcel));
     if (state === "api_offer" && !combined.length && this._hass?.user?.is_admin &&
         Object.hasOwn(COURIER_APIS, result.provider)) {

@@ -270,6 +270,17 @@ def test_pending_orders_without_waybills_are_not_parcels(client, monkeypatch, ta
     assert "order_key" not in shipped.parcels[0].as_dict()
 
 
+@pytest.mark.parametrize("packages, pages", [([], 3), ([None, "bad"], 1), ([], 1)])
+def test_real_empty_feed_vs_invalid_first_page(client, packages, pages):
+    api = importlib.import_module(client.__class__.__module__)
+    client._async_call = AsyncMock(return_value={"data": {"packages": packages, "totalPage": pages}})
+    if not packages and pages == 1:
+        assert asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0)).counts["total"] == 0
+    else:
+        with pytest.raises(api.CainiaoResponseError):
+            asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0))
+
+
 def test_only_pending_orders_no_tracking_requests(client, monkeypatch):
     order = _pending()
     order["mailNo"] = order["tradeId"]

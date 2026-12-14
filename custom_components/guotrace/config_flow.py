@@ -46,6 +46,7 @@ from .const import (
     CONF_CAINIAO_ENTRY,
     CONF_COOKIE,
     CONF_DETAIL_LIMIT,
+    CONF_INCLUDE_OTHER_SCOPES,
     CONF_PHONE,
     CONF_PHONE_NUMBERS,
     CONF_PLATFORM,
@@ -675,7 +676,11 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
     """Options shared by all configured provider accounts."""
 
     def _lookup_options(self) -> dict[Any, Any]:
-        if self.config_entry.data.get(CONF_PLATFORM) != PLATFORM_PDD:
+        platform = self.config_entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM)
+        if platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO):
+            include = self.config_entry.options.get(CONF_INCLUDE_OTHER_SCOPES) is True
+            return {vol.Required(CONF_INCLUDE_OTHER_SCOPES, default=include): BooleanSelector()}
+        if platform != PLATFORM_PDD:
             return {}
         choices = [{"value": "off", "label": "关闭 · 仅使用拼多多"}]
         for entry in sorted(self.hass.config_entries.async_entries(DOMAIN), key=lambda e: e.entry_id):

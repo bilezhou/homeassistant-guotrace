@@ -18,6 +18,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util.yaml import load_yaml
 
 from custom_components.guotrace import config_flow, diagnostics, sensor
+from custom_components.guotrace.models import Parcel, ParcelSnapshot, ParcelStatus
 from custom_components.guotrace.visibility import Visibility
 
 
@@ -50,6 +51,30 @@ async def main(directory: str) -> None:
     assert schema({"cainiao_entry_id": "demo"})["cainiao_entry_id"] == "demo"
     selector_test.config_entry.data["platform"] = "jd"
     assert config_flow.GuoTraceOptionsFlow._lookup_options(selector_test) == {}
+    for platform in ("cainiao", "taobao"):
+        entry = SimpleNamespace(data={"platform": platform}, entry_id="demo", options={})
+        selector_test.config_entry = entry
+        schema = vol.Schema(config_flow.GuoTraceOptionsFlow._lookup_options(selector_test))
+        assert schema({}) == {"include_other_scopes": False}
+        packages = [
+            Parcel("demo", "demo", f"EXAMPLE{index:06}", account_scope=scope,
+                   canonical_status=ParcelStatus.READY_FOR_PICKUP)
+            for index, scope in enumerate(("linked", "uncertain"))
+        ]
+        snapshot = ParcelSnapshot("demo", "demo", packages, "2026-01-01T00:00:00Z", platform)
+        coord = SimpleNamespace(entry=entry, data=snapshot, platform=platform, account_name="demo",
+                                client=SimpleNamespace(account_id="demo"))
+        for include in (False, True):
+            entry.options = schema({"include_other_scopes": include})
+            entities = {d.key: sensor.GuoTraceSensor(coord, entry, d) for d in sensor.SENSORS}
+            for key in ("total", "active", "ready_for_pickup"):
+                assert entities[key].native_value == (2 if include else 0)
+            assert entities["completed"].native_value == 0
+            attrs = entities["last_update"].extra_state_attributes
+            assert attrs["sensor_scope"] == ("all" if include else "direct")
+            assert attrs["scope_ready_for_pickup"] == {"direct": 0, "linked": 1, "uncertain": 1}
+            assert "EXAMPLE" not in str(attrs)
+            assert vol.Schema(config_flow.GuoTraceOptionsFlow._lookup_options(selector_test))({}) == entry.options
     from custom_components.guotrace.courier import CourierFallback
     courier = CourierFallback(hass)
     hass.data.setdefault("guotrace", {})["courier"] = courier

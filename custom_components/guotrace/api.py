@@ -911,6 +911,8 @@ class CainiaoClient:
                 warning = "后续分页缺少包裹列表，仅显示已读取的页面。"
                 break
             entries = _list(entries_value)
+            if page == 1 and entries_value and not entries:
+                raise CainiaoResponseError("包裹列表中没有可识别的记录")
             if page == 1 and len(entries) >= 50 and "totalPage" not in body:
                 partial = True
                 warning = "本页已满，平台未提供总页数，历史记录可能不完整。"
@@ -948,6 +950,8 @@ class CainiaoClient:
                 total_pages = 1
                 partial = True
                 warning = "平台未提供有效页数，仅显示已读取的页面。"
+            if page == 1 and not entries and total_pages > 1:
+                raise CainiaoResponseError("平台返回了空首页但仍有后续分页，请稍后重试")
             if entries and len(seen) + len(pending) == size_before:
                 if not seen and not pending:
                     raise CainiaoResponseError("包裹列表中没有可识别的运单")

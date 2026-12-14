@@ -51,14 +51,16 @@
 <details>
 <summary>侧边栏找不到裹迹，或卡片加载失败？</summary>
 
-先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.9.1`。
+先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.9.2`。
 
 </details>
 
 <details>
 <summary>看不到包裹或取件码？</summary>
 
-切到「全部账号」，清空筛选，查看「账号状态」。菜鸟和淘宝还可查看[关联号码和待确认](docs/dashboard.md#账号筛选与包裹归属)。平台提供取件码时才会显示，公共屏幕的仅数量模式不显示取件码。
+切到「全部账号」，清空筛选，查看「账号状态」。平台提供取件码时才会显示，公共屏幕的仅数量模式不显示取件码。
+
+[菜鸟或淘宝传感器全为零](docs/troubleshooting.md#菜鸟或淘宝的数量传感器全为零) · [拼多多某个账号没有轨迹](docs/troubleshooting.md#拼多多某个账号没有轨迹)
 
 </details>
 

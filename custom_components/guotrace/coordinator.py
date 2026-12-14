@@ -232,6 +232,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 "timeline": [event.as_dict() for event in events],
                 **supplement,
             }
+            if self.platform == PLATFORM_PDD and not events:
+                result["pdd_supplement"] = self.supplement.status()
             self._timeline_cache[parcel_id] = (monotonic() + (300 if events and not recheck_pickup else 30), result)
             return result
 
@@ -264,16 +266,16 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
     async def _async_load_history(self, client: PinduoduoClient) -> None:
         """The initial refresh and manual refresh need only wait for the recent tabs."""
         try:
-            state, pages, records = await asyncio.to_thread(
+            state, pages, records, refs = await asyncio.to_thread(
                 client.read_history, self.account_name, self._history_stop
             )
         except Exception:
             # Browser/response exceptions may contain private order data.
-            state, pages, records = "interrupted", 0, {}
+            state, pages, records, refs = "interrupted", 0, {}, {}
         async with self._provider_lock:
             if self._unloaded or self.client is not client or not client.needs_history:
                 return
-            client.accept_history(state, pages, records)
+            client.accept_history(state, pages, records, refs)
             if state in ("login", "check", "mismatch", "redirect", "unsupported"):
                 self._next_history = float("inf")
             else:

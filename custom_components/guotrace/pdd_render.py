@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 _URL = "https://mobile.yangkeduo.com/orders.html"
 _LIST = "/proxy/api/api/aristotle/order_list_v4"
 _FIELDS = (
-    "order_sn", "tracking_number", "shipping_name", "order_status_prompt",
+    "order_sn", "tracking_number", "shipping_name", "order_status_prompt", "source_type",
     "pay_status", "shipping_status", "shipping_time", "receive_time", "order_time",
 )
 _STATUS = r"""(() => {
@@ -29,7 +29,7 @@ _FIRST_PAGE = r"""(() => {
     const store = window.rawData?.ordersStore;
     if (location.origin !== "https://mobile.yangkeduo.com" || !Array.isArray(store?.orders)) return null;
     return {uid:String(store.uid),tab:String(store.currentType),orders:store.orders.map(o => ({
-        order_sn:o.orderSn,tracking_number:o.trackingNumber,shipping_name:o.shippingName,
+        order_sn:o.orderSn,tracking_number:o.trackingNumber,shipping_name:o.shippingName,source_type:o.sourceType,
         order_status_prompt:o.orderStatusPrompt,pay_status:o.payStatus,shipping_status:o.shippingStatus,
         shipping_time:o.shippingTime,receive_time:o.receiveTime,order_time:o.orderTime,
         order_goods:(o.orderGoods||[]).map(g=>({goods_name:g.goodsName,thumb_url:g.thumbUrl,image_url:g.imageUrl}))

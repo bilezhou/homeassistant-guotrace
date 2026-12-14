@@ -74,6 +74,15 @@ class PddSupplement:
             return cached[1]
         return None
 
+    def status(self) -> str:
+        """Describe this pairing without disclosing the selected account."""
+        if not self.entry_id or self.entry_id == "off":
+            return "off"
+        source = self._paired()
+        if source is None:
+            return "unavailable"
+        return "paused" if source._supplement_after > monotonic() else "ready"
+
     async def lookup(self, parcel: Parcel) -> dict:
         """Caller holds the PDD lock. Only acquire a separate Cainiao lock in this direction."""
         source = self._paired()

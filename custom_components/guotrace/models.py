@@ -521,6 +521,25 @@ class ParcelSnapshot:
     def counts(self) -> dict[str, int]:
         return count_statuses(p for p in self.parcels if p.account_scope in ("", "direct"))
 
+    def sensor_counts(self, include_other_scopes: bool) -> dict[str, int]:
+        """Wider counting is opt-in and never reassigns a shipment to an owner."""
+        if include_other_scopes is True and self.platform in ("cainiao", "taobao"):
+            return count_statuses(self.parcels)
+        return self.counts
+
+    def scope_summary(self) -> dict[str, dict[str, int]]:
+        """Aggregate pre-filter totals without retaining recipient information."""
+        if self.platform not in ("cainiao", "taobao"):
+            return {}
+        totals = dict.fromkeys(("direct", "linked", "uncertain"), 0)
+        pickups = totals.copy()
+        for parcel in self.parcels:
+            scope = parcel.account_scope or "direct"
+            totals[scope] += 1
+            if parcel.canonical_status == ParcelStatus.READY_FOR_PICKUP:
+                pickups[scope] += 1
+        return {"scope_counts": totals, "scope_ready_for_pickup": pickups}
+
     def coverage_notice(self, previous: ParcelSnapshot | None) -> str:
         """Flag an abrupt change without treating outdated parcels as current."""
         if previous is None or previous.account_id != self.account_id:

@@ -4,7 +4,12 @@
 
 升级前请备份 HA 配置。更新集成后重启 HA，再刷新浏览器。保留已有账号，已导入的蓝图需单独更新。
 
-## 0.9.1 · 2026-12-13
+## 0.9.2 · 2026-12-14
+
+- **拼多多**　运单查询缺少轨迹时，尝试使用当前账号对应的订单号查询。支持驿站、近期和历史订单。弹窗区分补查未开启、来源不可用和暂时暂停。[排查步骤](docs/troubleshooting.md#拼多多某个账号没有轨迹) · [反馈 #4](https://github.com/bilezhou/homeassistant-guotrace/issues/4)
+- **菜鸟和淘宝**　可按账号选择将关联号码和待确认包裹计入数量传感器，默认关闭。「最近更新」提供各组总数与待取数。无法识别的首屏和标有后续分页的空首页会提示同步异常。[统计范围与排查](docs/troubleshooting.md#菜鸟或淘宝的数量传感器全为零) · [反馈 #5](https://github.com/bilezhou/homeassistant-guotrace/issues/5)
+
+## 0.9.1 · 2026-12-13　[提交](https://github.com/bilezhou/homeassistant-guotrace/commit/4ab17c11c1c9e9f5ced0f0726ac3643dae95c579)
 
 - **[取件清单](docs/dashboard.md#在哪里看取件码)**　集中显示当前筛选范围内的待取件，按驿站排列。同一账号、同一驿站的相同取件码合并显示，保留实际件数。可在卡片编辑器关闭入口。
 - **复制取件码**　在不支持剪贴板接口的浏览器中尝试选中复制，受限时提示长按操作。

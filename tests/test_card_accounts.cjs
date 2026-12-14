@@ -575,6 +575,21 @@ test("opening pickup details rechecks even when older traces exist", async () =>
 });
 
 
+test("empty direct scope and missing PDD traces explain the relevant account setting", () => {
+  const view = freshCard();
+  view._accountScope = "direct";
+  view._payload = {scope_counts:{direct:0,linked:1,uncertain:1}};
+  assert.match(view._visibilityFilter(), /传感器统计范围/);
+  view._payload.scope_counts.linked = view._payload.scope_counts.uncertain = 0;
+  assert.doesNotMatch(view._visibilityFilter(), /传感器统计范围/);
+  for (const [key, pattern] of [["off", /未开启补查/], ["unavailable", /来源不可用/],
+                               ["paused", /暂停/], ["ready", /已配置菜鸟补查/]]) {
+    assert.match(view._timelineHTML([], "no_trace", 0, "", "", key), pattern);
+    assert.doesNotMatch(view._timelineHTML([], "authentication", 0, "", "", key), pattern);
+  }
+  assert.doesNotMatch(view._timelineHTML([], "empty"), /菜鸟/);
+});
+
 test("bound phone tabs request separate snapshots and reset when switching accounts", async () => {
   for (const display_mode of ["full", "overview"]) {
     const view = freshCard();
