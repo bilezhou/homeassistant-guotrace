@@ -1381,3 +1381,37 @@ test("themes track HA appearance and clear custom values when returning to autom
     assert.equal(props.has("--gt-surface"),false);
   } finally {window.CSS=old;}
 });
+
+test("same-city thumbnails stay separate on a phone, near the border and at full zoom", async()=>{
+  const {fanSlots,fitView,zoomView}=await offlineMap();
+  for(const [width,height,size] of [[282,210,40],[350,350,40],[760,400,64],[1200,530,48]]){
+    const max=zoomView(fitView(width,height,[{x:12100,y:-3250}]),100,width,height);
+    assert.equal(max.zoom,10);
+    for(const [x,y] of [[width/2,height/2],[width/2,38],[18,12],[width-18,height/2]]){
+      const occupied=[[width-54,height-124,width,height]];
+      const slots=fanSlots(x,y,3,size,width,height,occupied);
+      assert.equal(slots.length,3);
+      slots.forEach((a,i)=>{
+        assert.ok(a.x>=size/2 && a.x<=width-size/2 && a.y>=size/2 && a.y<=height-size/2);
+        assert.ok(Math.hypot(a.x-x,a.y-y)>size/2);
+        assert.ok(a.x+size/2<width-54 || a.y+size/2<height-124);
+        for(const b of slots.slice(i+1))assert.ok(Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))>=size);
+      });
+    }
+    assert.equal(fanSlots(width/2,height/2,50,size,width,height).length<=8,true);
+  }
+});
+
+test("map items have no overlaid detail trigger and the logistics action stays distinct",()=>{
+  const view=freshCard();
+  const parcel={parcel_id:"mock",canonical_status:"in_transit",title:"item"};
+  view.setConfig({display_mode:"map"});
+  const markup=view._renderParcel(parcel);
+  assert.doesNotMatch(markup,/class="parcel-open"/);
+  assert.match(markup,/class="timeline-open" aria-haspopup="dialog"/);
+  assert.match(markup,/class="gt-locate"/);
+  view.setConfig({display_mode:"full"});
+  assert.match(view._renderParcel(parcel),/class="parcel-open" aria-haspopup="dialog"/);
+  view.setConfig({display_mode:"map",show_timeline:false,show_details:false});
+  assert.doesNotMatch(view._renderParcel(parcel),/timeline-open|parcel-open/);
+});

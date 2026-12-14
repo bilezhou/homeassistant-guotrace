@@ -6,6 +6,8 @@
 
 ![多账号路线地图与包裹卡片，内容均为虚构](map-demo.png)
 
+![同城包裹展开示例，数字和缩略图均为演示数据](map-same-city.png)
+
 ## 手机与客厅
 
 <p align="center">

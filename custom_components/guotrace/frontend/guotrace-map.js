@@ -204,6 +204,41 @@ export function clusterPins(markers,diameter) {
   }
 }
 
+// Keep the observed city fixed. Only the clickable thumbnails move.
+// Reserve the centre for the city dot (or a page button for large groups).
+export function fanSlots(x,y,count,diameter,width,height,reserved=[]) {
+  const step=diameter+12, pad=diameter/2+6;
+  const limit=Math.min(8,count);
+  const slots=[];
+  function offer(px,py) {
+    if(px<pad || px>width-pad || py<pad || py>height-pad) return;
+    if(Math.hypot(px-x,py-y)<diameter/2+25) return;
+    if(reserved.some(([l,t,r,b])=>px+pad>l && px-pad<r && py+pad>t && py-pad<b))return;
+    if(slots.some(p=>Math.abs(p.x-px)<step-1 && Math.abs(p.y-py)<step-1))return;
+    slots.push({x:px,y:py});
+  }
+  const radius=Math.max(step+6,step/(2*Math.sin(Math.PI/Math.max(2,limit)))*1.35);
+  const edge=Math.min(x,y,width-x,height-y);
+  const inward=edge===y?Math.PI/2:edge===height-y?-Math.PI/2:edge===width-x?Math.PI:0;
+  const half=edge<pad+radius && limit<=5;
+  const angle=half?inward-Math.PI/2:limit===2?0:-Math.PI/2;
+  const stride=half?Math.PI/Math.max(1,limit-1):2*Math.PI/limit;
+  const reach=half?Math.max(radius,step/(2*Math.sin(stride/2))*1.3):radius;
+  for(let n=0;n<limit;n++) {
+    const a=angle+stride*n;
+    offer(x+Math.cos(a)*reach,y+Math.sin(a)*reach);
+  }
+  // Near a screen edge or another cluster, use the nearest clear slots.
+  for(let ring=1;ring<=4 && slots.length<limit;ring++){
+    for(let i=-ring;i<=ring && slots.length<limit;i++){
+      for(let j=-ring;j<=ring && slots.length<limit;j++) {
+        if(Math.max(Math.abs(i),Math.abs(j))===ring)offer(x+i*step,y+j*step);
+      }
+    }
+  }
+  return slots;
+}
+
 function colorFor(key) {
   let hash = 0;
   for (const letter of String(key)) hash = (hash * 31 + letter.charCodeAt(0)) >>> 0;
@@ -230,7 +265,7 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
       const child=document.createElement(tag);
       child.textContent=value;child.className=cls;parent.append(child);return child;
     }
-    add(preview,"strong",name+" · "+rows.length+" 件"+(pin.marker.cluster?"　点击放大":rows.length>1?"　点击逐件查看":""));
+    add(preview,"strong",name+" · "+rows.length+" 件"+(pin.marker.more?"　点击换一组":pin.marker.cluster?"　点击放大":rows.length>1?"　点击展开":""));
     const limit=height<270?1:height<380?2:3;
     for(const r of rows.slice(0,limit)) {
       const line=add(preview,"div","");
@@ -264,17 +299,27 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
       button.onclick=()=>{hide();activate(button.marker);};
       buttons.set(key,button);pins.append(button);
     }
-    const changed=button.marker?.rows[0]!==rows[0] || button.marker?.rows.length!==rows.length;
+    const changed=button.marker?.rows[0]!==rows[0] || button.marker?.rows.length!==rows.length ||
+      button.marker?.more!==marker.more;
     button.marker=marker;
     button.style.setProperty("--pin",color);
     if(changed) {
-      button.className="gt-pin"+(marker.cluster?" gt-cluster":"");
+      button.className="gt-pin"+(marker.cluster?" gt-cluster":"")+(marker.group?" gt-leaf":"");
       button.replaceChildren();
-      button.setAttribute("aria-label",name+" · "+rows.length+" 件 · "+(marker.cluster?"点击放大":rows[0].title));
-      const image=rows[0].image;
+      const action=marker.more?"换一组":marker.cluster?"点击放大":rows.length>1?"点击展开":rows[0].title;
+      button.setAttribute("aria-label",name+" · "+rows.length+" 件 · "+action);
+      const image=marker.more?null:rows[0].image;
       if(image) button.append(thumbnail(image,()=>{ if(button.marker.rows[0].image===image) button.classList.add("dot"); }));
-      else button.classList.add("dot");
-      if(rows.length>1) {
+      else if(!marker.more) button.classList.add("dot");
+      if(marker.more) {
+        button.classList.add("gt-more");
+        button.textContent="+"+marker.more;
+      } else if(marker.group) {
+        const badge=document.createElement("b");
+        badge.textContent=String(marker.number);
+        button.append(badge);
+      }
+      if(rows.length>1 && !marker.more) {
         const count=document.createElement("b");
         count.textContent=rows.length;button.append(count);
       }
@@ -282,7 +327,8 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
     button.style.left=x+"px";button.style.top=y+"px";
   }
   let width=0, height=0, zoom=1, centerX=0, centerY=0, selected=null, drag=null;
-  let targets=[], frame=0, stopped=false;
+  let targets=[], frame=0, stopped=false, expanded=null;
+  const offsets=new Map();
   const palette = theme.palette || (dark
     ? ["#122738","#223746","#1e4054","#355668","#90aabc","#e2f1ff","#132535"]
     : ["#c7e2fa","#f0f4f7","#b8dbf7","#9ccbed","#71869b","#173d64","#ffffff"]);
@@ -295,6 +341,7 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
   let minimum=0,padding=0;
   function camera(){return {x:centerX,y:centerY,zoom,min:minimum,pad:padding};}
   function apply(view) {
+    if(view.zoom<zoom){expanded=null;offsets.clear();}
     centerX=view.x; centerY=view.y; zoom=view.zoom; minimum=view.min; padding=view.pad;
     zoomOut.disabled=zoom<=minimum+1e-8;
     zoomIn.disabled=zoom>=MAX_ZOOM-1e-8;
@@ -313,10 +360,19 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
     apply(focus ? view : boundView(view,width,height));
   }
   function activate(marker) {
-    if(marker.cluster && zoom<MAX_ZOOM-.001) {
+    if(marker.more) {
+      offsets.set(marker.key,(marker.offset+marker.step)%marker.rows.length);
+      schedule();
+    } else if(marker.group) {
+      choose(marker.group,marker.rows[0]);
+    } else if(marker.cluster && zoom<MAX_ZOOM-.001) {
       const view=fitView(width,height,marker.nodes,null,size);
       view.zoom=Math.min(MAX_ZOOM,Math.max(zoom*1.8,view.zoom));
       apply(boundView(view,width,height));
+    } else if(marker.rows.length>1 && marker.key && !marker.compact) {
+      expanded=marker.key;
+      offsets.delete(marker.key);
+      schedule();
     } else choose(marker.rows);
   }
   function wheel(event) {
@@ -438,21 +494,59 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
       if(x<0||y<0||x>width||y>height)continue;
       (type==="scan"?anchors:symbols).push({node,rows,type,x,y});
     }
-    for(const group of clusterPins(anchors,diameter)){
+    const groups=clusterPins(anchors,diameter);
+    const busy=groups.some(p=>p.x+diameter/2+8>width-56 && p.y+diameter/2+8>height-128);
+    controls.style.top=busy?"8px":"auto";
+    controls.style.bottom=busy?"auto":"12px";
+    occupied.push(busy?[width-54,0,width,124]:[width-54,height-132,width,height]);
+    const pendingFans=[];
+    for(const group of groups){
       const {x,y,rows,nodes}=group;
       const radius=diameter/2+6;
       const cluster=nodes.length>1;
       const name=cluster?nodes.length+" 个城市":nodes[0].name;
       const key=nodes.map(n=>n.name).sort().join("/");
       const color=cluster ? (dark?"#235890":"#12579c") : rows[0].color;
-      occupied.push([x-radius,y-radius-5,x+radius+6,y+radius]);
-      const pin={key,name,x,y,rows,color,cluster,nodes,radius};
-      pinList.push(pin);actual.add(key);pinFor(pin);
+      const box=[x-radius,y-radius-5,x+radius+6,y+radius];
+      occupied.push(box);
+      const pin={key,name,x,y,rows,color,cluster,nodes,radius,box};
+      if(rows.length>1 && (expanded===key || zoom>=MAX_ZOOM-.001)){
+        pendingFans.push(pin);
+      } else {
+        pinList.push(pin);actual.add(key);pinFor(pin);
+      }
     }
-    const busy=pinList.some(p=>p.x+p.radius>width-56 && p.y+p.radius>height-128);
-    controls.style.top=busy?"8px":"auto";
-    controls.style.bottom=busy?"auto":"12px";
-    occupied.push(busy?[width-54,0,width,124]:[width-54,height-132,width,height]);
+    for(const pin of pendingFans) {
+      const {x,y,rows,key,name}=pin;
+      const slots=fanSlots(x,y,rows.length,diameter,width,height,occupied.filter(b=>b!==pin.box));
+      if(!slots.length) {
+        // A very small or crowded canvas still has an accessible next-item path.
+        pin.compact=true;pinList.push(pin);actual.add(key);pinFor(pin);continue;
+      }
+      const offset=(offsets.get(key)||0)%rows.length;
+      for(const [i,slot] of slots.entries()){
+        const index=(offset+i)%rows.length, row=rows[index];
+        const [cx,cy]=pos(row.current);
+        ctx.save();
+        ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(slot.x,slot.y);
+        ctx.lineWidth=3;ctx.strokeStyle=paper;ctx.stroke();
+        ctx.lineWidth=1.5;ctx.strokeStyle=row.color;ctx.stroke();
+        ctx.restore();
+        dot(cx,cy,4,row.color,paper,1.5);
+        const r=diameter/2+5;
+        occupied.push([slot.x-r,slot.y-r-5,slot.x+r+6,slot.y+r]);
+        const leaf={...slot,key:key+"#"+index,name:row.current.name,rows:[row],group:rows,
+          color:row.color,radius:r,number:index+1};
+        actual.add(leaf.key);pinFor(leaf);
+      }
+      if(slots.length<rows.length) {
+        Object.assign(pin,{more:rows.length-slots.length,step:slots.length,offset,cluster:false});
+        actual.add(key);pinFor(pin);
+      }
+      const centerRadius=slots.length<rows.length?20:5;
+      pin.box.splice(0,4,x-centerRadius,y-centerRadius,x+centerRadius,y+centerRadius);
+      pinList.push({...pin,captionOnly:true,radius:centerRadius});
+    }
     for(const {node,rows,type,x,y} of symbols){
       // Secondary city dots may lose their label, never move them off the route.
       const color=type==="start"?rows[0].color:theme.planned||"#038a72";
@@ -465,12 +559,14 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
     for (const marker of pinList) {
       const {name:caption,x,y,rows,radius}=marker;
       const w=ctx.measureText(caption).width+19;
-      for (const [l,t] of [[x-w/2,y-radius-32],[x-w/2,y+radius+6],[x+radius+6,y-13],[x-w-radius-6,y-13]]) {
+      const above=marker.captionOnly && radius===5 ? y-34 : y-radius-32;
+      for (const [l,t] of [[x-w/2,above],[x-w/2,y+radius+6],[x+radius+6,y-13],[x-w-radius-6,y-13]]) {
         if (!free(l,t,w,26)) continue;
         ctx.fillStyle=paper;ctx.shadowColor="#112b4f28";ctx.shadowBlur=7;
         ctx.beginPath();ctx.roundRect(l,t,w,26,9);ctx.fill();ctx.shadowBlur=0;
         ctx.fillStyle=ink;ctx.fillText(caption,l+9.5,t+13);
-        targets.push({l,t,w,h:26,marker});break;
+        if(!marker.captionOnly) targets.push({l,t,w,h:26,marker});
+        break;
       }
     }
     for(const [name,[px,py,minor]] of atlas.labels) {
@@ -518,6 +614,7 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
     const box=canvas.getBoundingClientRect(),x=e.clientX-box.left,y=e.clientY-box.top;
     const hit=targets.slice().reverse().find(t=>x>=t.l&&x<=t.l+t.w&&y>=t.t&&y<=t.t+t.h);
     if(hit) activate(hit.marker);
+    else if(expanded){expanded=null;offsets.clear();schedule();}
   };
   return {
     setTheme(next) {
@@ -527,7 +624,7 @@ function makeView(canvas, atlas, routes, dark, choose, size, theme={}) {
       for(const r of routes)r.color=theme.route||colorFor(r.id);
       schedule();
     },
-    focus(row) { selected=row;fit(); },
+    focus(row) { selected=row;expanded=null;offsets.clear();fit(); },
     zoom(factor) { if(width)apply(zoomView(camera(),factor,width,height)); },
     dispose() { stopped=true;stage.removeEventListener("wheel",wheel);resize.disconnect();cancelAnimationFrame(frame); },
   };
@@ -547,8 +644,9 @@ export async function mountMap(container, records, options) {
   count.textContent=known.length+" / "+routes.length+" 件有扫描城市";
   const legend=container.querySelector(".gt-map-key");
   let stack=[], page=0;
-  const view=makeView(canvas,atlas,routes,options.dark,rows=>{
-    stack=rows;page=0;select(rows[0],true);
+  const blank=container.querySelector(".gt-map-empty");
+  const view=makeView(canvas,atlas,routes,options.dark,(rows,chosen=rows[0])=>{
+    stack=rows;page=Math.max(0,rows.indexOf(chosen));select(chosen,true);
   },options.size,options.theme);
   function button(label,callback) {
     const el=document.createElement("button");
@@ -565,6 +663,8 @@ export async function mountMap(container, records, options) {
     readout.append(box);
   }
   function select(row,fromMap=false) {
+    const unlocated=!!row && !(row.current||row.origin||row.dest||row.plan.length);
+    if(blank) blank.hidden=!unlocated;
     view.focus(row);
     options.save(row?.id);
     readout.replaceChildren();
@@ -574,13 +674,13 @@ export async function mountMap(container, records, options) {
     }
     if(!row) {
       describe(mapped.length?"全部路线":"暂无可定位的包裹",
-        mapped.length?"滚轮缩放，点聚合标记放大，点商品居中":"仍可查看包裹详情，等待平台提供城市节点");
+        mapped.length?"点数字放大，点同城商品图展开，点卡片定位":"仍可查看包裹详情，等待平台提供城市节点");
       return;
     }
     if(fromMap) options.reveal(row);
     const path=row.points.map(p=>p.name);
     const last=path.length>3?["…",...path.slice(-3)]:path;
-    let progress=last.join(" → ") || "暂无扫描城市";
+    let progress=last.join(" → ") || (unlocated?"平台暂未提供可定位的城市": "暂无扫描城市");
     if(row.next) progress+=" · 预计下一站 "+row.next.name;
     if(row.dest && row.plan.length && row.dest.name!==row.next?.name) progress+=" · 目的地 "+row.dest.name;
     if(row.eta) progress+=" · "+row.eta;
@@ -588,7 +688,7 @@ export async function mountMap(container, records, options) {
     if(stack.length>1) button((page+1)+"/"+stack.length+" 下一件",()=>{
       page=(page+1)%stack.length;select(stack[page],true);
     });
-    if(options.details) button("详情",()=>options.details(row.parcel));
+    if(options.details) button("查看物流",()=>options.details(row.parcel));
     button("全部",()=>select(null));
   }
   container.querySelector("[data-zoom=in]").onclick=()=>view.zoom(1.55);
@@ -599,12 +699,17 @@ export async function mountMap(container, records, options) {
     if(!b)continue;
     const label=r.current?.name || (r.origin || r.dest || r.plan.length ? "查看起终点" : "");
     b.textContent=label ? "定位 · "+label : "暂无定位";
-    b.disabled=!label;
+    b.disabled=false;
+    b.classList.toggle("no-city",!label);
     b.style.setProperty("--pin",r.color);
-    b.onclick=()=>{
-      stack=[r];page=0;select(r);
-      if(container.getBoundingClientRect().bottom<100) container.scrollIntoView({block:"nearest"});
-    };
+    b.onclick=()=>locate(r,true);
+  }
+  function locate(row,revealMap=false) {
+    stack=row.current ? routes.filter(r=>r.current?.name===row.current.name) : [row];
+    page=stack.indexOf(row);
+    select(row);
+    if(revealMap && container.getBoundingClientRect().bottom<100)
+      container.scrollIntoView({block:"nearest"});
   }
   const original=routes.find(r=>r.id===options.selected);
   if(original?.current) {
@@ -615,7 +720,7 @@ export async function mountMap(container, records, options) {
   legend.hidden=false;
   view.locate=parcel=>{
     const row=routes.find(r=>r.parcel===parcel || (parcel.parcel_id && parcel.parcel_id===r.parcel.parcel_id && parcel.entry_id===r.parcel.entry_id));
-    if(row && (row.current||row.origin||row.dest||row.plan.length)) {stack=[row];page=0;select(row);}
+    if(row) locate(row);
   };
   return view;
 }

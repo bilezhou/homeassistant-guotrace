@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.7";
+const CARD_VERSION = "0.9.8";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -654,7 +654,7 @@ class GuoTraceCard extends HTMLElement {
         map_height: "地图高度（窄屏自动收缩）",
         map_columns: "地图旁卡片列数（0 自动，窄屏自动减少）",
         map_image_size: "地图商品图片大小（窄屏最大 40 像素）",
-        show_details: "点击包裹查看详情和轨迹",
+        show_details: "点击包裹查看详情（地图模式点查看物流）",
         show_notes: "显示和编辑我的包裹备注",
         layout: "布局模式",
         columns: "网格列数（0 为自动）",
@@ -2034,7 +2034,9 @@ class GuoTraceCard extends HTMLElement {
           ${eventCount ? `<small>${eventCount} 条</small>` : ""}<span aria-hidden="true">›</span>
         </button>`
       : "";
-    const canOpen = !detail && this._config.show_details;
+    // The full-card dialog button overlays the photo and title in list mode.
+    // In map mode use the real location button for mouse, touch and keyboard.
+    const canOpen = !detail && !this._mapMode && this._config.show_details;
     const reason = status === "exception" || status === "unknown";
     const hint = reason && this._config.show_event && !parcel.latest_event
       ? `<p class="reason">${status === "exception" ? "平台标记为异常" : "平台状态尚未识别"}，请在官方应用核对。</p>` : "";
@@ -2102,6 +2104,7 @@ class GuoTraceCard extends HTMLElement {
       <div class="gt-map-stage">
         <canvas aria-label="城市轨迹示意图，可通过包裹卡片的城市按钮定位"></canvas>
         <div class="gt-map-pins"></div>
+        <div class="gt-map-empty" role="status" hidden>这件包裹暂无定位</div>
         <div class="gt-map-preview" role="tooltip" hidden></div>
         <div class="gt-zoom">
           <button type="button" aria-label="放大地图" data-zoom="in">＋</button>
@@ -2151,7 +2154,7 @@ class GuoTraceCard extends HTMLElement {
         version:CARD_VERSION, current, timestamp, reveal, theme:this._mapTheme, selected:this._mapSelection, size:this._config.map_image_size,
         dark:this._hass?.themes?.darkMode ?? window.matchMedia?.("(prefers-color-scheme: dark)").matches,
         save:id=>{ if (current()) this._mapSelection = id; },
-        details:this._config.show_details ? p=>this._openDetails(p) : null,
+        details:this._config.show_details || this._config.show_timeline ? p=>this._openDetails(p) : null,
       });
       if (!current()) { handle?.dispose(); return; }
       this._mapHandle = handle;
@@ -2889,10 +2892,12 @@ class GuoTraceCard extends HTMLElement {
         });
       });
       if(this._mapMode) row.addEventListener("click",event=>{
-        if(!event.target.closest("button,a,input,summary,select") && !window.getSelection?.()?.toString())
-          row.querySelector(".gt-locate:not(:disabled)")?.click();
+        if(event.target.closest("button,a,input,summary,select,textarea,[role=button]")) return;
+        if(window.getSelection?.()?.toString()) return;
+        row.querySelector(".gt-locate:not(:disabled)")?.click();
       });
-      row.querySelectorAll(".parcel-open, .timeline-open").forEach(button => {
+      const openers=this._mapMode ? ".timeline-open" : ".parcel-open, .timeline-open";
+      row.querySelectorAll(openers).forEach(button => {
         button.addEventListener("click", () => this._openDetails(parcels[i]));
       });
     });
@@ -3307,6 +3312,13 @@ class GuoTraceCard extends HTMLElement {
       .gt-cluster img { opacity:.16; border-radius:50%; }
       .gt-pin.gt-cluster b { inset:auto; position:relative; color:white; text-shadow:0 1px 4px #001321; font-size:clamp(12px,calc(var(--diameter)*.4),18px);
         padding:0; background:none; border:0; font-weight:750; }
+      .gt-pin.gt-leaf.dot { width:var(--diameter); height:var(--diameter); border-radius:30%; }
+      .gt-pin.gt-leaf.dot b { position:static; font-size:14px; border:none; background:none; }
+      .gt-pin.gt-more { border:2px solid white; border-radius:50%; background:#165389; color:#fff;
+        width:36px; height:36px; font-size:12px; font-weight:700; }
+      .gt-map-empty:not([hidden]) { pointer-events:none; position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+        max-width:80%; padding:9px 14px; background:var(--gt-surface); border:1px solid var(--gt-border);
+        color:var(--primary-text-color); border-radius:12px; box-shadow:0 3px 14px #0c24451a; font-size:14px; }
       .gt-pin:hover, .gt-pin:focus-visible { z-index:2; outline:3px solid var(--pin); outline-offset:3px; }
       .gt-map-preview { position:absolute; z-index:5; width:min(300px,calc(100% - 16px)); padding:12px; color:var(--primary-text-color);
         box-shadow:0 8px 30px #001b3940; border:1px solid var(--gt-border); border-radius:14px; background:var(--gt-surface);
@@ -3344,7 +3356,7 @@ class GuoTraceCard extends HTMLElement {
       .gt-map-layout .eta strong, .parcel-detail .eta strong { white-space:normal; }
       .gt-map-layout .gt-selected { border-color:var(--gt-accent); background:var(--gt-accent-soft); }
       .gt-locate { position:relative; z-index:2; display:inline-flex; align-items:center; gap:5px; margin-top:7px; padding:5px 9px; font-size:12px; }
-      .gt-locate:not(:disabled)::before { content:""; width:8px; height:8px; background:var(--pin); border-radius:50%; }
+      .gt-locate:not(:disabled):not(.no-city)::before { content:""; width:8px; height:8px; background:var(--pin); border-radius:50%; }
       .gt-locate:disabled { cursor:default; background:none; padding-left:0; color:var(--gt-muted); }
       .manage-bar .gt-map-switch { background:var(--gt-accent-soft); font-weight:650; }
       @container (max-width:850px) {
