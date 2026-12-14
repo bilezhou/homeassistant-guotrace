@@ -301,3 +301,19 @@ def test_official_paste_diagnostics(flow_module):
         with pytest.raises(flow_module.SessionImportError) as exc:
             parse(name, value)
         assert flow_module._flow_error(exc.value) == expected and value not in str(exc.value)
+
+
+@pytest.mark.parametrize("platform", ["jd","pdd","cainiao"])
+def test_095_manual_session_refresh_reuses_existing_entry(flow_module,platform):
+    async def run():
+        flow=flow_module.GuoTraceConfigFlow()
+        entry=SimpleNamespace(domain=flow_module.DOMAIN,title="demo",data={"platform":platform})
+        flow.context={"entry_id":"example"}
+        flow.hass=SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda _:entry))
+        result=await flow.async_step_reconfigure()
+        assert result["step_id"]=="reauth_confirm"
+        assert flow._reauth_entry is entry and flow._platform==platform
+        entry.domain="foreign"
+        flow.async_abort=lambda **kw: kw
+        assert (await flow.async_step_reconfigure())["reason"]=="reauth_failed"
+    asyncio.run(run())

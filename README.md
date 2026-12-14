@@ -51,7 +51,7 @@
 <details>
 <summary>侧边栏找不到裹迹，或卡片加载失败？</summary>
 
-先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.9.4`。
+先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.9.5`。
 
 </details>
 

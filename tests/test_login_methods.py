@@ -631,3 +631,21 @@ def test_094_jd_pending_and_current_station_scan(modules):
     assert snap.counts["ready_for_pickup"]==1 and snap.parcels[0].pickup_code=="7-9-1234"
     assert snap.untracked_orders[0]["kind"]=="pending_shipment"
     assert "kind" not in snap.untracked_orders[1]
+
+
+def test_pdd_station_dependency_rejects_false_empty_and_auth_bypass(modules):
+    pdd = modules.providers.PinduoduoClient(None, {"cookie":"PDDAccessToken=demo; pdd_user_id=1"})
+    pdd._session = SimpleNamespace(request=lambda *a, **k:MockResponse({},status=424))
+    pdd._orders = AsyncMock(return_value=[{"trackingNumber":"DEMO12345888", "orderSn":"demo-22",
+                                            "orderStatusPrompt":"待收货", "shippingTime":"1700000000"}])
+    snap=asyncio.run(pdd.async_fetch_snapshot("example",detail_limit=0))
+    assert len(snap.parcels)==1 and snap.partial and "424" in snap.warning
+    pdd._orders = AsyncMock(return_value=[])
+    with pytest.raises(modules.providers.StationServiceUnavailable):
+        asyncio.run(pdd.async_fetch_snapshot("example",detail_limit=0))
+    for status,err in ((403, modules.api.CainiaoAuthError), (429, modules.api.CainiaoRateLimitError)):
+        pdd._session = SimpleNamespace(request=lambda *a, **k:MockResponse({},status=status))
+        pdd._orders.reset_mock()
+        with pytest.raises(err):
+            asyncio.run(pdd.async_fetch_snapshot("example",detail_limit=0))
+        pdd._orders.assert_not_awaited()

@@ -20,7 +20,7 @@ from .const import (
 )
 from .models import (
     COMPLETED_STATUSES, Parcel, ParcelSnapshot, ParcelStatus, _parse_event_time,
-    newest_event, normalize_status, ticket_from_scan,
+    newest_event, normalize_status, ticket_from_scan, confirms_station_completion,
 )
 from .visibility import DATA_VISIBILITY, shipment_key
 
@@ -45,7 +45,7 @@ def station_arrival(parcel, events, *, paired=True):
         # A generic station signature does not prove collection by a recipient.
         if paired and parcel.canonical_status != ParcelStatus.READY_FOR_PICKUP:
             return None
-        if status == ParcelStatus.DELIVERED and not any(word in latest.text for word in (
+        if status == ParcelStatus.DELIVERED and not confirms_station_completion(latest.text) and not any(word in latest.text for word in (
             "本人已签收", "本人签收", "收件人已签收", "收件人签收",
             "签收人：本人", "签收人：【本人】", "已交付收件人",
         )):

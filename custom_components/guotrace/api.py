@@ -36,6 +36,7 @@ from .models import (
     ParcelStatus,
     TrackingEvent,
     confirms_recipient_pickup,
+    confirms_station_completion,
     ticket_from_scan,
     newest_event,
 )
@@ -330,7 +331,7 @@ _SIGN_CODES = {"SIGN", "SIGNED", "TMS_SIGN", "DELIVERED"}
 
 def _recipient_signature(text: str) -> bool:
     """Only full statements, never station signatures or instructions."""
-    return text.strip().rstrip("。.!！").strip() in {
+    return confirms_station_completion(text) or text.strip().rstrip("。.!！").strip() in {
         "本人签收", "本人已签收", "收件人签收", "收件人已签收",
     }
 

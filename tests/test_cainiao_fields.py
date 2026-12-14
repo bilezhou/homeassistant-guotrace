@@ -372,3 +372,32 @@ def test_pickup_detail_binds_to_waybill_and_does_not_reuse_hidden_or_cached_code
     assert not other.pickup_code
     client._async_detail = AsyncMock(return_value=detail)
     assert "pickup_code" not in asyncio.run(client.async_shipping_detail(waybill))
+
+
+def test_station_channel_final_receipt_after_pickup_notification(client):
+    message = "【驿站】包裹已签收！如有问题请联系示例站，您的快递已经妥投。"
+    parcel = client._parse_package({
+        "mailNo":"DEMO12345678", "logisticsStatus":"SIGN", "lastLogisticDetail":message,
+        "signedDate":"2026-11-03 16:22:00", "packageStation":{"pointName":"示例驿站"},
+    }, "demo")
+    assert parcel.canonical_status.value == "delivered"
+    parcel = client._parse_package({"mailNo":"DEMO12345678","logisticsStatusDesc":"待取件",
+                                    "statusTime":"2026-11-02 09:00:00"}, "demo")
+    detail = client._parse_detail({"data":{"mailNo":"DEMO12345678","detailList":[
+        {"time":"2026-11-02 09:00:00","desc":"已到达驿站，请及时取件"},
+        {"time":"2026-11-03 16:22:00","desc":message},
+    ]}})
+    client._apply_detail(parcel,detail)
+    assert parcel.canonical_status.value == "delivered" and parcel.signed_time
+
+
+@pytest.mark.parametrize("message", [
+    "【驿站】包裹已签收，请凭取件码领取",
+    "【驿站】包裹已签收，您的快递已妥投至代收点，待取件",
+    "【驿站】包裹已签收，请及时领取，您的快递已经妥投",
+    "【驿站】包裹已签收，快件未妥投",
+])
+def test_station_channel_does_not_finish_on_station_acceptance(client, message):
+    parcel = client._parse_package({"mailNo":"DEMO12345678", "logisticsStatusDesc":"待取件",
+                                    "lastLogisticDetail":message}, "demo")
+    assert parcel.canonical_status.value == "ready_for_pickup"

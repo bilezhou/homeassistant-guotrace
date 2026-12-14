@@ -213,6 +213,10 @@ def _embedded_timeline(row: dict[str, Any]) -> list[TrackingEvent]:
     return []
 
 
+class StationServiceUnavailable(CainiaoConnectionError):
+    """The PDD station feed failed independently of the normal shopping order page."""
+
+
 class BaseProvider:
     """Small shared base for account-scoped provider clients."""
 
@@ -255,6 +259,9 @@ class BaseProvider:
                     raise CainiaoResponseError("响应超过大小限制")
                 if response.status in (401, 403):
                     raise CainiaoAuthError(f"{provider_name(self.platform)}会话失效或需要官方验证")
+                if (response.status == 424 and self.platform == PLATFORM_PDD
+                        and urlparse(url).path == "/api/express_trackbox/station/package"):
+                    raise StationServiceUnavailable("拼多多驿站接口暂不可用（HTTP 424）")
                 if response.status == 429 and self.platform == PLATFORM_PDD:
                     raise CainiaoRateLimitError("拼多多访问频繁，请稍后再试")
                 if response.status < 200 or response.status >= 300:
@@ -635,12 +642,7 @@ class PinduoduoClient(BaseProvider):
                 item.pickup_code = code
             item.refresh_status()
 
-    async def async_fetch_snapshot(
-        self,
-        account_name: str,
-        *,
-        detail_limit: int,
-    ) -> ParcelSnapshot:
+    async def _station_groups(self) -> list[dict[str, Any]]:
         payload = await self._call(
             "/api/express_trackbox/station/package",
             {
@@ -662,6 +664,22 @@ class PinduoduoClient(BaseProvider):
         groups = _list(combined)
         if len(groups) != len(combined):
             raise CainiaoResponseError("拼多多包裹分组无效")
+        return groups
+
+    async def async_fetch_snapshot(
+        self,
+        account_name: str,
+        *,
+        detail_limit: int,
+    ) -> ParcelSnapshot:
+        station_failure = None
+        try:
+            groups = await self._station_groups()
+        except StationServiceUnavailable as err:
+            if not self._uid:
+                raise
+            station_failure = err
+            groups = []
         parcels: list[Parcel] = []
         lookups: dict[str, _OrderLookup] = {}
         for group in groups:
@@ -702,7 +720,7 @@ class PinduoduoClient(BaseProvider):
                 )
                 parcel.refresh_status()
                 parcels.append(parcel)
-        missing = []
+        missing = ["驿站取件信息（HTTP 424）"] if station_failure else []
         pending: dict[str, dict[str, str]] = {}
         recent = []
         complete_front = False
@@ -730,6 +748,12 @@ class PinduoduoClient(BaseProvider):
                     missing.append(label)
         else:
             missing.append("购物订单")
+        # A failed station feed is never proof of an empty account.
+        if station_failure and (not complete_front or not recent):
+            raise StationServiceUnavailable(
+                "拼多多驿站暂不可用（HTTP 424），订单页也未返回可核对的列表。"
+                "请先在官方订单页检查登录，必要时在原账号菜单选择重新配置。"
+            ) from station_failure
         for row in recent:
             if ref := _OrderLookup.from_row(row):
                 lookups.setdefault(ref.tracking, ref)

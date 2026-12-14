@@ -254,11 +254,22 @@ def confirms_recipient_pickup(text: str) -> bool:
     return False
 
 
+def confirms_station_completion(text: str) -> bool:
+    """Some carriers prefix even their final handover scan with the station channel."""
+    message = re.sub(r"\s+", "", text)
+    if not re.match(r"^(?:【驿站】|\[驿站\])(?:您的?)?(?:包裹|快件|快递)已签收", message):
+        return False
+    if _contains(message, ("代签", "代收", "待取", "取件码", "取货码", "请取件", "请您取件",
+                           "待领取", "待自提", "已入柜", "已入库", "已放入", "请及时", "未妥投")):
+        return False
+    return bool(re.search(r"(?:您的?)?(?:快递|快件|包裹|邮件)已(?:经)?妥投", message))
+
+
 def is_station_arrival(text: str) -> bool:
     """Return True when a station/locker has the parcel for collection."""
 
     value = text.strip()
-    if not value or confirms_recipient_pickup(value):
+    if not value or confirms_recipient_pickup(value) or confirms_station_completion(value):
         return False
     if _contains(value, _RETURN_TERMS) or _contains(value, _NOT_ARRIVED_TERMS):
         return False
@@ -333,7 +344,7 @@ def normalize_status(
     personal = ("本人签收", "收件人签收", "本人已签收", "收件人已签收", "已交付收件人",
                 "签收人：本人", "签收人:本人", "签收人是本人", "签收人：【本人】", "签收人：【家门口】",
                 "已放在家门口", "已投递至家门口", "门口签收")
-    if _contains(text, personal):
+    if _contains(text, personal) or confirms_station_completion(latest_event) or confirms_station_completion(raw_status):
         return ParcelStatus.DELIVERED
     if is_station_arrival(event):
         return ParcelStatus.READY_FOR_PICKUP

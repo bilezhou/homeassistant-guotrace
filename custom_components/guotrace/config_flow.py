@@ -572,6 +572,16 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Let a user refresh a configured account without losing entities."""
         return await self.async_step_reauth({})
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Allow the owner to renew an existing login before HA detects expiration."""
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        if entry is None or entry.domain != DOMAIN:
+            return self.async_abort(reason="reauth_failed")
+        # Use the same identity checks and account-scoped session as reauth.
+        return await self.async_step_reauth(entry.data)
+
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
     ) -> config_entries.ConfigFlowResult:
