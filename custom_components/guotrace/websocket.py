@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
+from .api import parse_cookie_header
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
 from .follows import DATA_FOLLOWS, EVENT_FOLLOWS, can_follow
@@ -108,6 +109,62 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if field not in {"pickup_code", "pickup_station", "pickup_source", "manual_collection_at"} and not target.get(field) and value:
                     target[field] = value
     return list(merged.values())
+
+
+_LOGIN_HELP = {
+    "auth": "登录已失效，请在原账号重新认证。",
+    "verify": "平台要求安全验证，请先在官方应用或网页完成验证。",
+    "network": "连接失败，稍后重试。暂时不需要更换登录。",
+    "limited": "平台暂时限流，请等待下次自动同步。",
+}
+
+
+def _login_status(entry, domain):
+    """Return only fixed categories, times and flags. Never return credentials."""
+    status, checked = domain.get("login_health", {}).get(entry.entry_id, ("unknown", ""))
+    info = {"state": status, "checked": checked}
+    if entry.data.get("platform") == "jd":
+        values = parse_cookie_header(entry.data.get("cookie") or "")
+        info.update(kind="mobile" if values.get("pt_key") and values.get("pt_pin") else "desktop",
+                    standby=bool(entry.data.get("jd_backup_cookie")))
+        for key in ("jd_last_rotation", "jd_last_switch"):
+            stamp = entry.data.get(key)
+            if isinstance(stamp, str) and (when := _parse_event_time(stamp)):
+                info[key] = when.isoformat()
+    return info
+
+
+def _attach_logins(hass, rows, restrict):
+    """Include enabled accounts with a failed first sync for admin recovery."""
+    entries = getattr(getattr(hass, "config_entries", None), "async_entries", None)
+    if not callable(entries):
+        return
+    domain = hass.data[DOMAIN]
+    accounts = {row["entry_id"]: row for row in rows}
+    progress = getattr(getattr(hass.config_entries, "flow", None), "async_progress_by_handler", None)
+    pending = {(item.get("context") or {}).get("entry_id") for item in (progress(DOMAIN) if progress else ())
+               if (item.get("context") or {}).get("source") == "reauth"}
+    for entry in entries(DOMAIN):
+        key = entry.entry_id
+        if getattr(entry, "disabled_by", None) or (restrict and key not in restrict):
+            continue
+        platform = entry.data.get("platform", "cainiao")
+        if platform not in PROVIDERS:
+            continue
+        info = _login_status(entry, domain)
+        row = accounts.get(key)
+        if row is None:
+            row = {"entry_id": key, "account_name": entry.options.get("account_name") or entry.title,
+                   "platform": platform, "platform_name": PROVIDERS[platform]["name"],
+                   "stale": True, "unavailable": True, "warning": "等待首次成功同步，请检查账号状态。"}
+            rows.append(row)
+        if (key in pending or row.get("reauth")) and info["state"] == "unknown":
+            info["state"] = "auth"
+        row["login"] = info
+        state = info["state"]
+        if state in _LOGIN_HELP:
+            row["warning"] = _LOGIN_HELP[state]
+            row["reauth"] = state in ("auth", "verify")
 
 
 @websocket_api.websocket_command(
@@ -329,6 +386,8 @@ async def websocket_packages(
             },
         )
         return
+    if manage:
+        _attach_logins(hass, account_rows, set(msg.get("entry_ids") or []))
     connection.send_result(
         msg["id"],
         {

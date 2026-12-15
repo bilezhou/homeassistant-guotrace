@@ -1868,3 +1868,54 @@ async def test_adaptive_refresh_and_redacted_log(runtime, monkeypatch):
     with pytest.raises(PermissionError):
         await pdd._async_update_data()
     assert pdd.sync_log[0]["outcome"] == "auth" and "private" not in str(pdd.sync_log)
+
+
+@pytest.mark.asyncio
+async def test_login_health_preserves_scope_and_recovers_after_failed_setup(runtime):
+    coord = order_coord(runtime, "jd")
+    domain = {runtime.DATA_COORDINATORS:{},runtime.visibility.DATA_VISIBILITY:SimpleNamespace(hidden=set())}
+    hass = coord.hass
+    hass.data[runtime.DOMAIN] = domain
+    coord.entry.data.update(jd_backup_cookie="private",jd_last_rotation="2026-12-01T11:00:00+00:00")
+    hass.config_entries = SimpleNamespace(async_entries=lambda domain:[coord.entry])
+    conn = MagicMock()
+    conn.user.is_admin = True
+
+    async def result(**args):
+        await runtime.websocket.websocket_packages(hass, conn, dict(id=1,**args))
+        return conn.send_result.call_args.args[1]
+
+    for error,kind in [(runtime.api.CainiaoAuthError,"auth"),(runtime.api.CainiaoVerificationRequired,"verify"),
+                       (runtime.api.CainiaoRateLimitError,"limited"),(runtime.api.CainiaoConnectionError,"network")]:
+        coord.client.async_fetch_snapshot = AsyncMock(side_effect=error("private"))
+        with pytest.raises((RuntimeError, PermissionError)):
+            await coord._async_update_data()
+        data = await result()
+        row = data["accounts"][0]
+        assert row["login"]["state"] == kind and row["unavailable"] and row["login"]["standby"]
+        assert row.get("reauth",False) == (kind in ("auth","verify"))
+        assert "private" not in str(data) and "thor=" not in str(data)
+        assert not (await result(entry_ids=["unrelated"]))["accounts"]
+        assert "login" not in str(await result(summary_only=True))
+    conn.user.is_admin = False
+    assert not (await result())["accounts"]
+    conn.user.is_admin = True
+    coord.client.async_fetch_snapshot = AsyncMock(return_value=snapshot(runtime, "jd"))
+    coord.data = await coord._async_update_data()
+    domain[runtime.DATA_COORDINATORS][coord.entry.entry_id] = coord
+    active = (await result())["accounts"][0]
+    assert active["login"]["state"] == "success" and not active.get("reauth")
+
+
+@pytest.mark.asyncio
+async def test_jd_switch_and_renewal_have_separate_timestamps(runtime):
+    c=order_coord(runtime,"jd")
+    c.entry.data["jd_backup_cookie"]="pt_key=other; pt_pin=demo"
+    c._saved_entry_data = dict(c.entry.data)
+    c.hass.config_entries = MagicMock()
+    c.client.switched = True
+    c.client._cookie = c.entry.data["jd_backup_cookie"]
+    runtime.GuoTraceCoordinator._save_credentials(c)
+    data = c.hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert data["jd_last_switch"] and data["jd_last_rotation"] is None and not data["jd_backup_cookie"]
+    assert data["cookie"] == c.client._cookie

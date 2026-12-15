@@ -20,13 +20,15 @@
           "cookie": "Cookie (recommended)",
           "phone_numbers": "Xiaomi bound phone numbers (optional)",
           "use_experimental_qr": "Try QR sign-in (experimental)",
-          "use_web_login": "Show import examples (optional)"
+          "use_web_login": "Show import examples (optional)",
+          "jd_backup_cookie": "JD alternate session (optional)"
         },
         "data_description": {
           "cookie": "Paste a full value or Cookie header. Filled credentials take priority. No switch is required.",
           "use_experimental_qr": "Leave Cookie empty, enable this and submit. Switch back to Cookie if QR fails.",
           "use_web_login": "A single order-page cURL request also works above. For examples, leave the field empty, turn this on and submit.",
-          "phone_numbers": "Enter only bound phone numbers, separated by commas."
+          "phone_numbers": "Enter only bound phone numbers, separated by commas.",
+          "jd_backup_cookie": "Use the other session for the same account (desktop and mobile web, one per field). Both must validate. Used only on explicit expiry. Leaving this blank when signing in again clears the alternate."
         }
       },
       "taobao_qr": {
@@ -59,13 +61,15 @@
           "cookie": "Cookie (recommended)",
           "phone_numbers": "Xiaomi bound phone numbers (optional)",
           "use_experimental_qr": "Try QR sign-in (experimental)",
-          "use_web_login": "Show import examples (optional)"
+          "use_web_login": "Show import examples (optional)",
+          "jd_backup_cookie": "JD alternate session (optional)"
         },
         "data_description": {
           "cookie": "Paste a full value or Cookie header. Filled credentials take priority. No switch is required.",
           "use_experimental_qr": "Leave Cookie empty, enable this and submit. Switch back to Cookie if QR fails.",
           "use_web_login": "A single order-page cURL request also works above. For examples, leave the field empty, turn this on and submit.",
-          "phone_numbers": "Enter only bound phone numbers, separated by commas."
+          "phone_numbers": "Enter only bound phone numbers, separated by commas.",
+          "jd_backup_cookie": "Use the other session for the same account (desktop and mobile web, one per field). Both must validate. Used only on explicit expiry. Leaving this blank when signing in again clears the alternate."
         }
       },
       "reauth_fengchao": {
@@ -99,7 +103,11 @@
         "title": "Quick sign-in · {account_name}",
         "description": "**[Quick login · Open {platform}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.\n\n**Alternative** Right-click the order request → Copy → Copy as cURL and paste below. Parsed as text only. Never run it in a terminal. Example format is Cookie: name=value.",
         "data": {
-          "cookie": "Orders request or Cookie (paste only)"
+          "cookie": "Orders request or Cookie (paste only)",
+          "jd_backup_cookie": "JD alternate session (optional)"
+        },
+        "data_description": {
+          "jd_backup_cookie": "Use the other session for the same account (desktop and mobile web, one per field). Both must validate. Used only on explicit expiry. Leaving this blank when signing in again clears the alternate."
         }
       }
     },
@@ -142,7 +150,9 @@
       "qr_unavailable": "Taobao did not return an unused QR code. Reopen the setup later or use manual import. You can switch to cookie import.",
       "xiaomi_parcel_4001": "Xiaomi Express rejected the parcel list request (4001). Check parcel access in the official app. If this persists, report only the error code, versions and sign-in steps.",
       "cookie_required": "Paste a Cookie or explicitly select the alternative sign-in method.",
-      "pdd_station_unavailable": "The pickup service returned HTTP 424 and no orders could be verified. Check your orders using the link above, copy the complete Cookie or try later. Keep this entry."
+      "pdd_station_unavailable": "The pickup service returned HTTP 424 and no orders could be verified. Check your orders using the link above, copy the complete Cookie or try later. Keep this entry.",
+      "jd_backup_kind": "Choose the other type of JD session (one desktop and one mobile web).",
+      "jd_backup_invalid": "The alternate JD login could not be verified. Check it or clear the optional field."
     },
     "abort": {
       "already_configured": "Already added. Use Reconfigure to renew it, or switch accounts on the official site before adding another.",

@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.12";
+const CARD_VERSION = "0.9.13";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1679,7 +1679,7 @@ class GuoTraceCard extends HTMLElement {
     const selected = accounts.filter(a => this._activeAccount === "all" || accountId(a) === this._activeAccount);
     const issues = selected.filter(a => a.warning || a.partial || a.stale).length;
     const health = selected.map(a => {
-      const label = a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
+      const label = a.login?.state==="verify" ? "需官网验证" : a.reauth ? "需重新登录" : a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
       const summary = a.order_summary || {};
       const history = summary.history_loading ? " · 正在后台读取历史订单…" :
         summary.history_pages ? ` · 已读取 ${Number(summary.visible)} 笔订单（${Number(summary.history_pages)} 页${summary.history_complete ? "" : "，未读完"}）` : "";
@@ -1764,6 +1764,60 @@ class GuoTraceCard extends HTMLElement {
     if (scroll) this.shadowRoot.querySelector(".card-shell").scrollTop = scroll;
   }
 
+  _loginButton(account) {
+    if (!this._hass?.user?.is_admin || this._config.display_mode==="summary") return "";
+    if (account && !account.login) return this._accountSettings();
+    const id = account ? escapeHTML(accountId(account)) : "";
+    return '<button type="button" class="gt-login" aria-haspopup="dialog" data-login-id="'+id+'">'+
+      (account ? "查看登录方式" : "登录管理")+'</button>';
+  }
+
+  _loginPanel(id) {
+    if (!this._hass?.user?.is_admin || this._config.display_mode==="summary") return "";
+    const all = this._accounts();
+    const current = id || this._activeAccount;
+    const rows = all.filter(a=>current==="all" || accountId(a)===current)
+      .sort((a,b)=>Number(Boolean(b.reauth))-Number(Boolean(a.reauth)));
+    const status = {auth:"需重新登录",verify:"需官网验证",limited:"平台限流",network:"连接失败",failed:"同步失败",
+      success:"同步正常",stale:"上次数据",partial:"部分同步",unknown:"等待同步"};
+    const taobao = ["https://h5.m.taobao.com/mlapp/olist.html","淘宝订单","Cookie 优先 · 淘宝扫码实验",
+      "打开淘宝订单 → 查看物流，选择 h5api.m.taobao.com 中返回包裹列表的请求。也可以留空 Cookie，选择尝试扫码。"];
+    const help = {
+      cainiao:taobao,taobao,
+      jd:["https://order.jd.com/center/list.action","京东电脑版","电脑或手机网页版 · 可另设备用",
+          "电脑端选 list.action 文档，手机网页选 orderlist_jdm.shtml。建议先用电脑端，手机端可作为同一账号的备用。两端分开粘贴，重新配置时备用栏留空会清除原备用。"],
+      pdd:["https://mobile.yangkeduo.com/orders.html","拼多多订单","完整 Cookie 优先",
+          "确认是本人的订单，选 orders.html 文档。仅令牌通常只能查驿站。官网有扫码入口时才可扫码，网页登录可能影响手机端的登录状态。"],
+      xiaomi:["https://account.xiaomi.com/","小米账号","助手 Cookie 或实验扫码",
+          "账号主页仅供核对。需小米助手同一次授权的身份和服务凭据。没有时可留空 Cookie，选择尝试扫码。"],
+      fengchao:["https://www.fcbox.com/","丰巢官网","短信验证码",
+          "点下方原账号，选择重新认证或重新配置。用本人收件手机号获取并填写验证码，无需复制 Cookie。"]
+    };
+    const blocks = rows.map(a=>{
+      if(!Object.hasOwn(help,a.platform))return "";
+      const [url,name,mode,guide]=help[a.platform], info=a.login||{};
+      const jd=a.platform==="jd", state=info.state;
+      const label=Object.hasOwn(status,state)?status[state]:"等待同步";
+      const when=info.checked ? " · "+escapeHTML(formatDateTime(info.checked)) : "";
+      const title=escapeHTML(this._accountLabel(a,all));
+      const target="/config/integrations/integration/guotrace#config_entry="+encodeURIComponent(accountId(a));
+      const link=(url,text)=>'<a target="_blank" rel="noreferrer noopener" href="'+url+'">'+text+' ↗</a>';
+      const modeText=jd && info.kind ? '<p class="gt-jd-session">当前使用'+(info.kind==="mobile"?"手机网页版":"电脑版")+
+        ' · '+(info.standby?"已配置备用，使用时复核":"未设备用")+
+        (info.jd_last_switch?'<br>最近切换备用 · '+escapeHTML(formatDateTime(info.jd_last_switch)):"")+
+        (info.jd_last_rotation?'<br>最近收到登录更新 · '+escapeHTML(formatDateTime(info.jd_last_rotation)):"")+'</p>' : "";
+      return '<details '+(rows.length===1||a.reauth?"open":"")+'><summary>'+title+' · '+label+when+'</summary>'+
+        (a.warning?'<p>'+escapeHTML(a.warning)+'</p>':'')+
+        '<strong>'+mode+'</strong>'+modeText+
+        '<div class="gt-buttons">'+link(url,name)+(jd?link("https://trade.m.jd.com/order/orderlist_jdm.shtml","京东手机网页版"):"")+'</div>'+
+        '<p>'+guide+'</p><a class="gt-target" href="'+target+'">定位原账号 → 重新认证或重新配置</a></details>';
+    }).join("");
+    return '<div class="gt-desk gt-logins"><p>状态来自上次同步。切换同平台账号前，请在官网核对当前身份。登录更新由平台决定。</p>'+
+      (blocks||'<p>暂无可管理的账号。</p>')+
+      '<details><summary>怎样使用 Cookie 快捷登录？</summary><p>在自己的电脑打开官网并登录，按 F12 → 网络，刷新页面。点对应请求 → 标头 → 请求标头，复制 Cookie 的完整值。返回原账号，选择重新认证，或从菜单选择重新配置。仅在可信 HA 的集成表单填写，不要把凭据发给他人。</p></details>'+
+      this._accountSettings()+'</div>';
+  }
+
   _accountSettings() {
     return this._hass?.user?.is_admin
       ? '<a class="account-settings" href="/config/integrations/integration/guotrace">打开裹迹设置</a>'
@@ -1773,7 +1827,7 @@ class GuoTraceCard extends HTMLElement {
   _warnings(notices, accounts) {
     const style = this._config.warning_style;
     if (style === "hidden" || !notices.length) return "";
-    const rows = notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}${a.unavailable || a.reauth ? " " + this._accountSettings() : ""}</div>`).join("");
+    const rows = notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}${a.unavailable || a.reauth ? " " + this._loginButton(a) : ""}</div>`).join("");
     if (style === "full" || (style === "auto" && !this._overview)) return rows;
     return `<details class="sync-notices" data-key="sync-notices">
       <summary>${notices.length} 个账号需核对 · 部分数据可能未更新</summary>${rows}
@@ -2240,7 +2294,7 @@ class GuoTraceCard extends HTMLElement {
   }
 
   _syncPanel() {
-    const labels={auth:"需重新登录",stale:"保留上次结果",success:"已同步",partial:"部分同步",failed:"同步失败"};
+    const labels={auth:"需重新登录",verify:"需官网验证",limited:"平台限流",network:"连接失败",stale:"保留上次结果",success:"已同步",partial:"部分同步",failed:"同步失败"};
     const accounts=this._accounts().filter(a=>this._activeAccount==="all"||accountId(a)===this._activeAccount);
     const logs=accounts.map(a=>{
       const items=a.sync_log || [];
@@ -2371,7 +2425,7 @@ class GuoTraceCard extends HTMLElement {
     const map = this._canMap ? `<button type="button" class="gt-map-switch" aria-pressed="${this._mapMode}">${this._mapMode ? "返回列表" : "包裹地图"}</button>` : "";
     const tools = this._payload.organizer && this._config.show_tools && !this._overview
       ? '<button class="gt-tools-open" type="button" aria-haspopup="dialog">取件工具</button>' : "";
-    const list = map + tools + (count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "");
+    const list = map + tools + (!this._overview && this._config.show_tools && this._accounts().some(a=>a.login) ? this._loginButton() : "") + (count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "");
     if (!this._hass?.user?.is_admin || this._overview)
       return list ? `<div class="manage-bar">${list}</div>` : "";
     const hidden = this._payload.hidden_items?.length || 0;
@@ -3075,6 +3129,11 @@ class GuoTraceCard extends HTMLElement {
       this._render();
     });
     root.querySelector(".follow-settings")?.addEventListener("click", () => this._openFollowSettings());
+    root.querySelectorAll(".gt-login").forEach(button=>button.addEventListener("click",()=>{
+      if (this._dialog) return;
+      const html=this._loginPanel(button.dataset.loginId);
+      if (html) this._showDialog("登录管理",html);
+    }));
     root.querySelector(".gt-tools-open")?.addEventListener("click", () => this._openTools());
     root.querySelector(".pickup-list-open")?.addEventListener("click", () => this._openPickupSheet());
     this._bindPickupCopy(root);
@@ -3290,6 +3349,12 @@ class GuoTraceCard extends HTMLElement {
       .pickup strong { margin-left: auto; color: var(--gt-accent); font-size: 16px; letter-spacing: .08em; white-space: nowrap; }
       .copy-pickup { position:relative;z-index:2;cursor:pointer;border:0;background:none;margin-left:auto;padding:3px;user-select:text;max-width:100%; }
       .copy-pickup strong { white-space:normal;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text; }
+      .inline-warning .gt-login { color:inherit; border:none; font:inherit; font-weight:650; background:none; cursor:pointer; text-decoration:underline; padding:4px; }
+      .gt-logins a { color:var(--gt-accent); text-decoration:none; display:inline-flex; align-items:center; min-height:38px; }
+      .gt-logins .gt-buttons { margin-top:8px; }
+      .gt-logins .gt-buttons a { padding:2px 12px; border-radius:10px; font-weight:600; background:var(--gt-accent-soft); }
+      .gt-logins .gt-target { font-weight:650; }
+      .gt-logins p,.gt-logins summary { overflow-wrap:anywhere; }
       .gt-desk { font-size:14px; line-height:1.55; color:var(--primary-text-color); }
       .gt-desk nav,.gt-buttons,.gt-line { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
       .gt-desk nav { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:4px; padding-bottom:12px; border-bottom:1px solid var(--gt-border); }

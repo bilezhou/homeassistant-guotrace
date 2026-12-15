@@ -11,10 +11,12 @@ import time
 # IDs, or a serialized copy of the page. Only real waybill labels are accepted.
 _CARDS = r"""(() => {
     if (location.href === "about:blank" || document.readyState === "loading") return {state:"loading"};
-    if (["passport.jd.com", "plogin.m.jd.com"].includes(location.hostname)) return {state:"login"};
-    if (location.hostname !== "order.jd.com") return {state:"unavailable"};
+    const login = ["passport.jd.com", "plogin.m.jd.com"].includes(location.hostname);
+    if (!login && location.hostname !== "order.jd.com") return {state:"unavailable"};
     const text = document.body?.innerText || "";
-    if (/请完成安全验证|请先完成验证|请拖动滑块|访问受限/.test(text)) return {state:"check"};
+    if (/请完成安全验证|请先完成验证|请拖动滑块|访问受限/.test(text) ||
+        /verify|risk|challenge|captcha|safecheck/i.test(location.pathname)) return {state:"check"};
+    if (login) return {state:"login"};
     const cards = Array.from(document.querySelectorAll('[class*="orderCard-"]'));
     if (!cards.length) {
         if (/暂无订单|您还没有订单|没有符合条件的订单|暂无相关订单/.test(text))

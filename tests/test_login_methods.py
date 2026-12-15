@@ -846,3 +846,58 @@ def test_pdd_own_account_ticket_fallback(modules, case):
         assert not p.pickup_code
     if case != "challenge":
         assert len(p.timeline) == 2 and snap.counts["ready_for_pickup"] == 1
+
+
+def test_jd_uses_only_verified_same_account_alternate_once(modules, monkeypatch):
+    desktop = "pin=sample; thor=pc"
+    mobile = "pt_pin=sample; pt_key=mobile"
+    test = modules.providers.WebOrderClient
+    for other in ("pt_pin=other; pt_key=other", "pin=sample; thor=pc2", "pt_pin=sample"):
+        with pytest.raises(modules.api.CainiaoAuthError):
+            test(None, "jd", {"cookie": desktop, "jd_backup_cookie": other})
+    session = MockSession(_jd_response(status=401), _jd_response(), _jd_response())
+    login = AsyncMock(return_value=({"islogin":1, "pin":"sample"}, {}))
+    monkeypatch.setattr(test, "_request_json", login)
+    client = test(session, "jd", {"cookie": desktop, "jd_backup_cookie": mobile})
+    result = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=1))
+    assert result.parcels and client._mobile
+    assert client.credential_updates == {"cookie": mobile, "jd_backup_cookie": ""}
+    assert [args[1]["headers"]["Cookie"] for args in session.calls] == [desktop, mobile]
+    restored = test(session, "jd", client.credential_updates)
+    asyncio.run(restored.async_fetch_snapshot("demo", detail_limit=1))
+    assert session.calls[-1][1]["headers"]["Cookie"] == mobile
+    assert login.await_count == 2 and not restored._backup
+
+
+@pytest.mark.parametrize("case", ["verify", "limited", "security_page", "different", "logout", "empty", "both_expired"])
+def test_jd_never_promotes_on_unverified_data(modules, monkeypatch, case):
+    test = modules.providers.WebOrderClient
+    desktop, mobile = "pin=sample; thor=pc", "pt_pin=sample; pt_key=mobile"
+    main = {
+        "verify": _jd_response(status=403), "limited": _jd_response(status=429),
+        "security_page": _jd_response(html="请完成验证"),
+        "different": _jd_response("pin=other; Domain=jd.com; Path=/"),
+        "logout": _jd_response("thor=deleted; Domain=jd.com; Path=/; Max-Age=0"),
+    }
+    session = MockSession(main.get(case,_jd_response(status=401)), _jd_response(html="我的订单"))
+    login = AsyncMock(return_value=({"islogin":int(case!="both_expired"), "pin":"sample"}, {}))
+    monkeypatch.setattr(test, "_request_json", login)
+    client = test(session, "jd", {"cookie": desktop, "jd_backup_cookie": mobile})
+    with pytest.raises(modules.api.CainiaoError):
+        asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0))
+    assert client.credential_updates == {"cookie": desktop} and client._backup == mobile
+    assert login.await_count == int(case not in main)
+
+
+def test_jd_validate_both_logins_and_reverse_direction(modules, monkeypatch):
+    test = modules.providers.WebOrderClient
+    desktop, mobile = "pin=sample; thor=pc", "pt_pin=sample; pt_key=mobile"
+    data = {"cookie":mobile, "jd_backup_cookie":desktop}
+    login = AsyncMock(side_effect=[({"islogin":1,"pin":"sample"}, {}), ({"islogin":0}, {})])
+    monkeypatch.setattr(test, "_request_json", login)
+    session = MockSession(_jd_response(), _jd_response(), _jd_response())
+    client = test(session, "jd", data)
+    assert asyncio.run(client.async_validate()).credentials == data
+    assert [v[1]["headers"]["Cookie"] for v in session.calls] == [mobile,desktop]
+    assert asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0)).parcels
+    assert client.credential_updates == {"cookie":desktop, "jd_backup_cookie":""}

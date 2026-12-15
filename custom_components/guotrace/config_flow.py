@@ -38,6 +38,7 @@ from .api import (
     CainiaoSessionExpired,
     CainiaoTokenError,
     CainiaoVerificationRequired,
+    parse_cookie_header,
 )
 from .const import (
     CONF_ACCESS_TOKEN,
@@ -106,12 +107,21 @@ def _platform_schema(
     )
 
 
+def _backup_field(platform: str) -> dict:
+    if platform != PLATFORM_JD:
+        return {}
+    return {vol.Optional("jd_backup_cookie"): TextSelector(
+        TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=True)
+    )}
+
+
 def _cookie_schema(platform: str, phones: str = "") -> vol.Schema:
     fields: dict[Any, Any] = {
         vol.Optional(CONF_COOKIE): TextSelector(
             TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=True)
         )
     }
+    fields.update(_backup_field(platform))
     if platform == PLATFORM_XIAOMI:
         fields[vol.Optional(CONF_PHONE_NUMBERS, default=phones)] = TextSelector(
             TextSelectorConfig()
@@ -161,12 +171,30 @@ def _import_error(platform: str, error: Exception) -> str:
     return key
 
 
+def _web_credentials(platform: str, fields: dict[str, Any]) -> dict[str, Any]:
+    primary = import_session(platform, str(fields.get(CONF_COOKIE, "")))
+    second = str(fields.get("jd_backup_cookie") or "").strip()
+    if platform == PLATFORM_JD and second:
+        other = import_session(platform, second)
+        if web_account_id(platform, primary) != web_account_id(platform, other):
+            raise SessionImportError("web_mixed_accounts")
+
+        def mobile(data):
+            values = parse_cookie_header(data[CONF_COOKIE])
+            return bool(values.get("pt_key") and values.get("pt_pin"))
+
+        if mobile(primary) == mobile(other):
+            raise SessionImportError("jd_backup_kind")
+        primary["jd_backup_cookie"] = other[CONF_COOKIE]
+    return primary
+
+
 def _credential_data(platform: str, user_input: dict[str, Any]) -> dict[str, Any]:
     """Normalize form fields without persisting transient values."""
 
     raw = str(user_input.get(CONF_COOKIE, ""))
     if platform in (PLATFORM_JD, PLATFORM_TAOBAO, PLATFORM_CAINIAO):
-        return import_session(platform, raw)
+        return _web_credentials(platform, user_input)
     if platform == PLATFORM_PDD:
         # Keep the legacy bare token path. Both forms parse browser requests identically.
         value = raw.strip()
@@ -249,12 +277,12 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             PLATFORM_CAINIAO: taobao,
             PLATFORM_TAOBAO: taobao,
             PLATFORM_JD: (
-                "确认能看到本人的京东订单。选 order.jd.com 的 list.action 文档请求，复制完整 Cookie。电脑版需同时有 thor 和 pin。",
-                "Check your JD orders. Select the list.action document on order.jd.com. Copy the full Cookie including thor and pin on desktop.",
+                "确认能看到本人的京东订单。选 order.jd.com 的 list.action 文档请求，复制完整 Cookie。电脑版需同时有 thor 和 pin。也可以用[京东手机网页版](https://trade.m.jd.com/order/orderlist_jdm.shtml)的 pt_key 和 pt_pin。两端请分开填写。",
+                "Check your JD orders. Select the list.action document on order.jd.com. Copy the full Cookie including thor and pin on desktop. Alternatively use pt_key and pt_pin from [JD mobile orders](https://trade.m.jd.com/order/orderlist_jdm.shtml). Keep the sessions separate.",
             ),
             PLATFORM_PDD: (
-                "确认能看到本人的全部订单。选 orders.html 文档请求，复制包含 PDDAccessToken 和 pdd_user_id 或 pdduid 的完整 Cookie。仅填令牌只能查驿站。",
-                "Check All Orders. Select the orders.html document. Copy the Cookie with PDDAccessToken and pdd_user_id or pdduid. A token alone only checks pickup stations.",
+                "确认能看到本人的全部订单。选 orders.html 文档请求，复制包含 PDDAccessToken 和 pdd_user_id 或 pdduid 的完整 Cookie。仅填令牌只能查驿站。官网提供扫码时才可扫码，网页登录可能影响手机端登录。",
+                "Check All Orders. Select the orders.html document. Copy the Cookie with PDDAccessToken and pdd_user_id or pdduid. A token alone only checks pickup stations. QR is available only if offered by PDD. Web login may affect the mobile session.",
             ),
             PLATFORM_XIAOMI: (
                 "官网可核对小米账号，普通登录不一定有快递权限。仅从已授权的小米助手请求复制同一次登录的 cUserId 和 assistant_serviceToken 或 serviceToken。没有这些字段可尝试下方实验扫码。",
@@ -275,7 +303,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None:
             try:
-                credentials = import_session(self._platform, str(user_input[CONF_COOKIE]))
+                credentials = _web_credentials(self._platform, user_input)
             except SessionImportError as err:
                 errors["base"] = err.code
             else:
@@ -292,7 +320,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({
                 vol.Required(CONF_COOKIE): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=True)
-                )
+                ),
+                **_backup_field(self._platform),
             }),
             errors=errors,
             description_placeholders=self._login_help(),
@@ -524,6 +553,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors["base"] = _import_error(self._platform, err) if parsed else _flow_error(err)
                     if errors["base"] == "unknown":
                         _LOGGER.warning("GuoTrace validation failed (%s)", type(err).__name__)
+            elif self._platform == PLATFORM_JD and str(user_input.get("jd_backup_cookie") or "").strip():
+                errors[CONF_COOKIE] = "cookie_required"
             elif self._platform in _QR_PLATFORMS and user_input.get("use_experimental_qr"):
                 self._discard_qr()
                 if self._platform == PLATFORM_XIAOMI:
@@ -652,7 +683,9 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_updates={
                 CONF_PLATFORM: self._platform,
                 **validation.credentials,
-                **({"jd_last_rotation": None} if self._platform == PLATFORM_JD else {}),
+                **({"jd_last_rotation": None, "jd_last_switch": None,
+                    "jd_backup_cookie": validation.credentials.get("jd_backup_cookie", "")}
+                   if self._platform == PLATFORM_JD else {}),
             },
             reason="reauth_successful",
         )

@@ -261,13 +261,15 @@ class BaseProvider:
                 raw = await response.read()
                 if len(raw) > 8 * 1024 * 1024:
                     raise CainiaoResponseError("响应超过大小限制")
-                if response.status in (401, 403):
+                if response.status == 403:
+                    raise CainiaoVerificationRequired(f"请在{provider_name(self.platform)}官网确认访问")
+                if response.status == 401:
                     raise CainiaoAuthError(f"{provider_name(self.platform)}会话失效或需要官方验证")
                 if (response.status == 424 and self.platform == PLATFORM_PDD
                         and urlparse(url).path == "/api/express_trackbox/station/package"):
                     raise StationServiceUnavailable("拼多多驿站接口暂不可用（HTTP 424）")
-                if response.status == 429 and self.platform == PLATFORM_PDD:
-                    raise CainiaoRateLimitError("拼多多访问频繁，请稍后再试")
+                if response.status == 429:
+                    raise CainiaoRateLimitError(f"{provider_name(self.platform)}访问频繁，请稍后再试")
                 if response.status < 200 or response.status >= 300:
                     raise CainiaoConnectionError(f"{provider_name(self.platform)}接口 HTTP {response.status}")
                 try:
@@ -1676,6 +1678,10 @@ def _render_jd(cookies: dict[str, str], detail_limit: int) -> dict[str, Any]:
     return _render_orders("jd", {"cookies": cookies, "limit": max(0, detail_limit)})
 
 
+class _JdExpired(CainiaoAuthError):
+    """An explicit logged-out response, never a challenge or a transport failure."""
+
+
 class WebOrderClient(BaseProvider):
     """Read only the tracking fields exposed by the authenticated JD page."""
 
@@ -1693,10 +1699,23 @@ class WebOrderClient(BaseProvider):
         if not self.account_id or not (self._mobile or cookies.get("thor")):
             raise CainiaoAuthError("京东登录信息不完整")
         self.account_hint = "京东账号"
+        self._backup = data.get("jd_backup_cookie") or ""
+        self.switched = False
+        if self._backup:
+            alternate = {CONF_COOKIE: self._backup}
+            other = parse_cookie_header(self._backup)
+            mobile = bool(other.get("pt_pin") and other.get("pt_key"))
+            desktop = bool(other.get("pin") and other.get("thor"))
+            if (mobile == desktop or mobile == self._mobile
+                    or web_account_id(platform, alternate) != self.account_id):
+                raise CainiaoAuthError("请使用同一京东账号另一端的登录")
 
     @property
     def credential_updates(self) -> dict[str, Any]:
-        return {CONF_COOKIE: self._cookie}
+        result = {CONF_COOKIE: self._cookie}
+        if self.switched:
+            result["jd_backup_cookie"] = ""
+        return result
 
     def _renewal(self, current: str, headers: Any) -> str:
         """Stage only JD's own replacement for the existing session cookie.
@@ -1851,13 +1870,15 @@ class WebOrderClient(BaseProvider):
                 "GET", "https://plogin.m.jd.com/cgi-bin/ml/islogin",
                 headers={"Cookie": self._cookie, "User-Agent": agent},
             )
-            if str(result.get("islogin")) != "1":
-                if "islogin" not in result:
-                    raise CainiaoResponseError("无法确认京东登录状态")
-                raise CainiaoAuthError("京东手机会话失效")
             returned_pin = _first(result, ("pt_pin", "pin"))
             if returned_pin and unquote(returned_pin) != unquote(parse_cookie_header(candidate)["pt_pin"]):
                 raise CainiaoAuthError("京东返回的账号不一致，请使用原账号重新认证")
+            if str(result.get("islogin")) != "1":
+                if any(result.get(k) for k in ("verifyUrl", "captcha", "riskUrl", "needVerify")):
+                    raise CainiaoVerificationRequired("请在京东官网完成验证")
+                if str(result.get("islogin")) == "0":
+                    raise _JdExpired("京东手机会话失效")
+                raise CainiaoResponseError("无法确认京东登录状态")
             candidate = self._renewal(candidate, login_headers)
         try:
             async with self._session.get(
@@ -1874,7 +1895,9 @@ class WebOrderClient(BaseProvider):
                 if 300 <= response.status < 400:
                     target = urlparse(response.headers.get("Location", ""))
                     if target.hostname in {"passport.jd.com", "plogin.m.jd.com"}:
-                        raise CainiaoAuthError("京东会话过期")
+                        if re.search("verify|risk|challenge|captcha|safecheck", target.path, re.I):
+                            raise CainiaoVerificationRequired("请在京东订单页确认访问")
+                        raise _JdExpired("京东会话过期")
                     raise CainiaoVerificationRequired("请在京东订单页确认访问")
                 if final.scheme != "https" or final.hostname != urlparse(url).hostname:
                     raise CainiaoAuthError(f"{provider_name(self.platform)}登录已失效")
@@ -1883,7 +1906,9 @@ class WebOrderClient(BaseProvider):
                 if response.status == 403:
                     raise CainiaoVerificationRequired("请在京东订单页确认访问")
                 if response.status == 401:
-                    raise CainiaoAuthError("京东登录已失效")
+                    if re.search("安全验证|请完成验证|访问受限", raw[:50000].decode("utf-8", "ignore")):
+                        raise CainiaoVerificationRequired("请在京东订单页确认访问")
+                    raise _JdExpired("京东登录已失效")
                 if response.status < 200 or response.status >= 300:
                     raise CainiaoConnectionError(f"{provider_name(self.platform)}订单页 HTTP {response.status}")
         except CainiaoError:
@@ -1906,7 +1931,7 @@ class WebOrderClient(BaseProvider):
         seen = {item.tracking_number.upper() for item in parcels}
         body_text = " ".join(collector.text)[:250_000]
         if not parcels and re.search(r"请(?:先|重新)?登录后查看订单|登录(?:状态)?已失效", body_text):
-            raise CainiaoAuthError("京东登录已失效，请重新登录")
+            raise _JdExpired("京东登录已失效，请重新登录")
         pattern = re.compile(r"(?:物流单号|运单号码?|快递单号|快递号码?|运单编号|配送单号)\s*[:：]?\s*([A-Za-z0-9-]{8,48})")
         for match in pattern.finditer(body_text):
             tracking = match.group(1)
@@ -1985,7 +2010,17 @@ class WebOrderClient(BaseProvider):
 
     async def async_validate(self) -> ProviderValidation:
         await self._read_orders(provider_name(self.platform) + "账号", 0, validating=True)
-        return ProviderValidation(self.account_id, self.account_hint, {CONF_COOKIE: self._cookie})
+        credentials = {CONF_COOKIE: self._cookie}
+        if self._backup:
+            alternate = WebOrderClient(self._session, self.platform, {CONF_COOKIE: self._backup})
+            try:
+                await alternate.async_validate()
+            except (CainiaoVerificationRequired, CainiaoRateLimitError):
+                raise
+            except (CainiaoError, TimeoutError) as err:
+                raise SessionImportError("jd_backup_invalid") from err
+            credentials["jd_backup_cookie"] = alternate._cookie
+        return ProviderValidation(self.account_id, self.account_hint, credentials)
 
     async def async_fetch_snapshot(
         self,
@@ -1993,10 +2028,23 @@ class WebOrderClient(BaseProvider):
         *,
         detail_limit: int,
     ) -> ParcelSnapshot:
-        return await self._read_orders(account_name, detail_limit)
+        try:
+            return await self._read_orders(account_name, detail_limit)
+        except _JdExpired:
+            if not self._backup:
+                raise
+        # One opt-in, independently authorized session. No retry loop, no mixing,
+        # and never change sessions on verification, logout, rate limits or I/O errors.
+        alternate = WebOrderClient(self._session, self.platform, {CONF_COOKIE: self._backup})
+        result = await alternate._read_orders(account_name, detail_limit, activating=True)
+        if result.stale or (not result.parcels and not result.order_summary):
+            raise CainiaoAuthError("京东主登录已失效，备用端未能确认订单，请重新认证")
+        self._cookie, self._mobile = alternate._cookie, alternate._mobile
+        self._backup, self.switched = "", True
+        return result
 
     async def _read_orders(
-        self, account_name: str, detail_limit: int, *, validating: bool = False
+        self, account_name: str, detail_limit: int, *, validating: bool = False, activating: bool = False
     ) -> ParcelSnapshot:
         """An empty desktop shell may require the normal JavaScript page."""
         failure = None
@@ -2013,12 +2061,16 @@ class WebOrderClient(BaseProvider):
             rendered = await asyncio.to_thread(_render_jd, parse_cookie_header(candidate), detail_limit)
             state = rendered.get("state")
             if state == "login":
-                raise CainiaoAuthError("京东登录已失效，请重新登录")
+                if failure:
+                    raise CainiaoAuthError("请在京东确认登录状态")
+                raise _JdExpired("京东登录已失效，请重新登录")
             if state == "check":
                 raise CainiaoVerificationRequired("请在京东订单页完成安全验证")
             snapshot = self._rendered_snapshot(rendered, account_name)
             if snapshot is not None:
                 if rendered.get("details_blocked"):
+                    if activating:
+                        raise CainiaoVerificationRequired("请在京东官网完成备用账号验证")
                     snapshot.partial = True
                     snapshot.warning = "京东订单详情需要验证，请在京东官网确认后刷新。"
                 else:

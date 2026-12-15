@@ -1497,3 +1497,27 @@ test("tools follow account filters and keep private data off the summary", () =>
   c.setConfig({display_mode:"summary"});
   assert.equal(c._managementBar([p]),"");
 });
+
+
+test("login management shows recovery guidance without putting account data in external URLs",()=>{
+  const view = freshCard();
+  view.setConfig({display_mode:'full',show_account:true,warning_style:'full'});
+  const a = {entry_id:"e1",account_name:"<test>",login:{state:'auth',standby:true,kind:"desktop"},
+    platform:"jd",unavailable:true,reauth:true,warning:"<b>expired</b>"};
+  const b = {entry_id:"e2",platform:"pdd",login:{state:"success"}};
+  view._payload = {packages:[],accounts:[a,b]};
+  view._hass={user:{is_admin:true}};
+  const html=view._loginPanel('e1');
+  assert.match(html,/已配置备用/);
+  assert.match(html,/config_entry=e1/);
+  assert.match(html,/https:\/\/trade\.m\.jd\.com/);
+  assert.doesNotMatch(html,/<test>|<b>expired|config_entry=e2|e1\?/);
+  assert.match(view._loginPanel('all'),/拼多多订单/);
+  assert.match(view._warnings([a],[a,b]),/查看登录方式/);
+  view._hass.user.is_admin=false;
+  assert.equal(view._loginPanel('all'),"");
+  assert.doesNotMatch(view._warnings([a],[a,b]),/查看登录方式/);
+  view._hass.user.is_admin=true;
+  view.setConfig({display_mode:"summary"});
+  assert.equal(view._loginPanel('all'),"");
+});

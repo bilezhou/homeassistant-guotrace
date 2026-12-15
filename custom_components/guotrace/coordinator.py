@@ -72,7 +72,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         )
         self.entry = entry
         self.platform = str(entry.data.get(CONF_PLATFORM, DEFAULT_PLATFORM))
-        self._jd_saved_cookie = entry.data.get(CONF_COOKIE) if self.platform == PLATFORM_JD else None
+        self._saved_entry_data = dict(entry.data)
         # The provider owns its own cookie state. An HA-wide jar may still hold
         # a previous account's values even after its config entry was removed.
         if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO, PLATFORM_XIAOMI, PLATFORM_PDD, PLATFORM_JD):
@@ -322,12 +322,22 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                                     for p in snapshot.parcels))
                     self.update_interval = UPDATE_INTERVAL * (2 if idle else 1)
                 return snapshot
-            except ConfigEntryAuthFailed:
-                outcome = "auth"
+            except ConfigEntryAuthFailed as err:
+                outcome = "verify" if isinstance(err.__cause__, CainiaoVerificationRequired) else "auth"
+                raise
+            except UpdateFailed as err:
+                if isinstance(err.__cause__, CainiaoRateLimitError):
+                    outcome = "limited"
+                elif isinstance(err.__cause__, (CainiaoConnectionError, TimeoutError)):
+                    outcome = "network"
                 raise
             finally:
+                checked = datetime.now(timezone.utc).isoformat()
+                domain = self.hass.data.get(DOMAIN)
+                if domain is not None and not self._unloaded and getattr(self.entry, "entry_id", None):
+                    domain.setdefault("login_health", {})[self.entry.entry_id] = (outcome, checked)
                 self.sync_log.appendleft({
-                    "at": datetime.now(timezone.utc).isoformat(), "outcome": outcome,
+                    "at": checked, "outcome": outcome,
                     "total": total, "tickets": tickets, "duration_ms": round(1000 * (monotonic() - start)),
                     "interval": int((getattr(self, "update_interval", None) or UPDATE_INTERVAL).total_seconds() // 60),
                 })
@@ -419,7 +429,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
     def _save_credentials(self) -> None:
         if self._unloaded:
             return
-        if self.platform == PLATFORM_JD and self.entry.data.get(CONF_COOKIE) != self._jd_saved_cookie:
+        if self.entry.data != self._saved_entry_data:
             # Reauthentication finished while the old coordinator was fetching.
             return
         credential_updates = {
@@ -429,10 +439,13 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         }
         if credential_updates:
             if self.platform == PLATFORM_JD and CONF_COOKIE in credential_updates:
-                credential_updates["jd_last_rotation"] = datetime.now(timezone.utc).isoformat()
+                if "jd_backup_cookie" in credential_updates:
+                    credential_updates["jd_last_switch"] = datetime.now(timezone.utc).isoformat()
+                    credential_updates["jd_last_rotation"] = None
+                else:
+                    credential_updates["jd_last_rotation"] = datetime.now(timezone.utc).isoformat()
             self.hass.config_entries.async_update_entry(
                 self.entry,
                 data={**self.entry.data, **credential_updates},
             )
-            if self.platform == PLATFORM_JD:
-                self._jd_saved_cookie = self.entry.data.get(CONF_COOKIE)
+            self._saved_entry_data = dict(self.entry.data)

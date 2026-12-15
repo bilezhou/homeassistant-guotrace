@@ -17,6 +17,7 @@
 
 | 项目 | 参考内容 |
 | --- | --- |
+| [ParcelHelper · 多账号管理](https://github.com/O96u/ParcelHelper/tree/2e1f876d847f27d963a150589b9d13cd9704d821) 与 [码上取 · 登录态守护](https://github.com/njpemo/MaShangQu-APP/tree/f24fa4bf7022865aa1b2b8829a7f5ffd5bcaf4b5) | 分账号登录、状态提示与重新登录引导。裹迹使用 HA 原账号配置，不依赖第三方签发服务 |
 | [O96u/ParcelHelper · v1.2.5 功能对照](https://github.com/O96u/ParcelHelper/tree/2e1f876d847f27d963a150589b9d13cd9704d821) | 取件统计、短信确认导入、驿站别名、手动已取、按需刷新和同步诊断的交互思路。裹迹使用 HA 的卡片、存储和自动化实现 |
 | [njpemo/MaShangQu-APP · 码上取](https://github.com/njpemo/MaShangQu-APP/blob/f24fa4bf7022865aa1b2b8829a7f5ffd5bcaf4b5/app/platform/pdd/src/main/kotlin/com/aggapp/platform/pdd/PddAdapter.kt#L243-L343) | 拼多多快递助手列表的待取状态与取件码字段。裹迹额外核对本账号的订单和运单 |
 | [O96u/ParcelHelper · PddOrderSync](https://github.com/O96u/ParcelHelper/blob/2e1f876d847f27d963a150589b9d13cd9704d821/App/PddOrderSync.swift#L338-L360) | 拼多多订单物流页中轨迹和驿站信息的字段位置 |

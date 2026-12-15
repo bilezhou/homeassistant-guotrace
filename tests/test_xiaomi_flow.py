@@ -386,3 +386,16 @@ def test_pdd_shortcut_supports_request_or_cookie_without_switch(flow_module):
         flow_module._credential_data("pdd", {"cookie": req.replace("yangkeduo.com", "example.org")})
     assert flow_module._credential_data("pdd", {"cookie": "sample=="}) == {"access_token": "sample=="}
     assert flow_module._flow_error(flow_module.StationServiceUnavailable("test")) == "pdd_station_unavailable"
+
+
+def test_jd_standby_sessions_are_opt_in_and_not_mixed(flow_module):
+    unpack = flow_module._credential_data
+    user = {"cookie":"pin=demo; thor=sample", "jd_backup_cookie":"pt_pin=demo; pt_key=sample2"}
+    parsed = unpack("jd", user)
+    assert parsed["cookie"] == user["cookie"] and "sample2" in parsed["jd_backup_cookie"]
+    assert unpack("jd", dict(user, jd_backup_cookie="")) == {"cookie":user["cookie"]}
+    for value, code in [("pt_pin=other; pt_key=b","web_mixed_accounts"), (user["cookie"], "jd_backup_kind")]:
+        with pytest.raises(flow_module.SessionImportError) as exc:
+            unpack("jd", dict(user,jd_backup_cookie=value))
+        assert exc.value.code == code
+    assert "jd_backup_cookie" not in unpack("pdd",dict(user,cookie="demo"))
