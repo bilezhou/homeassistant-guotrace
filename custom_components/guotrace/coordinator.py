@@ -173,7 +173,12 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 and parcel.canonical_status == ParcelStatus.READY_FOR_PICKUP
                 and self.last_update_success
             )
-            if len(parcel.timeline) > 1 and not recheck_pickup:
+            read_order = (
+                self.platform == PLATFORM_PDD and self.last_update_success
+                and isinstance(self.client, PinduoduoClient) and self.client.can_refresh_order(parcel)
+                and (len(parcel.timeline) < 2 or parcel.canonical_status == ParcelStatus.READY_FOR_PICKUP)
+            )
+            if len(parcel.timeline) > 1 and not (recheck_pickup or read_order):
                 return {
                     "state": "ready",
                     "timeline": [e.as_dict() for e in parcel.timeline],
@@ -189,9 +194,19 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             failed = False
             no_trace = False
             code = ""
+            direct = None
             try:
                 async with asyncio.timeout(18):
-                    if recheck_pickup and not parcel.pickup_code:
+                    if read_order:
+                        direct = await self.client.async_order_shipment(parcel)
+                    if direct:
+                        events = direct.timeline
+                    elif read_order and len(parcel.timeline) > 1:
+                        return {
+                            "state": "ready", "timeline": [e.as_dict() for e in parcel.timeline],
+                            "timeline_source": parcel.timeline_source,
+                        }
+                    elif recheck_pickup and not parcel.pickup_code:
                         events, code = await self.client.async_pickup_detail(parcel)
                     else:
                         events = await self.client.async_timeline(parcel.tracking_number)
@@ -226,7 +241,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 self._revision += 1
                 self.async_set_updated_data(replace(self.data, parcels=parcels, revision=self._revision))
                 supplement["pickup_available"] = True
-            if not supplement and len(events or []) < 2:
+            if not direct and not supplement and len(events or []) < 2:
                 extra = await self.supplement.lookup(parcel)
                 if self._unloaded:
                     return {"state": "missing"}
@@ -238,13 +253,18 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             if events is None:
                 return {"state": "unsupported"}
             if self.platform == PLATFORM_PDD and self.last_update_success:
-                if updated := station_arrival(parcel, events, paired=bool(supplement)):
+                updated = direct or station_arrival(parcel, events, paired=bool(supplement))
+                if direct:
+                    supplement["timeline_source"] = "pdd"
+                if updated and any(p is parcel for p in self.data.parcels):
                     if updated.canonical_status == ParcelStatus.PICKED_UP:
                         supplement["pickup_confirmed"] = True
                     elif updated.canonical_status == ParcelStatus.DELIVERED:
                         supplement.update(completion_status="delivered", completion_time=updated.signed_time)
-                    else:
+                    elif updated.canonical_status == ParcelStatus.READY_FOR_PICKUP:
                         supplement["station_arrival"] = True
+                        if updated.pickup_code and updated.pickup_code != parcel.pickup_code:
+                            supplement["pickup_available"] = True
                     parcels = [updated if p is parcel else p for p in self.data.parcels]
                     if self._recent_snapshot is not None:
                         recent = self._recent_snapshot
@@ -260,7 +280,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             }
             if self.platform == PLATFORM_PDD and not events:
                 result["pdd_supplement"] = self.supplement.status()
-            self._timeline_cache[parcel_id] = (monotonic() + (300 if events and not recheck_pickup else 30), result)
+            self._timeline_cache[parcel_id] = (monotonic() + (300 if events and not (recheck_pickup or read_order) else 30), result)
             return result
 
     async def async_paired_ready(self) -> None:

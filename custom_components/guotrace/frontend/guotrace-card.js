@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.10";
+const CARD_VERSION = "0.9.11";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -2469,7 +2469,7 @@ class GuoTraceCard extends HTMLElement {
     };
     const note = !rows.length && ["no_trace", "empty"].includes(state) && Object.hasOwn(hints, supplement)
       ? messages[state] + hints[supplement] : Object.hasOwn(messages, state) ? messages[state] : "";
-    const provider = source === "cainiao" ? "菜鸟补查" : source === "matched" ? "同运单轨迹" :
+    const provider = source === "pdd" ? "拼多多" : source === "cainiao" ? "菜鸟补查" : source === "matched" ? "同运单轨迹" :
       Object.hasOwn(COURIER_APIS, source) ? COURIER_APIS[source] : "";
     const attribution = provider ? `<span>${provider}${carrier ? " · " + escapeHTML(carrier) : ""}</span>` : "";
     const retryable = ["busy", "unavailable"].includes(state);
@@ -2490,7 +2490,7 @@ class GuoTraceCard extends HTMLElement {
     const section = dialog.querySelector(".timeline");
     if (!section || this._dialog !== dialog) return;
     const events = Array.isArray(parcel.timeline) ? parcel.timeline : [];
-    const recheckPickup = ["cainiao", "taobao"].includes(parcel.source) && canonicalStatus(parcel) === "ready_for_pickup";
+    const recheckPickup = ["cainiao", "taobao", "pdd"].includes(parcel.source) && canonicalStatus(parcel) === "ready_for_pickup";
     if (events.length > 1 && !recheckPickup) {
       section.innerHTML = this._timelineHTML(events, "ready", 0, parcel.timeline_source);
       return;
@@ -2544,14 +2544,16 @@ class GuoTraceCard extends HTMLElement {
     const fetched = Array.isArray(result?.timeline) ? result.timeline : [];
     const state = result?.state || "unavailable";
     const unique = new Set();
-    const combined = [...fetched, ...events].filter(event => {
+    // A verified order page supersedes the previous relay, including its attribution.
+    const directPdd = parcel.source === "pdd" && result?.timeline_source === "pdd" && fetched.length > 0;
+    const combined = (directPdd ? fetched : [...fetched, ...events]).filter(event => {
       if (!event) return false;
       const key = JSON.stringify([event.time, event.text, event.location]);
       if (unique.has(key)) return false;
       unique.add(key);
       return true;
     });
-    if (fetched.length && combined.length > events.length && !recipientSigned &&
+    if (fetched.length && (directPdd || combined.length > events.length) && !recipientSigned &&
         !result.pickup_confirmed && result.timeline_source !== "matched" &&
         this._payload.packages?.includes(parcel)) {
       // Keep newly fetched scans on this account's card until the next snapshot.

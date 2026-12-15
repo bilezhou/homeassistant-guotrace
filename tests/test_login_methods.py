@@ -5,7 +5,7 @@ from http.cookies import SimpleCookie
 from importlib import import_module
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from aiohttp import SocketTimeoutError
 from multidict import CIMultiDict
@@ -675,3 +675,120 @@ def test_jd_import_respects_verified_order_page_with_both_sessions(modules):
     assert load("jd", data) == mobile
     with pytest.raises(modules.web_login.SessionImportError, match="web_mixed_accounts"):
         load("jd", "Request URL: https://order.jd.com/\nCookie: " + data.replace("pt_pin=demo", "pt_pin=other"))
+
+
+def shipment_page_client(modules):
+    client = modules.providers.PinduoduoClient(
+        None, {"cookie": "PDDAccessToken=demo; pdd_user_id=12; other=private"}
+    )
+    row = {"orderSn": "100000-200000", "trackingNumber": "TEST12345678", "shippingTime": "1700000000",
+           "orderStatusPrompt": "待收货", "extraInfo": {"message": "请凭取件码领取"}}
+    store = {"orderSn": row["orderSn"], "uid": "12",
+             "traceData": {"shipping": {"trackingNumber": row["trackingNumber"], "traces": [
+                 {"info": "快件已揽收", "time": "2026-01-01 08:00:00"},
+                 {"info": "快件已到驿站，请凭取件码领取", "time": "2026-01-02 11:00:00"}]}},
+             "cabinetData": {"status": 3, "code": "A-22-123", "companyName": "示例驿站", "address": "PRIVATE"}}
+    client._station_groups = AsyncMock(return_value=[])
+    client._orders = AsyncMock(side_effect=lambda tab: [row] if tab == 3 else [])
+    return client, row, store
+
+
+def shipment_html(store):
+    return "window.rawData = " + json.dumps({"store": store}, ensure_ascii=False) + "; extra();"
+
+
+def test_pdd_own_cabinet_ticket_and_timeline(modules):
+    client, row, store = shipment_page_client(modules)
+    client._session = SimpleNamespace(get=MagicMock(return_value=MockResponse(shipment_html(store).encode())))
+    client._call = AsyncMock()
+    snap = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=1))
+    p = snap.parcels[0]
+    assert snap.counts["ready_for_pickup"] == 1 and p.pickup_code == "A-22-123"
+    assert p.pickup_station == "示例驿站" and len(p.timeline) == 2 and not p.timeline_source
+    assert p.as_dict()["pickup_code"] == p.pickup_code and not p.as_dict(include_sensitive=False)["pickup_code"]
+    assert row["orderSn"] not in str(p.as_dict()) and "PRIVATE" not in str(p.as_dict())
+    client._call.assert_not_awaited()
+    args, kw = client._session.get.call_args
+    assert args == ("https://mobile.yangkeduo.com/goods_express.html",)
+    assert kw["params"] == {"order_sn": row["orderSn"], "tracking_number": row["trackingNumber"]}
+    assert kw["allow_redirects"] is False and "private" not in str(kw["headers"])
+
+
+@pytest.mark.parametrize("case", ["wrong_account", "wrong_order", "wrong_waybill", "no_waybill", "cabinet_mismatch",
+                                   "missing_time", "older", "bad_json", "picked", "delivered", "transit", "hidden",
+                                   "inactive", "sms", "masked", "phone", "tracking", "previously_withheld"])
+def test_pdd_cabinet_ticket_requires_current_authorized_shipment(modules, case):
+    client, row, store = shipment_page_client(modules)
+    ref = modules.providers._OrderLookup.from_row(row)
+    p = []
+    client._merge_orders(p, [row], "test")
+    parcel = p[0]
+    shipping, cabinet = store["traceData"]["shipping"], store["cabinetData"]
+    if case == "wrong_account":
+        store["uid"] = "other"
+    elif case == "wrong_order":
+        store["orderSn"] = "000000-111111"
+    elif case == "wrong_waybill":
+        shipping["trackingNumber"] = "OTHER123456"
+    elif case == "no_waybill":
+        shipping.pop("trackingNumber")
+    elif case == "cabinet_mismatch":
+        cabinet["mailNo"] = "OTHER123456"
+    elif case == "missing_time":
+        for event in shipping["traces"]:
+            event["time"] = ""
+    elif case == "older":
+        parcel.latest_time = "2026-02-01 10:00:00"
+    elif case in ("picked", "delivered", "transit"):
+        shipping["traces"].append({"time": "2026-01-03 15:00:00",
+            "info": {"picked":"您已取件", "delivered":"本人已签收", "transit":"已发往下一站"}[case]})
+    elif case == "hidden":
+        cabinet["showPickupCode"] = False
+    elif case == "inactive":
+        cabinet["status"] = 0
+    elif case == "previously_withheld":
+        parcel.pickup_withheld = True
+    elif case != "bad_json":
+        cabinet["code"] = {"sms":"NEED_SMS", "masked":"B-1-****", "phone":"0"*11,
+                           "tracking":row["trackingNumber"]}[case]
+    html = "window.rawData = {oops" if case == "bad_json" else shipment_html(store)
+    out = client._parse_order_shipment(html, parcel, ref)
+    assert not out or not out.as_dict()["pickup_code"]
+    if case in ("picked", "delivered"):
+        assert out.canonical_status.value in ("delivered", "picked_up")
+    assert not parcel.pickup_code
+
+
+@pytest.mark.parametrize("case", ["split", "switched", "completed", "disabled", "history", "conflict"])
+def test_pdd_no_order_page_for_ambiguous_or_unrequested_shipments(modules, case):
+    client,row,_ = shipment_page_client(modules)
+    rows = [row]
+    if case=="split":
+        rows.append({**row, "trackingNumber":"OTHER123456"})
+    if case=="conflict":
+        rows.append({**row, "orderSn":"200000-100000"})
+    if case=="completed":
+        row.update(orderStatusPrompt="已签收", receiveTime="1700001234")
+    client._orders = AsyncMock(side_effect=lambda tab: rows if tab==(0 if case=="history" else 3) else [])
+    client._session = MagicMock()
+    client._detail = AsyncMock(return_value=[])
+    snap = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=0 if case in ("disabled","switched") else 2))
+    if case=="switched":
+        snap.parcels[0].account_id = "not-this-buyer"
+        assert asyncio.run(client.async_order_shipment(snap.parcels[0])) is None
+    client._session.get.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [403, 429, 302])
+def test_pdd_page_never_follows_redirects_and_stops_on_challenge(modules,status):
+    client,_,_=shipment_page_client(modules)
+    client._session = SimpleNamespace(get=MagicMock(return_value=MockResponse({},status=status)))
+    client._detail = AsyncMock(return_value=[])
+    snap = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
+    assert len(snap.parcels)==1 and not snap.parcels[0].pickup_code
+    assert client._session.get.call_args.kwargs["allow_redirects"] is False
+    if status in (403,429):
+        assert snap.partial
+        client._detail.assert_not_awaited()
+    else:
+        client._detail.assert_awaited_once()

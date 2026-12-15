@@ -69,7 +69,10 @@ from .const import (
     PLATFORM_XIAOMI,
     PROVIDERS,
 )
-from .models import COMPLETED_STATUSES, Parcel, ParcelSnapshot, TrackingEvent
+from .models import (
+    COMPLETED_STATUSES, Parcel, ParcelSnapshot, ParcelStatus, TrackingEvent,
+    _parse_event_time, newest_event, normalize_status,
+)
 from .web_login import LOGIN_PAGES, SessionImportError
 
 _LOGGER = logging.getLogger(__name__)
@@ -331,6 +334,7 @@ class PinduoduoClient(BaseProvider):
         self._history: dict[str, Parcel | dict[str, str]] = {}
         self._lookups: dict[str, _OrderLookup] = {}
         self._history_lookups: dict[str, _OrderLookup] = {}
+        self._awaiting: dict[str, _OrderLookup] = {}
         self.history_pages = 0
         self.history_state = "idle"
 
@@ -660,6 +664,108 @@ class PinduoduoClient(BaseProvider):
                 item.pickup_code = code
             item.refresh_status()
 
+    def _can_read_order(self, parcel: Parcel, ref: _OrderLookup | None) -> bool:
+        """An order reference is usable only for this account and this active parcel."""
+        return bool(
+            ref and self._uid and parcel.account_id == self.account_id and parcel.source == self.platform
+            and ref.tracking == parcel.tracking_number.upper()
+            and re.fullmatch(r"[0-9]{6,}-?[0-9]{6,}", ref.order_sn)
+            and self._order_key({"orderSn": ref.order_sn}) == parcel.order_key
+            and parcel.canonical_status in (
+                ParcelStatus.IN_TRANSIT, ParcelStatus.OUT_FOR_DELIVERY,
+                ParcelStatus.READY_FOR_PICKUP, ParcelStatus.UNKNOWN,
+            )
+        )
+
+    def can_refresh_order(self, parcel: Parcel) -> bool:
+        return self._can_read_order(parcel, self._awaiting.get(parcel.tracking_number.upper()))
+
+    async def async_order_shipment(self, parcel: Parcel, ref: _OrderLookup | None = None) -> Parcel | None:
+        """Use the buyer's fixed logistics page. Never follow a URL in an order."""
+        ref = ref or self._awaiting.get(parcel.tracking_number.upper())
+        if not ref or not self._can_read_order(parcel, ref):
+            return None
+        url = "https://mobile.yangkeduo.com/goods_express.html"
+        headers = {
+            "Cookie": f"PDDAccessToken={self._token}; pdd_user_id={self._uid}",
+            "User-Agent": DEFAULT_USER_AGENT,
+            "Referer": LOGIN_PAGES[PLATFORM_PDD],
+        }
+        try:
+            async with self._session.get(
+                url, params={"order_sn": ref.order_sn, "tracking_number": ref.tracking},
+                headers=headers, allow_redirects=False, timeout=ClientTimeout(total=8),
+            ) as response:
+                if response.status == 429:
+                    raise CainiaoRateLimitError("拼多多访问频繁，请稍后再试")
+                if response.status in (401, 403):
+                    raise CainiaoVerificationRequired("请在拼多多订单页完成验证")
+                if response.status != 200:
+                    return None
+                raw = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    raw.extend(chunk)
+                    if len(raw) > 4 * 1024 * 1024:
+                        return None
+        except (ClientError, TimeoutError):
+            return None
+        return self._parse_order_shipment(raw.decode("utf-8", errors="replace"), parcel, ref)
+
+    def _parse_order_shipment(self, html: str, parcel: Parcel, ref: _OrderLookup) -> Parcel | None:
+        """Only a matching order, waybill and current station scan can supply a ticket."""
+        marker = re.search(r"\b(?:window\.)?(?:rawData|__INITIAL_STATE__)\s*=\s*(?=\{)", html)
+        if not marker:
+            if any(term in html[:6000] for term in ("安全验证", "滑块验证", "人机验证", "访问过于频繁")):
+                raise CainiaoVerificationRequired("请在拼多多订单页完成验证")
+            return None
+        try:
+            model, _ = json.JSONDecoder().raw_decode(html, marker.end())
+        except (ValueError, RecursionError):
+            return None
+        store = _mapping(_mapping(model).get("store"))
+        trace = _mapping(store.get("traceData"))
+        shipping = _mapping(trace.get("shipping"))
+        cabinet = _mapping(store.get("cabinetData"))
+        if (_first(store, ("orderSn", "order_sn")) != ref.order_sn
+                or _first(shipping, _TRACKING_KEYS).upper() != ref.tracking):
+            return None
+        for part in (store, trace, shipping, cabinet):
+            if any(num.upper() != ref.tracking for k in _TRACKING_KEYS if (num := _first(part, (k,)))):
+                return None
+            if any(sn != ref.order_sn for k in ("orderSn", "order_sn") if (sn := _first(part, (k,)))):
+                return None
+        if _first(store, ("uid",)) not in ("", str(self._uid)):
+            return None
+        events = _embedded_timeline(shipping)
+        latest = newest_event(events)
+        if not latest:
+            return None
+        stamp = _parse_event_time(latest.time)
+        known = _parse_event_time(parcel.latest_time)
+        if not stamp or (known and stamp < known):
+            return None
+
+        withheld = parcel.pickup_withheld or any(_pickup_withheld(part) for part in (store, trace, shipping, cabinet))
+        updated = replace(parcel, timeline=events, timeline_source="", pickup_withheld=withheld)
+        self._apply_forecast(updated, trace)
+        updated.refresh_status()
+        if updated.canonical_status != ParcelStatus.READY_FOR_PICKUP or withheld:
+            updated.pickup_code = ""
+            return updated
+        # Historical cabinet records can survive collection. A cabinet alone is not a status.
+        if (normalize_status("", latest.text) != ParcelStatus.READY_FOR_PICKUP
+                or _first(cabinet, ("status",)) != "3"):
+            return updated
+        ticket = _pickup_code(_first(cabinet, ("code",)), ref.tracking)
+        compact = ticket.replace("-", "").replace("－", "")
+        if (re.fullmatch(r"[A-Za-z0-9]{1,8}(?:[-－][A-Za-z0-9]{1,8}){0,3}", ticket)
+                and 3 <= len(compact) <= 12 and any(ch.isdigit() for ch in compact)
+                and not (compact.isdigit() and len(compact) > 8)
+                and compact.upper() not in {ref.tracking.replace("-", ""), ref.order_sn.replace("-", "")}):
+            updated.pickup_code = updated.pickup_code or ticket
+        updated.pickup_station = updated.pickup_station or _first(cabinet, ("companyName", "stationName"))
+        return updated
+
     async def _station_groups(self) -> list[dict[str, Any]]:
         payload = await self._call(
             "/api/express_trackbox/station/package",
@@ -742,6 +848,8 @@ class PinduoduoClient(BaseProvider):
         missing = ["驿站取件信息（HTTP 424）"] if station_failure else []
         pending: dict[str, dict[str, str]] = {}
         recent = []
+        awaiting: dict[str, _OrderLookup] = {}
+        priority: set[str] = set()
         complete_front = False
         more = False
         if self._uid:
@@ -751,6 +859,14 @@ class PinduoduoClient(BaseProvider):
                 try:
                     rows = await self._orders(tab)
                     recent.extend(rows)
+                    if tab == 3:
+                        for row in rows:
+                            ref = _OrderLookup.from_row(row)
+                            if ref:
+                                awaiting[ref.tracking] = ref
+                                hint = str(row.get("extraInfo") or "")
+                                if any(word in hint for word in ("取件码", "取货码", "待取件", "请取件")):
+                                    priority.add(ref.tracking)
                     if tab == 0:
                         complete_front = True
                         more = len(rows) >= 10
@@ -773,18 +889,32 @@ class PinduoduoClient(BaseProvider):
                 "拼多多驿站暂不可用（HTTP 424），订单页也未返回可核对的列表。"
                 "请先在官方订单页检查登录，必要时在原账号菜单选择重新配置。"
             ) from station_failure
+        orders: dict[str, set[str]] = {}
         for row in recent:
             if ref := _OrderLookup.from_row(row):
                 lookups.setdefault(ref.tracking, ref)
-        for parcel in [item for item in parcels if item.canonical_status not in COMPLETED_STATUSES][
-            : max(0, detail_limit)
-        ]:
+                orders.setdefault(ref.order_sn, set()).add(ref.tracking)
+                if ref.tracking in awaiting and awaiting[ref.tracking].order_sn != ref.order_sn:
+                    del awaiting[ref.tracking]
+        # One order can have multiple shipments. Do not assign an order-level code to one at random.
+        awaiting = {k: ref for k, ref in awaiting.items() if len(orders[ref.order_sn]) == 1}
+        candidates = [i for i, p in enumerate(parcels) if p.canonical_status not in COMPLETED_STATUSES]
+        candidates.sort(key=lambda i: parcels[i].tracking_number.upper() not in priority)
+        for index in candidates[:max(0, detail_limit)]:
+            parcel = parcels[index]
             try:
+                ref = awaiting.get(parcel.tracking_number.upper())
+                if ref and (direct := await self.async_order_shipment(parcel, ref)):
+                    parcels[index] = direct
+                    continue
                 events = await self._detail(
                     parcel.tracking_number, lookups.get(parcel.tracking_number.upper()), parcel
                 )
                 parcel.timeline = events or parcel.timeline
                 parcel.refresh_status()
+            except CainiaoVerificationRequired:
+                missing.append("部分物流详情（请在拼多多完成验证）")
+                break
             except CainiaoAuthError:
                 raise
             except CainiaoRateLimitError:
@@ -801,6 +931,7 @@ class PinduoduoClient(BaseProvider):
             warning=("拼多多未读取到" + "、".join(missing) + "，仅显示已同步的记录。") if missing else "",
         )
         self._lookups = lookups
+        self._awaiting = awaiting
         self._recent = self._index_orders(recent, account_name)
         self._recent_ok = complete_front
         self.needs_history = complete_front and more

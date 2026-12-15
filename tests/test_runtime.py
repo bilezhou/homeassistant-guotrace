@@ -1743,3 +1743,33 @@ def test_hidden_pickup_sensor_opt_in_and_restore(runtime, sensor_module, mode):
     entry.options["exclude_hidden"] = False
     visibility.hidden = frozenset({s.shipment_key(p)})
     assert ready.native_value == 2
+
+
+@pytest.mark.asyncio
+async def test_pdd_manual_refresh_replaces_relay_and_retains_own_code(runtime, monkeypatch):
+    pdd, clients, _ = paired_accounts(runtime, monkeypatch)
+    client = runtime.providers.PinduoduoClient(None, {"cookie":"PDDAccessToken=demo; pdd_user_id=12"})
+    pdd.client = client
+    pdd._save_credentials = MagicMock()
+    pdd.async_set_updated_data = MagicMock(side_effect=lambda value:setattr(pdd,"data",value))
+    order = {"orderSn":"100000-200000","trackingNumber":"TEST12345678","orderStatusPrompt":"待收货"}
+    client._station_groups = AsyncMock(return_value=[])
+    client._orders = AsyncMock(side_effect=lambda tab: [order] if tab == 3 else [])
+    pdd.data = await client.async_fetch_snapshot("demo",detail_limit=0)
+    pdd._recent_snapshot = pdd.data
+    parcel = pdd.data.parcels[0]
+    parcel.timeline_source = "cainiao"
+    parcel.timeline = [runtime.models.TrackingEvent(text="待取件"),runtime.models.TrackingEvent(text="运输中")]
+    parcel.refresh_status()
+    assert parcel.canonical_status.value == "ready_for_pickup"
+    new = runtime.models.TrackingEvent(text="已到驿站，请及时取件",time="2026-12-15 11:00:00")
+    direct = replace(parcel,timeline=[new],timeline_source="",pickup_code="B-345",pickup_station="测试站")
+    client.async_order_shipment = AsyncMock(return_value=direct)
+    response = await pdd.async_timeline(parcel.parcel_id)
+    assert response["pickup_available"] and response["timeline_source"]=="pdd"
+    assert "B-345" not in str(response) and "100000-200000" not in str(response)
+    assert pdd.data.parcels[0].pickup_code == pdd._recent_snapshot.parcels[0].pickup_code == "B-345"
+    assert pdd.data.counts["ready_for_pickup"]==1
+    assert await pdd.async_timeline(parcel.parcel_id)==response
+    client.async_order_shipment.assert_awaited_once()
+    clients["cn"].async_shipping_detail.assert_not_awaited()

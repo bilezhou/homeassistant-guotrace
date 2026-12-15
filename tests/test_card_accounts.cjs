@@ -1434,3 +1434,31 @@ test("paired PDD pickup explains a logistics-only result without treating a stat
   c.setConfig({show_pickup:false});
   assert.doesNotMatch(c._renderParcel(p), /菜鸟仅补充物流/);
 });
+
+
+test("PDD opens an order even with a cached relay timeline and replaces its attribution", async () => {
+  const view = freshCard();
+  view.setConfig({});
+  view._activeAccount = "all";
+  const p = {entry_id:"a", parcel_id:"test", source:"pdd", canonical_status:"ready_for_pickup",
+    timeline_source:"cainiao",timeline:[{text:"old scan"},{text:"other scan"}]};
+  view._payload = {packages:[p]};
+  const section = {innerHTML:"", querySelector:() => null};
+  const tip = {textContent:""};
+  const dialog = {open:true,querySelector:s => ({".timeline":section, ".pickup small":tip})[s]};
+  view._dialog = dialog;
+  let reads=0, refreshes=0;
+  view._reloadSnapshot=()=>{refreshes++;};
+  view._hass = {callWS:async msg => {
+    reads++;
+    assert.equal(msg.type,"guotrace/timeline");
+    return {state:"ready",timeline_source:"pdd",pickup_available:true,station_arrival:true,
+            timeline:[{text:"current scan"}]};
+  }};
+  await view._loadTimeline(dialog,p);
+  assert.equal(reads,1);
+  assert.equal(refreshes,1);
+  assert.match(tip.textContent,/已获取取件码/);
+  assert.match(section.innerHTML,/current scan/);
+  assert.doesNotMatch(section.innerHTML,/菜鸟补查|old scan|other scan/);
+});

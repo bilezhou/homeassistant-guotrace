@@ -17,6 +17,8 @@
 
 | 项目 | 参考内容 |
 | --- | --- |
+| [O96u/ParcelHelper · PddOrderSync](https://github.com/O96u/ParcelHelper/blob/2e1f876d847f27d963a150589b9d13cd9704d821/App/PddOrderSync.swift#L338-L360) | 拼多多订单物流页中轨迹和驿站信息的字段位置 |
+| [YUNXI-fi/Pickup-Code-Display](https://github.com/YUNXI-fi/Pickup-Code-Display/blob/034aad94559e8448644f4670408412ba7222a10d/app/server/pdd.js#L58-L80) | 从待收货订单核对取件码、避免使用历史码的思路 |
 | [ZhuoerYu/taobao-crawler](https://github.com/ZhuoerYu/taobao-crawler/tree/8845231fe4beb50b4a4732eefed751b302227a68) | 淘宝二维码生成和状态查询流程 |
 | [Halo0sama/ExpressAssistant](https://github.com/Halo0sama/ExpressAssistant/tree/b00c1360d0c110fe962b14ae2cde519453bd4004) | 多账号数据源、订单异步加载和物流状态边界 |
 | [Do1e/mijia-api](https://github.com/Do1e/mijia-api/blob/main/mijiaAPI/apis.py) | 小米账号二维码和长轮询字段 |
