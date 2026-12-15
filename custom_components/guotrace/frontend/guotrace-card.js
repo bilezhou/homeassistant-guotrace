@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.9";
+const CARD_VERSION = "0.9.10";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -270,6 +270,13 @@ function arrivalLabel(parcel) {
   const message = normalizedText(parcel.latest_event).slice(0,400);
   const match = message.match(/(?:预计|预估)[于在为【\s]*(今天|今日|明天|明日|后天|\d{1,2}月\d{1,2}日)[】\s]*((?:上午|下午|晚上|中午)?(?:\d{1,2}(?::\d{2}|点|时))?前?)(送达|送到|派送|到达)(?=$|[，。！,!；\s])/);
   return match ? "物流预计 " + match[1] + match[2] + match[3] : "";
+}
+
+function pickupHint(parcel, short = false) {
+  if (parcel.source === "pdd" && parcel.timeline_source === "cainiao") {
+    return short ? "未提供取件码 · 菜鸟仅补充物流" : "菜鸟仅补充物流。拼多多暂未提供取件码，请查看驿站短信或官方 App。";
+  }
+  return short ? "未提供取件码" : "暂未获取取件码，请查看驿站通知或官方 App";
 }
 
 function maskTracking(value) {
@@ -1987,7 +1994,7 @@ class GuoTraceCard extends HTMLElement {
     const timeLabel = signed ? "签收时间" : "物流更新时间";
     const eta = this._config.show_eta ? arrivalLabel(parcel) : "";
     const station = normalizedText(parcel.pickup_station || parcel.station);
-    const pickupCode = normalizedText(parcel.pickup_code || parcel.code);
+    const pickupCode = normalizedText(parcel.pickup_code);
     const account = normalizedText(parcel.account_name || parcel.account || parcel.account_alias);
     const platform = PLATFORM_NAMES[normalizedText(parcel.source)] || normalizedText(parcel.source);
     const tracking = normalizedText(parcel.tracking_number || parcel.mail_no || parcel.mail);
@@ -2023,7 +2030,7 @@ class GuoTraceCard extends HTMLElement {
       : "";
     const waiting = status === "ready_for_pickup";
     const pickup = this._config.show_pickup && (waiting || (station && !["delivered", "exception"].includes(status)))
-      ? `<div class="pickup"><span class="pickup-icon" aria-hidden="true">⌂</span><span>${station ? escapeHTML(station) : "待取包裹"}</span>${waiting && pickupCode ? `<button class="copy-pickup" type="button" aria-label="取件码 ${escapeHTML(pickupCode)}" title="复制取件码"><strong>${escapeHTML(pickupCode)}</strong></button>` : waiting ? "<small>暂未获取取件码，请查看驿站通知或官方 App</small>" : ""}</div>`
+      ? `<div class="pickup"><span class="pickup-icon" aria-hidden="true">⌂</span><span>${station ? escapeHTML(station) : "待取包裹"}</span>${waiting && pickupCode ? `<button class="copy-pickup" type="button" aria-label="取件码 ${escapeHTML(pickupCode)}" title="复制取件码"><strong>${escapeHTML(pickupCode)}</strong></button>` : waiting ? `<small>${pickupHint(parcel)}</small>` : ""}</div>`
       : "";
     const latestEvent = this._config.show_event
       ? `<p class="latest-event">${escapeHTML(latest)}${this._config.show_location && location ? `<small>${escapeHTML(location)}</small>` : ""}</p>`
@@ -2203,7 +2210,7 @@ class GuoTraceCard extends HTMLElement {
     const accounts = this._menuAccounts();
     items.forEach((p, index) => {
       const station = normalizedText(p.pickup_station || p.station);
-      const code = normalizedText(p.pickup_code || p.code);
+      const code = normalizedText(p.pickup_code);
       const id = normalizedText(p.entry_id || p.account_id);
       const shared = linkedIds(p).size > 1;
       const entry = accounts.find(a => accountId(a) === id);
@@ -2217,14 +2224,14 @@ class GuoTraceCard extends HTMLElement {
       group.count++;
       const canCombine = code && station && id && !shared && (!p.account_scope || p.account_scope === "direct");
       const key = canCombine ? JSON.stringify([id,code]) : index;
-      if (!group.rows.has(key)) group.rows.set(key,{account,code,count:0});
+      if (!group.rows.has(key)) group.rows.set(key,{account,code,count:0,hint:pickupHint(p,true)});
       group.rows.get(key).count++;
     });
     return [...stations].map(([station,group]) => `<section class="pickup-station">
       <h4>${escapeHTML(station || "未提供驿站")}<small>${group.count} 件</small></h4>
       ${[...group.rows.values()].map(row => `<div class="pickup-ticket">
         <span>${row.account ? escapeHTML(row.account) + " · " : ""}${row.count} 件</span>
-        ${row.code ? `<button type="button" class="copy-pickup" title="复制取件码" aria-label="取件码 ${escapeHTML(row.code)}"><strong>${escapeHTML(row.code)}</strong></button>` : "<small>未提供取件码</small>"}
+        ${row.code ? `<button type="button" class="copy-pickup" title="复制取件码" aria-label="取件码 ${escapeHTML(row.code)}"><strong>${escapeHTML(row.code)}</strong></button>` : `<small>${row.hint}</small>`}
       </div>`).join("")}
     </section>`).join("");
   }

@@ -498,3 +498,38 @@ def test_denied_station_auth_does_not_leak_when_generic_flag_absent(client):
     raw = {"mailNo": "TEST123456", "lastLogisticDetail": "待取件",
            "packageStation": {"authCode": "B-123", "showAuthCode": False}}
     assert not client._parse_package(raw, "demo").as_dict()["pickup_code"]
+
+
+@pytest.mark.parametrize("status", ["ACCEPT", "301", "SIGN", ""])
+@pytest.mark.parametrize("ticket", ["", "A-24-123"])
+def test_detail_status_is_never_a_pickup_ticket(client, ticket, status):
+    tracking = "SAMPLE123456"
+    message = "已放入驿站，请凭取货码领取"
+    raw = {"mailNo": tracking, "lastLogisticDetail": message}
+    parcel = client._parse_package(raw, "demo")
+    product = {"mailNo": tracking, "detailList": [
+        {"statusCode": "WAIT", "desc": message, "time": "2026-12-15 12:30:00"},
+        {"statusCode": status, "desc": "揽收成功", "time": "2026-12-14 13:00:00"},
+    ]}
+    if ticket:
+        product["packageStation"] = {"authCode": ticket, "showAuthCode": True}
+    detail = client._parse_detail({"data": {"result": [product]}}, tracking)
+    assert detail["timeline"][-1].status_code == status
+    assert detail["pickup_code"] == ticket
+    client._async_detail = AsyncMock(return_value=detail)
+    assert asyncio.run(client.async_pickup_detail(parcel))[1] == ticket
+    assert "pickup_code" not in asyncio.run(client.async_shipping_detail(tracking))
+    client._apply_detail(parcel, detail)
+    assert parcel.as_dict()["pickup_code"] == ticket
+
+
+def test_hidden_detail_cannot_restore_ticket_via_trace(client):
+    raw = {"mailNo": "TEST123456", "lastLogisticDetail": "包裹已到驿站，待取件"}
+    parcel = client._parse_package(raw, "demo")
+    item = {"mailNo": raw["mailNo"], "showPickupCode": False, "pickupCode": "A-111",
+            "detailList": [{"desc": "包裹已到驿站，取件码：A-111", "time": "2026-12-15 09:00:00"}]}
+    detail = client._parse_detail({"data": {"result": item}}, raw["mailNo"])
+    client._async_detail = AsyncMock(return_value=detail)
+    assert not asyncio.run(client.async_pickup_detail(parcel))[1]
+    client._apply_detail(parcel, detail)
+    assert not parcel.as_dict()["pickup_code"]

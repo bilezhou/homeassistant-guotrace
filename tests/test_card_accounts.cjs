@@ -1415,3 +1415,22 @@ test("map items have no overlaid detail trigger and the logistics action stays d
   view.setConfig({display_mode:"map",show_timeline:false,show_details:false});
   assert.doesNotMatch(view._renderParcel(parcel),/timeline-open|parcel-open/);
 });
+
+
+test("paired PDD pickup explains a logistics-only result without treating a status as a ticket", () => {
+  const c = freshCard();
+  c.setConfig({show_pickup:true});
+  const p = {source:"pdd", entry_id:"a", canonical_status:"ready_for_pickup", timeline_source:"cainiao",
+    code:"ACCEPT", pickup_code:"", latest_event:"已到驿站，请凭取货码领取"};
+  for (const html of [c._renderParcel(p), c._pickupSheet([p])]) {
+    assert.match(html, /菜鸟仅补充物流/);
+    assert.doesNotMatch(html, /ACCEPT|copy-pickup/);
+  }
+  for (const html of [c._renderParcel({...p, pickup_code:"A-123"}), c._pickupSheet([{...p,pickup_code:"A-123"}])]) {
+    assert.match(html, /A-123/);
+    assert.doesNotMatch(html, /菜鸟仅补充物流/);
+  }
+  assert.doesNotMatch(c._renderParcel({...p, source:"cainiao"}), /菜鸟仅补充物流/);
+  c.setConfig({show_pickup:false});
+  assert.doesNotMatch(c._renderParcel(p), /菜鸟仅补充物流/);
+});

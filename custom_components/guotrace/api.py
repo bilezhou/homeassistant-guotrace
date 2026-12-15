@@ -860,11 +860,12 @@ class CainiaoClient:
         if len(numbers) > 1 or (tracking and numbers and tracking.upper() not in numbers):
             return {}
         mail_no = next(iter(numbers), "")
-        code = station = ""
-        if mail_no and not any(_pickup_withheld(row) for row in containers):
+        pickup_code = station = ""
+        withheld = any(_pickup_withheld(row) for row in containers)
+        if mail_no and not withheld:
             for row in containers:
                 value, name = _station_fields(row, mail_no)
-                code = code or value
+                pickup_code = pickup_code or value
                 station = station or name
         carriers = list(containers)
         for container in containers:
@@ -890,12 +891,12 @@ class CainiaoClient:
             for key in ("detailList", "traceList", "transitList", "traces", "routeList"):
                 events: list[TrackingEvent] = []
                 for item in _list(container.get(key))[:100]:
-                    code = _first(item, ("statusCode", "status", "code", "actionCode", "action"))
+                    event_code = _first(item, ("statusCode", "status", "code", "actionCode", "action"))
                     text = _first(
                         item,
                         ("standerdDesc", "standardDesc", "statusDesc", "desc", "content", "description"),
                     )
-                    text = _status_text(text or code)
+                    text = _status_text(text or event_code)
                     if not text:
                         continue
                     company = company or _first(item, ("tpName", "partnerName", "cpName"))
@@ -905,7 +906,7 @@ class CainiaoClient:
                             time=_cainiao_time(item, ("time", "ocurrTimeStr", "occurTimeStr", "statusTime", "gmtCreate")),
                             text=text,
                             location=_first(item, ("cityName", "city", "location", "address", "nodeName")),
-                            status_code=code,
+                            status_code=event_code,
                         )
                     )
                 if events:
@@ -924,7 +925,8 @@ class CainiaoClient:
                 signed_time = signed.time
         return {
             "mail_no": mail_no,
-            "pickup_code": code,
+            "pickup_code": pickup_code,
+            "pickup_withheld": withheld,
             "pickup_station": station,
             "carrier": company,
             "carrier_code": carrier_code,
@@ -942,7 +944,7 @@ class CainiaoClient:
         if number and number != parcel.tracking_number.upper():
             return [], ""
         events = detail.get("timeline") or []
-        if not number or parcel.pickup_withheld or parcel.pickup_code:
+        if not number or parcel.pickup_withheld or detail.get("pickup_withheld") or parcel.pickup_code:
             return events, ""
         latest = newest_event(events)
         listed = _parse_datetime(parcel.latest_time)
@@ -1083,6 +1085,9 @@ class CainiaoClient:
                 continue
             if detail.get(key):
                 setattr(parcel, key, detail[key])
+        # A withheld detail must not reintroduce a ticket through the scan text.
+        if detail.get("pickup_withheld") and not parcel.pickup_code:
+            parcel.pickup_withheld = True
         if number and not cached and not parcel.pickup_withheld and parcel.canonical_status not in COMPLETED_STATUSES:
             parcel.pickup_station = parcel.pickup_station or str(detail.get("pickup_station") or "")
             parcel.pickup_code = parcel.pickup_code or _pickup_code(str(detail.get("pickup_code") or ""), number)
