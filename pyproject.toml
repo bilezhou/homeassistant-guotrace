@@ -1,6 +1,6 @@
 [project]
 name = "homeassistant-guotrace"
-version = "0.9.11"
+version = "0.9.12"
 description = "Unofficial Home Assistant parcel integration derived from O96u/ParcelHelper"
 readme = "README.md"
 requires-python = ">=3.12"

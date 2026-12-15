@@ -809,6 +809,9 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
                     vol.Optional(
                         CONF_EXCLUDE_HIDDEN, default=options.get(CONF_EXCLUDE_HIDDEN, False),
                     ): BooleanSelector(),
+                    vol.Optional(
+                        "adaptive_refresh", default=options.get("adaptive_refresh", False),
+                    ): BooleanSelector(),
                     **self._lookup_options(),
                     vol.Optional("configure_courier", default=False): BooleanSelector(),
                 }

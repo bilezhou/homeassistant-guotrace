@@ -62,7 +62,7 @@ async def main(directory: str) -> None:
             for index, scope in enumerate(("linked", "uncertain"))
         ]
         snapshot = ParcelSnapshot("demo", "demo", packages, "2026-01-01T00:00:00Z", platform)
-        coord = SimpleNamespace(entry=entry, data=snapshot, platform=platform, account_name="demo",
+        coord = SimpleNamespace(hass=hass, entry=entry, data=snapshot, platform=platform, account_name="demo",
                                 client=SimpleNamespace(account_id="demo"))
         for include in (False, True):
             entry.options = schema({"include_other_scopes": include})
@@ -81,7 +81,7 @@ async def main(directory: str) -> None:
         selector_test._lookup_options = lambda: config_flow.GuoTraceOptionsFlow._lookup_options(selector_test)
         form = await config_flow.GuoTraceOptionsFlow.async_step_init(selector_test)
         assert form["data_schema"]({})["parcel_attributes"] == "counts"
-        coord.hass = hass
+        assert form["data_schema"]({})["adaptive_refresh"] is False
         entry.options = form["data_schema"]({"parcel_attributes": "full", "include_other_scopes": True})
         pickup = entities["ready_for_pickup"]
         attrs = pickup.extra_state_attributes

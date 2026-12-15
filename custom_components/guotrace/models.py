@@ -492,6 +492,8 @@ class Parcel:
     predicted_cities: list[str] = field(default_factory=list)
     # Provider visibility is internal. Never turn a hidden list code back on from detail.
     pickup_withheld: bool = False
+    pickup_source: str = ""
+    manual_collection_at: str = ""
 
     @property
     def parcel_id(self) -> str:
@@ -546,12 +548,16 @@ class Parcel:
             **({"route_cities": list(self.route_cities)} if self.route_cities else {}),
             **({"predicted_cities": list(self.predicted_cities)} if self.predicted_cities else {}),
             "signed_time": self.signed_time,
+            **({"manual_collection_at": self.manual_collection_at} if self.manual_collection_at else {}),
             **({"order_time": self.order_time} if self.order_time else {}),
             "pickup_code": (
                 self.pickup_code if include_sensitive and not self.pickup_withheld
                 and self.canonical_status == ParcelStatus.READY_FOR_PICKUP else ""
             ),
             "pickup_station": self.pickup_station,
+            **({"pickup_source": self.pickup_source} if self.pickup_source and self.pickup_code
+               and include_sensitive and not self.pickup_withheld
+               and self.canonical_status == ParcelStatus.READY_FOR_PICKUP else {}),
             "timeline": [item.as_dict() for item in self.timeline],
             **({"timeline_source": self.timeline_source} if self.timeline_source else {}),
             "first_seen_at": self.first_seen_at,

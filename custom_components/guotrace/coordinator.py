@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from dataclasses import replace
 from datetime import datetime, timezone
 from inspect import signature
@@ -50,7 +51,8 @@ from .follows import DATA_FOLLOWS, can_follow
 from .models import ParcelSnapshot, ParcelStatus
 from .providers import ParcelProvider, PinduoduoClient, create_provider_client
 from .supplement import PddSupplement, station_arrival
-from .visibility import DATA_VISIBILITY, hidden_orders
+from .organizer import DATA_ORGANIZER
+from .visibility import DATA_VISIBILITY, hidden_orders, shipment_key
 
 _LOGGER = logging.getLogger(__name__)
 _SUPPORTS_ENTRY = "config_entry" in signature(DataUpdateCoordinator.__init__).parameters
@@ -98,6 +100,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self._supplement_after = 0.0
         self.supplement = PddSupplement(self)
         entry.async_on_unload(self._stop_lookups)
+        self.sync_log = deque(maxlen=16)
         self._next_manual = 0.0
         entry.async_on_unload(self.async_add_listener(self._emit_update_event))
 
@@ -141,6 +144,11 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         hidden = visibility.hidden if visibility else frozenset()
         if hidden:
             hidden = hidden.union(hidden_orders(domain.get(DATA_COORDINATORS, {}), hidden))
+        desk = domain.get(DATA_ORGANIZER)
+        if desk and desk.collected:
+            hidden = hidden.union(shipment_key(p) for p in self.data.parcels
+                                  if p.canonical_status == ParcelStatus.READY_FOR_PICKUP
+                                  and desk.is_collected(p))
         follows = domain.get(DATA_FOLLOWS)
         changes = self.parcel_changes.compare(
             self.data, hidden,
@@ -298,7 +306,31 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
     async def _async_update_data(self) -> ParcelSnapshot:
         # Provider requests can rotate credentials. Serialize them per account.
         async with self._provider_lock:
-            return await self._fetch_snapshot()
+            start = monotonic()
+            outcome, total, tickets = "failed", None, None
+            try:
+                snapshot = await self._fetch_snapshot()
+                total = len(snapshot.parcels)
+                tickets = sum(bool(p.pickup_code) and not p.pickup_withheld
+                              for p in snapshot.parcels if p.canonical_status == ParcelStatus.READY_FOR_PICKUP)
+                outcome = "stale" if snapshot.stale else "partial" if snapshot.partial else "success"
+                if self.entry.options.get("adaptive_refresh") is True:
+                    idle = (outcome == "success"
+                            and not any(o.get("kind") == "pending_shipment" for o in snapshot.untracked_orders)
+                            and all(p.canonical_status in (ParcelStatus.PICKED_UP, ParcelStatus.DELIVERED,
+                                                         ParcelStatus.CANCELLED, ParcelStatus.RETURNED)
+                                    for p in snapshot.parcels))
+                    self.update_interval = UPDATE_INTERVAL * (2 if idle else 1)
+                return snapshot
+            except ConfigEntryAuthFailed:
+                outcome = "auth"
+                raise
+            finally:
+                self.sync_log.appendleft({
+                    "at": datetime.now(timezone.utc).isoformat(), "outcome": outcome,
+                    "total": total, "tickets": tickets, "duration_ms": round(1000 * (monotonic() - start)),
+                    "interval": int((getattr(self, "update_interval", None) or UPDATE_INTERVAL).total_seconds() // 60),
+                })
 
     def _schedule_history(self, client: PinduoduoClient) -> None:
         if (not client.needs_history or self._unloaded or monotonic() < self._next_history

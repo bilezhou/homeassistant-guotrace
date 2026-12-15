@@ -1773,3 +1773,98 @@ async def test_pdd_manual_refresh_replaces_relay_and_retains_own_code(runtime, m
     assert await pdd.async_timeline(parcel.parcel_id)==response
     client.async_order_shipment.assert_awaited_once()
     clients["cn"].async_shipping_detail.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_personal_pickups_are_private_versioned_and_expire(runtime):
+    desk = runtime.Organizer(None)
+    store = desk._store
+    store.async_load = AsyncMock(side_effect=lambda: store.async_save.call_args.args[0])
+    store.async_save = AsyncMock()
+    save = {"action": "save", "ticket": "Z-12-34", "station": "测试站", "tracking": "DEMO123456"}
+    for invalid in ("?", "01234567890", "DEMO123456", "A-**", "登录验证码"):
+        with pytest.raises(ValueError):
+            await desk.async_change("a", {**save, "ticket": invalid})
+    saved = await desk.async_change("a", save)
+    assert not desk.personal("b")["items"]
+    assert await desk.async_change("a", save) is None
+    with pytest.raises(ValueError):
+        await desk.async_change("a", {**save, "revision": saved["revision"]})
+    result = await desk.async_change("a", dict(action="alias", label="楼下", keyword="测试",
+                                            revision=saved["revision"]))
+    loaded = runtime.Organizer(None)
+    await loaded.async_load()
+    assert loaded.personal("a") == result and not loaded.personal("b")["aliases"]
+    key = saved["items"][0]["key"]
+    for action in ("done", "undo", "delete"):
+        result = await loaded.async_change("a", dict(action=action, key=key, revision=result["revision"]))
+        if action != "delete":
+            assert result["items"][0]["done"] == (action == "done")
+    assert not result["items"]
+    await loaded.async_change("b", save)
+    for person in loaded.people.values():
+        for row in person["items"]:
+            row["updated"] = "2001-01-01T00:00:00Z"
+    assert not loaded.personal("b")["items"]
+
+
+@pytest.mark.asyncio
+async def test_collection_is_admin_only_shared_reversible_and_persistent(runtime, sensor_module):
+    s = sensor_module
+    data = snapshot(runtime, "test", "ready_for_pickup")
+    entry = SimpleNamespace(entry_id="one", data={}, options={"parcel_attributes": "full"},
+                            async_on_unload=MagicMock())
+    domain = {s.DATA_VISIBILITY: SimpleNamespace(hidden=frozenset())}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain}, bus=MagicMock())
+    coord = entry.runtime_data = SimpleNamespace(hass=hass, entry=entry, data=data, last_update_success=True)
+    domain[s.DATA_COORDINATORS] = {"one": coord}
+    desk = domain[runtime.DATA_ORGANIZER] = runtime.Organizer(hass)
+    desk._store.async_save = AsyncMock()
+    desk._store.async_load = AsyncMock(side_effect=lambda: desk._store.async_save.call_args.args[0])
+    entities = []
+    await s.async_setup_entry(hass, entry, entities.extend)
+    sensors = {e.entity_description.key: e for e in entities}
+    ready = sensors["ready_for_pickup"]
+    assert ready.native_value == 1
+    conn = MagicMock()
+    conn.user.id = "user"
+    conn.user.is_admin = False
+    row = data.parcels[0]
+    msg = dict(id=1, entry_id="one", parcel_id=row.parcel_id, undo=False, expected="")
+    ws = runtime.websocket
+    await ws.websocket_collection(hass, conn, msg)
+    assert conn.send_error.call_args.args[1] == "unauthorized" and not desk.collected
+    conn.user.is_admin = True
+    await ws.websocket_collection(hass, conn, msg)
+    assert desk.is_collected(row)
+    assert ready.native_value == sensors["active"].native_value == 0
+    assert sensors["completed"].native_value == 1
+    assert not ready.extra_state_attributes["parcels"]
+    assert data.parcels[0].pickup_code and data.counts["ready_for_pickup"] == 1
+    await ws.websocket_packages(hass, conn, {"id": 2})
+    shown = conn.send_result.call_args.args[1]["packages"][0]
+    assert shown["canonical_status"] == "picked_up" and not shown["pickup_code"]
+    await ws.websocket_collection(hass, conn, msg)
+    assert conn.send_error.call_args.args[1] == "conflict"
+    await desk.async_load()
+    await ws.websocket_collection(hass, conn, dict(msg, undo=True, expected=shown["manual_collection_at"]))
+    assert not desk.collected and ready.native_value == 1
+
+
+@pytest.mark.asyncio
+async def test_adaptive_refresh_and_redacted_log(runtime, monkeypatch):
+    pdd, _, _ = paired_accounts(runtime, monkeypatch)
+    pdd.entry.options["adaptive_refresh"] = True
+    pdd._fetch_snapshot = AsyncMock(return_value=pdd.data)
+    for _ in range(17):
+        await pdd._async_update_data()
+    interval = runtime.coordinator.UPDATE_INTERVAL
+    assert pdd.update_interval == 2 * interval and len(pdd.sync_log) == 16
+    pdd._fetch_snapshot.return_value = snapshot(runtime, "test", "ready_for_pickup")
+    await pdd._async_update_data()
+    assert pdd.update_interval == interval and pdd.sync_log[0]["tickets"] == 1
+    assert "private" not in str(pdd.sync_log)
+    pdd._fetch_snapshot.side_effect = PermissionError("private")
+    with pytest.raises(PermissionError):
+        await pdd._async_update_data()
+    assert pdd.sync_log[0]["outcome"] == "auth" and "private" not in str(pdd.sync_log)

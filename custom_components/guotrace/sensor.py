@@ -21,6 +21,7 @@ from .const import (
 from .coordinator import GuoTraceCoordinator
 from .entity import GuoTraceEntity
 from .models import Parcel, ParcelSnapshot, ParcelStatus, mask_tracking_number, status_groups
+from .organizer import DATA_ORGANIZER, projected
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, hidden_orders, shipment_key
 
 
@@ -98,9 +99,20 @@ class _AccountDetails:
         self.snapshot: ParcelSnapshot | None = None
         self.signature: tuple = ()
         self.groups: dict[str, list[dict[str, Any]]] = {}
+        self._source = self._marks = self._projection = None
         self.visible_counts: dict[str, int] = {}
         self.hidden_counts: dict[str, int] = {}
         self.orders: list[dict[str, str]] = []
+
+    def current(self):
+        source = self.coordinator.data
+        desk = self.coordinator.hass.data.get(DOMAIN, {}).get(DATA_ORGANIZER)
+        if source is None or not desk or not desk.collected:
+            return source
+        if self._source is not source or self._marks is not desk.collected:
+            self._source, self._marks = source, desk.collected
+            self._projection = projected(source, desk)
+        return self._projection
 
     def _ensure_index(self, data: ParcelSnapshot) -> None:
         options = self.coordinator.entry.options
@@ -218,9 +230,7 @@ async def async_setup_entry(
             if entity.hass is not None and entity.entity_description.count_key:
                 entity.async_write_ha_state()
 
-    if (entry.options.get(CONF_PARCEL_ATTRIBUTES) in ("masked", "full")
-            or entry.options.get(CONF_EXCLUDE_HIDDEN) is True):
-        entry.async_on_unload(hass.bus.async_listen(EVENT_VISIBILITY, visibility_changed))
+    entry.async_on_unload(hass.bus.async_listen(EVENT_VISIBILITY, visibility_changed))
 
 
 class GuoTraceSensor(GuoTraceEntity, SensorEntity):
@@ -243,7 +253,7 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | datetime | None:
-        data = self.coordinator.data
+        data = self._details.current()
         if data is None:
             return None
         if self.entity_description.count_key is not None:
@@ -260,7 +270,7 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        data = self.coordinator.data
+        data = self._details.current()
         if data is None:
             return {}
         return {

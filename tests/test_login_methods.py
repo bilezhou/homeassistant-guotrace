@@ -783,6 +783,7 @@ def test_pdd_no_order_page_for_ambiguous_or_unrequested_shipments(modules, case)
 def test_pdd_page_never_follows_redirects_and_stops_on_challenge(modules,status):
     client,_,_=shipment_page_client(modules)
     client._session = SimpleNamespace(get=MagicMock(return_value=MockResponse({},status=status)))
+    client._call = AsyncMock(return_value={})
     client._detail = AsyncMock(return_value=[])
     snap = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
     assert len(snap.parcels)==1 and not snap.parcels[0].pickup_code
@@ -792,3 +793,56 @@ def test_pdd_page_never_follows_redirects_and_stops_on_challenge(modules,status)
         client._detail.assert_not_awaited()
     else:
         client._detail.assert_awaited_once()
+
+
+@pytest.mark.parametrize("case", ["cabinet", "assistant", "mismatch", "other_user", "expired", "unclear",
+                                  "inactive", "sms", "redirect", "bad_json", "challenge", "masked", "conflict"])
+def test_pdd_own_account_ticket_fallback(modules, case):
+    client, row, store = shipment_page_client(modules)
+    cabinet = store.pop("cabinetData")
+    if case == "inactive":
+        store["cabinetData"] = {**cabinet, "status": 0}
+    if case == "sms":
+        store["cabinetData"] = {**cabinet, "code": "NEED_SMS"}
+    detail = {"success": True, "result": cabinet if case == "cabinet" else {}}
+    reply = MockResponse(b"invalid" if case == "bad_json" else detail,
+                         status={"challenge": 403, "redirect": 302}.get(case, 200))
+
+    async def chunks(size):
+        yield await reply.read()
+
+    reply.content.iter_chunked = chunks
+    client._session = SimpleNamespace(get=MagicMock(side_effect=[MockResponse(shipment_html(store).encode()), reply]))
+    result = dict(order_sn=row["orderSn"], tracking_number=row["trackingNumber"],
+                  status_type=400, pick_code="取件码：B-1-345")
+    records = [None, {"tracking_number": "NOTOURS123"}, result]
+    if case == "mismatch":
+        result["order_sn"] = "111111-111111"
+    elif case == "other_user":
+        result["uid"] = 13
+    elif case == "expired":
+        result["status_type"] = 500
+    elif case == "unclear":
+        result.pop("order_sn")
+    elif case == "masked":
+        result["pick_code"] = "B-1-***"
+    elif case == "conflict":
+        records.append({**result, "pick_code": "C-2-111"})
+    client._call = AsyncMock(return_value={"success": True, "result": {"track_info_list": records}})
+    snap = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=1))
+    assert len(snap.parcels) == 1
+    p = snap.parcels[0]
+    if case in ("sms", "inactive", "challenge", "cabinet"):
+        client._call.assert_not_awaited()
+    else:
+        client._call.assert_awaited_once()
+    if case == "cabinet":
+        assert p.pickup_code == "A-22-123" and p.pickup_source == "pdd_cabinet"
+        assert client._session.get.call_args.kwargs["allow_redirects"] is False
+    elif case in ("assistant", "bad_json", "redirect"):
+        assert p.pickup_code == "B-1-345" and p.pickup_source == "pdd_assistant"
+        assert "pickup_source" not in p.as_dict(include_sensitive=False)
+    else:
+        assert not p.pickup_code
+    if case != "challenge":
+        assert len(p.timeline) == 2 and snap.counts["ready_for_pickup"] == 1

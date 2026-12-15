@@ -1462,3 +1462,38 @@ test("PDD opens an order even with a cached relay timeline and replaces its attr
   assert.match(section.innerHTML,/current scan/);
   assert.doesNotMatch(section.innerHTML,/菜鸟补查|old scan|other scan/);
 });
+
+test("local SMS prefill rejects ambiguity and never submits messages", () => {
+  const view=freshCard();
+  const parse=s=>view._parsePickupMessage(s);
+  assert.deepEqual(parse("ZT001233445566 已到东门驿站，取件码：３－２－０９８"),
+    {station:"东门驿站",tracking:"ZT001233445566",ticket:"3-2-098"});
+  for (const msg of ["验证码123456","取件码 123，验证码 456","已取件，取件码 8899",
+      "取件码 123 取件码 234","取货码 123****","取件码 12345678901","取件码 SF1234567890",
+      "取件码 123 已失效","取件码 33","1234567890123"])
+    assert.equal(parse(msg),null);
+});
+
+test("tools follow account filters and keep private data off the summary", () => {
+  const c=freshCard();
+  c.setConfig({display_mode:"full",show_pickup:true,show_timeline:true});
+  c._hass={user:{id:"test",is_admin:true}};
+  const p={entry_id:"a",source:"pdd",canonical_status:"ready_for_pickup",pickup_code:"Z-22",
+      parcel_id:"p",pickup_station:"东门快递柜",pickup_source:"pdd_assistant",
+      timeline:[{text:"快递已放入东门快递柜",time:ago(1)},{text:"快递已到东门快递柜",time:ago(2)}]};
+  c._payload={organizer:true,station_aliases:[{keyword:"东门",label:"<test>"}],
+    accounts:[{entry_id:"a",account_name:"Demo",platform:"pdd"}],packages:[p]};
+  c._activeAccount="a";
+  assert.match(c._managementBar([p]),/取件工具/);
+  const stats=c._toolsStats();
+  assert.match(stats,/1 件有明确入站记录/);
+  assert.match(stats,/&lt;test&gt;/);
+  assert.doesNotMatch(stats,/<test>|Z-22/);
+  assert.match(c._pickupSheet([p]),/快递助手/);
+  assert.match(c._renderParcel({...p,canonical_status:"picked_up",manual_collection_at:ago(1),pickup_code:""}),/手动已取/);
+  c.setConfig({display_mode:"full",show_tools:false,show_pickup:false});
+  assert.doesNotMatch(c._managementBar([p]),/取件工具/);
+  assert.doesNotMatch(c._toolsStats(),/东门|取件码|到站时段/);
+  c.setConfig({display_mode:"summary"});
+  assert.equal(c._managementBar([p]),"");
+});

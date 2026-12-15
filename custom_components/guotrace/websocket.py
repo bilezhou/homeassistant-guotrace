@@ -15,7 +15,8 @@ from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, WS_TYPE_P
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
 from .follows import DATA_FOLLOWS, EVENT_FOLLOWS, can_follow
-from .models import PROBLEM_STATUSES, _parse_event_time, count_statuses, mask_tracking_number
+from .organizer import DATA_ORGANIZER, projected
+from .models import ParcelStatus, PROBLEM_STATUSES, _parse_event_time, count_statuses, mask_tracking_number
 from .notes import DATA_NOTES, NOTE_LIMIT, NOTE_MODES
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 from .visibility import hidden_orders as _hidden_orders
@@ -104,7 +105,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             merged[key] = target = replacement
         else:
             for field, value in source.items():
-                if field not in {"pickup_code", "pickup_station"} and not target.get(field) and value:
+                if field not in {"pickup_code", "pickup_station", "pickup_source", "manual_collection_at"} and not target.get(field) and value:
                     target[field] = value
     return list(merged.values())
 
@@ -174,7 +175,7 @@ async def websocket_packages(
         coordinator = coordinators.get(entry_id)
         if coordinator is None or coordinator.data is None:
             continue
-        snapshot = coordinator.data
+        snapshot = projected(coordinator.data, hass.data[DOMAIN].get(DATA_ORGANIZER))
         scoped = len(requested) == 1 and (
             any(p.account_scope for p in snapshot.parcels)
             or any(order.get("account_scope") for order in snapshot.untracked_orders)
@@ -257,6 +258,7 @@ async def websocket_packages(
                     "canonical_status": parcel.canonical_status.value,
                     "latest_time": parcel.latest_time,
                     "signed_time": parcel.signed_time,
+                    **({"manual_collection_at": parcel.manual_collection_at} if parcel.manual_collection_at else {}),
                 }
                 for parcel in visible
             )
@@ -275,6 +277,7 @@ async def websocket_packages(
                 "updated_at": snapshot.updated_at,
                 "warning": warning,
                 "counts": count_statuses(visible),
+                **({"sync_log": list(getattr(coordinator, "sync_log", []))} if manage else {}),
                 "order_summary": (
                     {**snapshot.order_summary, "without_tracking": len(orders),
                      **({"pending": sum(o.get("kind") == "pending_shipment" for o in orders)}
@@ -335,6 +338,9 @@ async def websocket_packages(
             "packages": package_rows,
             **({"scope_counts": scope_counts, "scope_orders": scope_orders} if scope_counts else {}),
             **({"hidden_items": list(hidden_items.values())} if manage else {}),
+            **({"organizer": True} if DATA_ORGANIZER in hass.data[DOMAIN] else {}),
+            **({"station_aliases": hass.data[DOMAIN][DATA_ORGANIZER].personal(connection.user.id)["aliases"]}
+               if not summary_only and DATA_ORGANIZER in hass.data[DOMAIN] else {}),
         },
     )
 
@@ -526,6 +532,67 @@ async def websocket_follow(
         hass.bus.async_fire(EVENT_FOLLOWS)
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "guotrace/organizer",
+    vol.Required("action"): vol.In(["get", "save", "delete", "done", "undo", "alias", "unalias"]),
+    vol.Optional("revision"): str, vol.Optional("key"): str, vol.Optional("ticket"): str,
+    vol.Optional("station"): str, vol.Optional("tracking"): str, vol.Optional("keyword"): str,
+    vol.Optional("label"): str,
+})
+@websocket_api.async_response
+async def websocket_organizer(hass, connection, msg):
+    """Personal items are requested explicitly and never become HA entity data."""
+    desk = hass.data[DOMAIN][DATA_ORGANIZER]
+    try:
+        if msg["action"] == "get":
+            result = desk.personal(connection.user.id)
+        else:
+            result = await desk.async_change(connection.user.id, msg)
+    except ValueError:
+        connection.send_error(msg["id"], "invalid_item", "请检查格式、容量或是否重复添加")
+        return
+    except (HomeAssistantError, OSError):
+        connection.send_error(msg["id"], "write_failed", "保存失败，请稍后重试")
+        return
+    if result is None:
+        connection.send_error(msg["id"], "conflict", "其他设备已修改，请重新打开取件工具")
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "guotrace/collection",
+    vol.Required("entry_id"): str, vol.Required("parcel_id"): str,
+    vol.Required("undo"): bool, vol.Required("expected"): str,
+})
+@websocket_api.async_response
+async def websocket_collection(hass, connection, msg):
+    """An admin can correct the household's display, never the source order."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "仅管理员可更改全家的取件状态")
+        return
+    domain = hass.data[DOMAIN]
+    coordinators = domain[DATA_COORDINATORS]
+    coord = coordinators.get(msg["entry_id"])
+    hidden = domain[DATA_VISIBILITY].hidden
+    parcel = next((p for p in coord.data.parcels if p.parcel_id == msg["parcel_id"]), None) if coord and coord.data else None
+    if (not parcel or parcel.canonical_status != ParcelStatus.READY_FOR_PICKUP
+            or not re.fullmatch(r"[a-zA-Z0-9-]{8,48}", parcel.tracking_number)
+            or shipment_key(parcel) in hidden or shipment_key(parcel) in _hidden_orders(coordinators, hidden)):
+        connection.send_error(msg["id"], "missing", "当前包裹状态已变化，请刷新")
+        return
+    try:
+        ok = await domain[DATA_ORGANIZER].async_collect(parcel, msg["undo"], msg["expected"])
+    except (HomeAssistantError, OSError):
+        connection.send_error(msg["id"], "write_failed", "未能确认保存，请刷新")
+        return
+    if not ok:
+        connection.send_error(msg["id"], "conflict", "取件状态已变化，请刷新")
+        return
+    hass.bus.async_fire(EVENT_VISIBILITY)
+    connection.send_result(msg["id"], {"ok": True})
+
+
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the command exactly once per Home Assistant process."""
 
@@ -534,3 +601,5 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_visibility)
     websocket_api.async_register_command(hass, websocket_set_note)
     websocket_api.async_register_command(hass, websocket_follow)
+    websocket_api.async_register_command(hass, websocket_organizer)
+    websocket_api.async_register_command(hass, websocket_collection)

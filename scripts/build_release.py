@@ -28,6 +28,7 @@ MODULES = (
     "pdd_render",
     "models",
     "notes",
+    "organizer",
     "providers",
     "qr_login",
     "sensor",

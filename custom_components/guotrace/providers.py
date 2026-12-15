@@ -312,6 +312,24 @@ class _OrderLookup:
         return cls(tracking.upper(), sn, source or None)
 
 
+def _pdd_ticket(value: str, tracking: str, order: str = "") -> str:
+    """Keep only a single explicit ticket. Some feeds prepend the localized label."""
+    text = re.sub(r"^(?:取件码|取货码|提货码)\s*[:：]?\s*", "", value.strip())
+    code = _pickup_code(text.replace("－", "-"), tracking)
+    clean = code.replace("-", "").upper()
+    if (not re.fullmatch(r"[A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3}", code)
+            or not 3 <= len(clean) <= 12 or not any(ch.isdigit() for ch in clean)
+            or (clean.isdigit() and len(clean) > 8)
+            or clean in {tracking.upper().replace("-", ""), order.upper().replace("-", "")}):
+        return ""
+    return code
+
+
+def _matches_order(row: dict, ref: _OrderLookup) -> bool:
+    return (all(num.upper() == ref.tracking for k in _TRACKING_KEYS if (num := _first(row, (k,))))
+            and all(sn == ref.order_sn for k in ("orderSn", "order_sn") if (sn := _first(row, (k,)))))
+
+
 class PinduoduoClient(BaseProvider):
     """Merge the PDD pickup feed with the buyer's own rendered orders."""
 
@@ -635,6 +653,7 @@ class PinduoduoClient(BaseProvider):
             item.image_url = item.image_url or _find_image(product)
             item.carrier = item.carrier or _first(row, ("shippingName", "shipping_name"))
             code, station = _station_fields(row, tracking)
+            code = _pdd_ticket(code, tracking, _first(row, ("orderSn", "order_sn")))
             item.pickup_withheld = item.pickup_withheld or _pickup_withheld(row)
             item.pickup_station = item.pickup_station or station
             prompt = _first(row, ("orderStatusPrompt", "order_status_prompt", "statusDesc"))
@@ -662,6 +681,7 @@ class PinduoduoClient(BaseProvider):
                 item.pickup_code = ""
             elif code and not item.pickup_code and item.raw_status != "已签收":
                 item.pickup_code = code
+                item.pickup_source = "pdd_order"
             item.refresh_status()
 
     def _can_read_order(self, parcel: Parcel, ref: _OrderLookup | None) -> bool:
@@ -682,6 +702,7 @@ class PinduoduoClient(BaseProvider):
 
     async def async_order_shipment(self, parcel: Parcel, ref: _OrderLookup | None = None) -> Parcel | None:
         """Use the buyer's fixed logistics page. Never follow a URL in an order."""
+        manual = ref is None
         ref = ref or self._awaiting.get(parcel.tracking_number.upper())
         if not ref or not self._can_read_order(parcel, ref):
             return None
@@ -709,7 +730,21 @@ class PinduoduoClient(BaseProvider):
                         return None
         except (ClientError, TimeoutError):
             return None
-        return self._parse_order_shipment(raw.decode("utf-8", errors="replace"), parcel, ref)
+        updated = self._parse_order_shipment(raw.decode("utf-8", errors="replace"), parcel, ref)
+        if updated and self._needs_ticket(updated):
+            # Only a current, dated arrival can trigger an order-level cabinet lookup.
+            latest = newest_event(updated.timeline)
+            if latest and normalize_status("", latest.text) == ParcelStatus.READY_FOR_PICKUP:
+                try:
+                    await self._complete_cabinet(updated, ref, headers)
+                except (ClientError, TimeoutError, ValueError, RecursionError):
+                    pass  # Keep already verified shipping data when the optional source is unavailable.
+                if manual and self._needs_ticket(updated):
+                    try:
+                        await self._assistant_tickets([updated], self._awaiting)
+                    except CainiaoError:
+                        pass
+        return updated
 
     def _parse_order_shipment(self, html: str, parcel: Parcel, ref: _OrderLookup) -> Parcel | None:
         """Only a matching order, waybill and current station scan can supply a ticket."""
@@ -730,9 +765,7 @@ class PinduoduoClient(BaseProvider):
                 or _first(shipping, _TRACKING_KEYS).upper() != ref.tracking):
             return None
         for part in (store, trace, shipping, cabinet):
-            if any(num.upper() != ref.tracking for k in _TRACKING_KEYS if (num := _first(part, (k,)))):
-                return None
-            if any(sn != ref.order_sn for k in ("orderSn", "order_sn") if (sn := _first(part, (k,)))):
+            if not _matches_order(part, ref):
                 return None
         if _first(store, ("uid",)) not in ("", str(self._uid)):
             return None
@@ -752,19 +785,100 @@ class PinduoduoClient(BaseProvider):
         if updated.canonical_status != ParcelStatus.READY_FOR_PICKUP or withheld:
             updated.pickup_code = ""
             return updated
-        # Historical cabinet records can survive collection. A cabinet alone is not a status.
-        if (normalize_status("", latest.text) != ParcelStatus.READY_FOR_PICKUP
-                or _first(cabinet, ("status",)) != "3"):
-            return updated
-        ticket = _pickup_code(_first(cabinet, ("code",)), ref.tracking)
-        compact = ticket.replace("-", "").replace("－", "")
-        if (re.fullmatch(r"[A-Za-z0-9]{1,8}(?:[-－][A-Za-z0-9]{1,8}){0,3}", ticket)
-                and 3 <= len(compact) <= 12 and any(ch.isdigit() for ch in compact)
-                and not (compact.isdigit() and len(compact) > 8)
-                and compact.upper() not in {ref.tracking.replace("-", ""), ref.order_sn.replace("-", "")}):
-            updated.pickup_code = updated.pickup_code or ticket
-        updated.pickup_station = updated.pickup_station or _first(cabinet, ("companyName", "stationName"))
+        if normalize_status("", latest.text) == ParcelStatus.READY_FOR_PICKUP:
+            self._apply_cabinet(updated, cabinet, ref, "pdd_detail")
         return updated
+
+    @staticmethod
+    def _needs_ticket(parcel: Parcel) -> bool:
+        return (parcel.canonical_status == ParcelStatus.READY_FOR_PICKUP
+                and not parcel.pickup_code and not parcel.pickup_withheld)
+
+    @staticmethod
+    def _apply_cabinet(parcel: Parcel, cabinet: dict, ref: _OrderLookup, source: str) -> None:
+        if not cabinet or not _matches_order(cabinet, ref):
+            return
+        raw = _first(cabinet, ("code",))
+        ticket = _pdd_ticket(raw, ref.tracking, ref.order_sn)
+        if (_pickup_withheld(cabinet) or (raw and not ticket)
+                or _first(cabinet, ("status",)) not in ("", "3")):
+            parcel.pickup_withheld = True
+            parcel.pickup_code = ""
+            return
+        if _first(cabinet, ("status",)) != "3":
+            return
+        if ticket and not parcel.pickup_withheld:
+            parcel.pickup_code = ticket
+            parcel.pickup_source = source
+        parcel.pickup_station = parcel.pickup_station or _first(cabinet, ("companyName", "stationName"))
+
+    async def _complete_cabinet(self, parcel: Parcel, ref: _OrderLookup, headers: dict) -> None:
+        if not self._can_read_order(parcel, ref) or not self._needs_ticket(parcel):
+            return
+        url = "https://mobile.yangkeduo.com/proxy/api/api/express/cabinet/" + ref.order_sn
+        async with self._session.get(
+            url, headers=headers, allow_redirects=False, timeout=ClientTimeout(total=5),
+        ) as response:
+            if response.status == 429:
+                raise CainiaoRateLimitError("拼多多访问频繁")
+            if response.status in (401, 403):
+                raise CainiaoVerificationRequired("请在拼多多完成验证")
+            if response.status != 200:
+                return
+            buf = bytearray()
+            async for chunk in response.content.iter_chunked(16384):
+                buf.extend(chunk)
+                if len(buf) > 256 * 1024:
+                    return
+        obj = _mapping(json.loads(buf))
+        if str(obj.get("error_code")) in ("54001", "40001"):
+            raise CainiaoVerificationRequired("请在拼多多完成验证")
+        if obj.get("success") is not True or str(obj.get("error_code") or "") not in ("", "0", "1000000"):
+            return
+        cabinet = _mapping(obj.get("result"))
+        if _first(cabinet, ("uid", "user_id")) not in ("", str(self._uid)):
+            return
+        self._apply_cabinet(parcel, cabinet, ref, "pdd_cabinet")
+
+    async def _assistant_tickets(self, parcels: list[Parcel], awaiting: dict[str, _OrderLookup]) -> None:
+        """One bounded lookup for this account. Never import unmatched phone-linked shipments."""
+        wanted = {}
+        for p in parcels:
+            ref = awaiting.get(p.tracking_number.upper())
+            if (ref and self._can_read_order(p, ref) and not p.pickup_withheld and not p.pickup_code
+                    and (not p.timeline or self._needs_ticket(p))):
+                wanted[ref.tracking] = (p, ref)
+        if not wanted:
+            return
+        payload = await self._call("/api/express_trackbox/list", {
+            "channel": "express", "entry_source": "assistant_search", "offset": 0,
+            "count": 20, "status_type": 0, "query_type": 0,
+        })
+        if payload.get("success") is not True:
+            return
+        items = _list(_mapping(payload.get("result")).get("track_info_list"))
+        matches: dict[str, list[dict]] = {}
+        for row in items[:20]:
+            if not isinstance(row, dict):
+                continue
+            key = _first(row, _TRACKING_KEYS).upper()
+            if key in wanted:
+                matches.setdefault(key, []).append(row)
+        for key, rows in matches.items():
+            p, ref = wanted[key]
+            if any(_first(row, ("order_sn", "orderSn")) != ref.order_sn or not _matches_order(row, ref)
+                   or _first(row, ("uid", "user_id")) not in ("", str(self._uid))
+                   or _first(row, ("status_type",)) != "400" or _pickup_withheld(row)
+                   for row in rows):
+                continue
+            codes = {_pdd_ticket(_first(row, ("pick_code",)), key, ref.order_sn) for row in rows}
+            if len(codes) != 1 or "" in codes:
+                continue
+            p.pickup_code = codes.pop()
+            p.pickup_source = "pdd_assistant"
+            p.canonical_status = ParcelStatus.READY_FOR_PICKUP
+            if not p.timeline:
+                p.raw_status = p.latest_event = "待取件"
 
     async def _station_groups(self) -> list[dict[str, Any]]:
         payload = await self._call(
@@ -821,6 +935,7 @@ class PinduoduoClient(BaseProvider):
                 if not _valid_tracking(tracking) or tracking == _first(raw, ("order_sn", "orderSn")):
                     continue
                 code, station_name = _station_fields(raw, tracking)
+                code = _pdd_ticket(code, tracking, _first(raw, ("order_sn", "orderSn")))
                 if ref := _OrderLookup.from_row(raw):
                     lookups[ref.tracking] = ref
                 parcel = Parcel(
@@ -838,13 +953,29 @@ class PinduoduoClient(BaseProvider):
                     latest_event=_first(raw, ("latest", "track_info", "trackInfo", "status_desc", "statusDesc")),
                     latest_time=_first(raw, ("update_time", "updateTime", "time")),
                     pickup_code=code,
-                    pickup_withheld=_pickup_withheld(raw),
+                    pickup_source="pdd_station" if code else "",
+                    pickup_withheld=_pickup_withheld(raw) or _pickup_withheld(group),
                     pickup_station=station_name or _first(raw, ("station_name", "stationName", "pickup_station", "pickupStation"))
                     or _first(group, ("station_name", "stationName", "company_name", "address")),
                     last_seen_at=_now(),
                 )
                 parcel.refresh_status()
                 parcels.append(parcel)
+        # A station feed can repeat the same waybill under several groups.
+        by_number = {}
+        for parcel in parcels:
+            key = parcel.tracking_number.upper()
+            before = by_number.get(key)
+            if not before:
+                by_number[key] = parcel
+                continue
+            codes = {v for v in (before.pickup_code, parcel.pickup_code) if v}
+            if before.pickup_withheld or parcel.pickup_withheld or len(codes) > 1:
+                before.pickup_code = ""
+                before.pickup_withheld = True
+            elif not before.pickup_code and parcel.pickup_code:
+                by_number[key] = parcel
+        parcels = list(by_number.values())
         missing = ["驿站取件信息（HTTP 424）"] if station_failure else []
         pending: dict[str, dict[str, str]] = {}
         recent = []
@@ -900,7 +1031,8 @@ class PinduoduoClient(BaseProvider):
         awaiting = {k: ref for k, ref in awaiting.items() if len(orders[ref.order_sn]) == 1}
         candidates = [i for i, p in enumerate(parcels) if p.canonical_status not in COMPLETED_STATUSES]
         candidates.sort(key=lambda i: parcels[i].tracking_number.upper() not in priority)
-        for index in candidates[:max(0, detail_limit)]:
+        selected = candidates[:max(0, detail_limit)]
+        for index in selected:
             parcel = parcels[index]
             try:
                 ref = awaiting.get(parcel.tracking_number.upper())
@@ -922,6 +1054,12 @@ class PinduoduoClient(BaseProvider):
                 break
             except CainiaoError as err:
                 _LOGGER.debug("Pinduoduo detail unavailable (%s)", type(err).__name__)
+        else:
+            if selected and awaiting:
+                try:
+                    await self._assistant_tickets([parcels[i] for i in selected], awaiting)
+                except CainiaoError as err:
+                    _LOGGER.debug("Optional PDD assistant unavailable (%s)", type(err).__name__)
         snapshot = _snapshot(
             self.platform,
             self.account_id,

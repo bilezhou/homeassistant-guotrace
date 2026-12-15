@@ -26,6 +26,7 @@ from .courier import CourierFallback
 from .follows import DATA_FOLLOWS, ParcelFollows
 from .frontend import async_register_frontend
 from .notes import DATA_NOTES, ParcelNotes
+from .organizer import DATA_ORGANIZER, Organizer
 from .visibility import DATA_VISIBILITY, Visibility
 from .websocket import async_register_websocket
 
@@ -43,6 +44,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         visibility = Visibility(hass)
         await visibility.async_load()
         domain_data[DATA_VISIBILITY] = visibility
+    if DATA_ORGANIZER not in domain_data:
+        organizer = Organizer(hass)
+        await organizer.async_load()
+        domain_data[DATA_ORGANIZER] = organizer
     if DATA_NOTES not in domain_data:
         notes = ParcelNotes(hass)
         await notes.async_load()

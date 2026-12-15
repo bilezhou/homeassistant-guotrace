@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.11";
+const CARD_VERSION = "0.9.12";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -272,6 +272,28 @@ function arrivalLabel(parcel) {
   return match ? "物流预计 " + match[1] + match[2] + match[3] : "";
 }
 
+const TICKET_ORIGIN = {pdd_detail:"订单物流",pdd_cabinet:"订单驿站",pdd_assistant:"快递助手",pdd_station:"多多驿站",pdd_order:"购物订单"};
+
+function parsePickupMessage(value) {
+  // Parse only what the user pasted. The message never leaves the browser.
+  const text = String(value || "").slice(0, 1500).normalize("NFKC").replaceAll("－","-");
+  if (/验证码|校验码|动态码|登录码|密码|支付码|已失效|作废|已取件|旧码|原取件码/.test(text)) return null;
+  const labels = text.match(/取件码|取货码|提货码|取件编号/g) || [];
+  const match = text.match(/(?:取件码|取货码|提货码|取件编号)\s*(?:是|为|:)?\s*[【\[(]?([a-zA-Z0-9]{1,8}(?:-[a-zA-Z0-9]{1,8}){0,3})(?![\w*•-])/);
+  const ticket = match?.[1] || "";
+  const digits = ticket.replaceAll("-","");
+  if (labels.length!==1 || !/\d/.test(digits) || digits.length<3 || digits.length>12 || /^\d{9,}$/.test(digits)) return null;
+  const tracking = text.match(/\b(?:SF|JD|YT|JT|ZT|ZTO|ZJS|ST|YTO|EMS|JDL|ANE|HL|DB|HT|KY)[A-Z0-9-]{6,44}\b/i)?.[0]?.toUpperCase() || "";
+  if (ticket.toUpperCase()===tracking || /^(?:SF|JT|JD|YT|ZTO|EMS)\d{6,}$/i.test(ticket)) return null;
+  const station = text.match(/(?:已到达|已放入|已送至|暂存(?:于)?|已到|【|请到)\s*([^【】,。;:\n]{1,38}?(?:驿站|自提点|快递柜|代收点|快递超市))/)?.[1] || "";
+  return {ticket,tracking:tracking.length>=8 && /\d/.test(tracking) ? tracking : "",station: /\d{7}/.test(station) ? "" : station};
+}
+
+function dayKey(value) {
+  const d = new Date(value);
+  return [d.getFullYear(), d.getMonth()+1, d.getDate()].join("-");
+}
+
 function pickupHint(parcel, short = false) {
   if (parcel.source === "pdd" && parcel.timeline_source === "cainiao") {
     return short ? "未提供取件码 · 菜鸟仅补充物流" : "菜鸟仅补充物流。拼多多暂未提供取件码，请查看驿站短信或官方 App。";
@@ -310,6 +332,7 @@ function canonicalStatus(parcel) {
 }
 
 function parcelTime(parcel) {
+  if (parcel?.manual_collection_at) return timestamp(parcel.manual_collection_at);
   const latest = timestamp(parcel?.latest_time);
   if (parcel?.canonical_status === "picked_up" && latest) return latest;
   if (canonicalStatus(parcel) === "delivered") {
@@ -635,7 +658,7 @@ class GuoTraceCard extends HTMLElement {
         statuses: "显示状态",
         show_sync_time: "显示上次同步时间",
         show_account_selector: "显示顶部账号选择器",
-        show_tools: "显示完整页搜索、快递公司筛选与账号状态",
+        show_tools: "显示完整页搜索、取件工具、快递公司筛选与账号状态",
         warning_style: "账号同步提醒",
         show_status_counts: "显示状态栏数字",
         status_tabs: "状态栏按钮（留空为自动，仅影响按钮）",
@@ -1305,6 +1328,8 @@ class GuoTraceCard extends HTMLElement {
       const packages = Array.isArray(response?.packages) ? response.packages : [];
       this._payload = {
         revision: response?.revision ?? Date.now(),
+        organizer: response.organizer === true,
+        station_aliases: Array.isArray(response.station_aliases) ? response.station_aliases : [],
         scope_counts: response.scope_counts,
         scope_orders: response.scope_orders,
         hidden_items: Array.isArray(response?.hidden_items) ? response.hidden_items : [],
@@ -1599,7 +1624,7 @@ class GuoTraceCard extends HTMLElement {
       let label;
       if (this._config.group_by === "station") {
         const waiting = canonicalStatus(parcel) === "ready_for_pickup";
-        const station = this._config.show_pickup && waiting ? normalizedText(parcel.pickup_station || parcel.station) : "";
+        const station = this._config.show_pickup && waiting ? this._stationName(parcel) : "";
         key = station ? "station:" + station : waiting ? "pickup" : "other";
         label = station || (waiting ? "待取包裹" : "其他包裹");
       } else if (this._config.group_by === "account" && this._activeAccount === "all" && linkedIds(parcel).size > 1) {
@@ -1989,11 +2014,11 @@ class GuoTraceCard extends HTMLElement {
     const location = normalizedText(parcel.latest_location || parcel.location);
     const collected = parcel.canonical_status === "picked_up";
     const signed = status === "delivered" && !collected && timestamp(parcel.signed_time) > 0;
-    const statusLabel = collected ? "已取件" : signed ? "已签收" : meta.label;
+    const statusLabel = parcel.manual_collection_at ? "手动已取" : collected ? "已取件" : signed ? "已签收" : meta.label;
     const latestTime = parcelTime(parcel);
-    const timeLabel = signed ? "签收时间" : "物流更新时间";
+    const timeLabel = parcel.manual_collection_at ? "手动标记时间" : signed ? "签收时间" : "物流更新时间";
     const eta = this._config.show_eta ? arrivalLabel(parcel) : "";
-    const station = normalizedText(parcel.pickup_station || parcel.station);
+    const station = this._stationName(parcel);
     const pickupCode = normalizedText(parcel.pickup_code);
     const account = normalizedText(parcel.account_name || parcel.account || parcel.account_alias);
     const platform = PLATFORM_NAMES[normalizedText(parcel.source)] || normalizedText(parcel.source);
@@ -2176,11 +2201,177 @@ class GuoTraceCard extends HTMLElement {
       nodes.forEach(node=>node.querySelector(".gt-locate")?.remove());
     }
   }
+  _stationName(parcel) {
+    const station = normalizedText(parcel.pickup_station || parcel.station);
+    const found = (this._payload.station_aliases || []).find(a => station && station.includes(a.keyword));
+    return found ? found.label + " · " + station : station;
+  }
+
+  _toolsStats() {
+    const all = this._accountFilteredPackages();
+    const waiting = all.filter(p=>canonicalStatus(p)==="ready_for_pickup");
+    const days = Array.from({length:7},(_,i)=>{const d=new Date();d.setDate(d.getDate()+i-6);return d;});
+    const bins = new Map(days.map(d=>[dayKey(d),0]));
+    const stations = new Map(), hours = Array(24).fill(0);
+    for(const p of all) {
+      // Count at most one observed arrival per parcel, never its order time.
+      if (this._config.show_timeline && this._config.show_pickup && Array.isArray(p.timeline)) {
+        const times = p.timeline.filter(e=>e && /(?:已到达|已到|已放入|已存入|已入库|已投放|已送至).{0,36}(?:驿站|自提点|自提柜|快递柜|代收点|快递超市)/.test(e.text)
+          && !/预计|即将|尚未|未到|将于/.test(e.text)).map(e=>timestamp(e.time)).filter(t=>t>0 && t<=Date.now());
+        if(times.length)hours[new Date(Math.min(...times)).getHours()]++;
+      }
+      if (canonicalStatus(p)==="delivered" && parcelTime(p)) {
+        const k=dayKey(parcelTime(p));
+        if (bins.has(k)) bins.set(k,bins.get(k)+1);
+      }
+      const name=this._config.show_pickup && this._stationName(p);
+      if(name) stations.set(name,(stations.get(name)||0)+1);
+    }
+    const series=[...bins.values()], max=Math.max(1,...series);
+    const counters=[[all.length,"已筛选"],[waiting.length,"待取件"],[series.reduce((a,b)=>a+b,0),"近 7 天完成"]];
+    const peak=hours.indexOf(Math.max(...hours));
+    const arrivals=hours.reduce((a,b)=>a+b,0);
+    const top=[...stations].sort((a,b)=>b[1]-a[1]).slice(0,6);
+    return `<div class="gt-metrics">${counters.map(([n,label])=>`<div><b>${n}</b>${label}</div>`).join("")}</div>
+      <h4>近七天完成的包裹</h4><div class="gt-chart">${days.map((d,i)=>`<div><b>${series[i]}</b><i style="height:${Math.round(74*series[i]/max)+2}px"></i><small>${i===6?"今天":(d.getMonth()+1)+"/"+d.getDate()}</small></div>`).join("")}</div>
+      <p>按当前账号、搜索条件和保留天数统计，含手动标记已取的包裹。仅统计有时间记录的完成件，个人补录另列。</p>
+      ${arrivals?`<h4>到站时段</h4><p>${arrivals} 件有明确入站记录，最多在 ${peak}:00 至 ${peak+1}:00 到站（${hours[peak]} 件）。按设备当地时间统计，每件只计首次到站。</p>`:""}
+      ${top.length?`<h4>常用驿站</h4>${top.map(([name,n])=>`<div class="gt-line"><span>${escapeHTML(name)}</span><b>${n} 件</b></div>`).join("")}`:""}`;
+  }
+
+  _syncPanel() {
+    const labels={auth:"需重新登录",stale:"保留上次结果",success:"已同步",partial:"部分同步",failed:"同步失败"};
+    const accounts=this._accounts().filter(a=>this._activeAccount==="all"||accountId(a)===this._activeAccount);
+    const logs=accounts.map(a=>{
+      const items=a.sync_log || [];
+      return `<details><summary>${escapeHTML(this._accountLabel(a,accounts))} · ${labels[items[0]?.outcome] || "暂无记录"}</summary>
+      ${items.map(l=>`<div class="gt-line"><span>${escapeHTML(formatDateTime(l.at))} · ${labels[l.outcome]||"未完成"}<small>${Number(l.duration_ms)} ms · 间隔 ${Number(l.interval)} 分钟</small></span>${l.total==null?"":`<b>${Number(l.total)} 件 · ${Number(l.tickets)} 个码</b>`}</div>`).join("")}
+      </details>`;
+    }).join("");
+    return `<p>按账号保留本次加载后最近 16 次同步的汇总，不含登录资料和单号。后台分页前的件数与最终列表可能不同。</p>${logs||"暂无同步记录"}
+    <p>卡片 v${CARD_VERSION} · <a target="_blank" rel="noopener noreferrer" href="https://github.com/bilezhou/homeassistant-guotrace/blob/main/CHANGELOG.md">查看公开版更新日志</a></p>`;
+  }
+
+  _personalPanel(state, editing) {
+    const e=editing || {};
+    const cards=state.items.slice().sort((a,b)=>Number(a.done)-Number(b.done)).map((x)=>{
+      const title=x.label||"补录包裹", station=this._stationName({pickup_station:x.station});
+      return `<div class="gt-personal"><div class="gt-line"><span><b>${escapeHTML(title)}</b><small>${escapeHTML(station||"未填写驿站")}${x.tracking?" · "+escapeHTML(maskTracking(x.tracking)):""}</small></span>
+        ${x.done?"已取":`<button type="button" class="copy-pickup" title="复制取件码"><strong>${escapeHTML(x.ticket)}</strong></button>`}</div>
+        <div class="gt-buttons" data-item="${escapeHTML(x.key)}"><button data-op="${x.done?'undo':'done'}">${x.done?"恢复待取":"标为已取"}</button>${x.done?"":'<button data-op="edit">编辑</button>'}<button data-op="delete">删除</button></div></div>`;
+    }).join("");
+    return `<p>仅当前 HA 用户可见，单独保存 90 天，不计入平台统计或自动化。只会保存下方确认的字段。</p>
+      <details class="gt-entry" ${editing||!cards?"open":""}><summary>${editing?"编辑补录":"＋ 补录取件码"}</summary>
+      <label>粘贴一条取件短信（可选）<textarea maxlength="1500" rows="2" class="gt-sms" placeholder="只在本机识别，不会上传原文"></textarea></label>
+      <button type="button" data-op="parse">识别并预填</button>
+      <div class="gt-fields">${[["ticket","取件码（必填）",24],["station","驿站",60],["label","包裹名称",48],["tracking","字母开头的运单号（可选）",48]].map(([k,t,l])=>`<label>${t}<input autocomplete="off" name="${k}" maxlength="${l}" value="${escapeHTML(e[k]||"")}"></label>`).join("")}</div>
+      <div class="gt-buttons"><button data-op="save" class="gt-main">确认保存</button>${editing?'<button data-op="cancel">取消编辑</button>':""}</div></details>${cards}`;
+  }
+
+  _aliasPanel(state) {
+    return `<p>给包含指定关键词的驿站加上个人别名。最近设置的规则优先，仍会保留原站名。</p>
+    <div class="gt-fields"><label>驿站名包含<input maxlength="36" name="keyword" placeholder="如 小区东门"></label>
+    <label>我的别名<input maxlength="30" name="label" placeholder="如 回家路上"></label></div>
+    <button data-op="alias" class="gt-main">保存规则</button>
+    ${state.aliases.map((a,i)=>`<div class="gt-line"><span>${escapeHTML(a.keyword)} → ${escapeHTML(a.label)}</span><button data-op="unalias" data-index="${i}">移除</button></div>`).join("")}`;
+  }
+
+  _parsePickupMessage(text) {
+    return parsePickupMessage(text);
+  }
+
+  async _openTools() {
+    if (this._dialog || !this._payload.organizer || !this._hass?.user?.id) return;
+    const user=this._hass.user.id;
+    const personal=this._config.show_pickup && this._config.show_pickup_list;
+    const tabs=[["stats","取件统计"],...(personal?[["items","我的补录"],["alias","驿站别名"]]:[]),...(this._hass.user.is_admin?[["log","同步记录"]]:[])];
+    const dlg=this._showDialog("取件工具",`<div class="gt-desk"><nav>${tabs.map(([id,label])=>`<button type="button" data-tab="${id}">${label}</button>`).join("")}</nav><div class="gt-pane"></div><div class="gt-message" role="status"></div></div>`);
+    const pane=dlg.querySelector(".gt-pane"), message=dlg.querySelector(".gt-message");
+    let tab="stats", state=null, edit=null, busy=false, dirty=false;
+    const alive=()=>this._dialog===dlg && dlg.open && this._hass?.user?.id===user;
+    const paint=()=>{
+      if(!alive()) return;
+      dlg.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.tab===tab)));
+      pane.innerHTML=tab==="stats"?this._toolsStats():tab==="log"?this._syncPanel():
+        !state?"正在读取个人设置…":tab==="items"?this._personalPanel(state,edit):this._aliasPanel(state);
+      this._bindPickupCopy(pane);
+    };
+    const change=async(data)=>{
+      if(busy || !alive())return;
+      busy=true;message.textContent="";
+      try {
+        const reply=await this._hass.callWS({type:"guotrace/organizer",revision:state?.revision||"",...data});
+        if(!alive())return;
+        state=reply;
+        this._payload.station_aliases=reply.aliases || [];
+        if(data.action!=="get") {edit=null;dirty=false;this._pendingRender=true;message.textContent="已保存";}
+        if(tab==="items"||tab==="alias")paint();
+      }catch(e) {
+        if(alive())message.textContent=e?.code==="conflict"?"内容已在其他设备上修改，请重新打开。":
+          e?.code==="invalid_item"?"请检查取件码格式、重复条目或输入长度。":"操作失败，请检查连接或更新集成。";
+      }finally{busy=false;}
+    };
+    const discard=()=>!dirty || window.confirm("放弃还没保存的编辑？");
+    dlg.addEventListener("cancel",event=>{if(busy||!discard())event.preventDefault();});
+    pane.addEventListener("input",()=>{dirty=true;});
+    dlg.querySelector(".gt-desk").addEventListener("click",async(event)=>{
+      const button=event.target.closest("button");
+      if (!button || busy || !alive())return;
+      const next=button.dataset.tab;
+      if(next) {
+        if(tab===next || !discard())return;
+        tab=next;dirty=false;edit=null;message.textContent="";paint();
+        if(!state && (tab==="items" || tab==="alias"))await change({action:"get"});
+        return;
+      }
+      const action=button.dataset.op;
+      if(!action||!state)return;
+      const field=name=>pane.querySelector('[name="'+name+'"]');
+      const key=button.closest("[data-item]")?.dataset.item;
+      message.textContent="";
+      if(action==="parse"){
+        const values=this._parsePickupMessage(pane.querySelector(".gt-sms").value);
+        if(!values){message.textContent="没有识别到唯一取件码，请粘贴一条取件短信或手动填写。";return;}
+        for(const [k,v] of Object.entries(values))field(k).value=v;
+        pane.querySelector(".gt-sms").value="";
+        message.textContent="请核对预填结果，再确认保存。";dirty=true;return;
+      }
+      if(action==="save"){
+        const request={action,key:edit?.key||""};
+        for(const k of ["label","ticket","station","tracking"])request[k]=field(k).value.trim();
+        await change(request);return;
+      }
+      if(action==="alias"){await change({action,keyword:field("keyword").value,label:field("label").value});return;}
+      if(!discard())return;
+      if(action==="edit"||action==="cancel"){dirty=false;edit=action==="edit"?state.items.find(x=>x.key===key):null;paint();pane.querySelector("[name=ticket]")?.focus();return;}
+      if(action==="delete"&&!window.confirm("删除这条个人补录？"))return;
+      await change({action,key:action==="unalias"?state.aliases[Number(button.dataset.index)].keyword:key});
+    });
+    paint();
+  }
+
+  async _changeCollection(parcel,dialog,button) {
+    if (!this._hass?.user?.is_admin || this._dialog!==dialog) return;
+    const undo=Boolean(parcel.manual_collection_at);
+    if(!window.confirm((undo?"恢复为平台状态？":"确认已经取走这件包裹？")+" 这会更新全家的裹迹卡片和数量传感器，可能触发自动化。不会更改电商订单。"))return;
+    button.disabled=true;
+    try {
+      await this._hass.callWS({type:"guotrace/collection",entry_id:parcel.entry_id,parcel_id:parcel.parcel_id,
+        undo,expected:parcel.manual_collection_at||""});
+      if (this._dialog===dialog)dialog.close();
+      this._reloadSnapshot();
+    }catch {
+      if(this._dialog===dialog){button.disabled=false;dialog.querySelector(".collect-error").textContent="保存失败或状态已变化，请刷新后重试。";}
+    }
+  }
+
   _managementBar(visible) {
     if (!this._loaded || this._config.display_mode === "summary") return "";
     const count = this._pickupItems(visible).length;
     const map = this._canMap ? `<button type="button" class="gt-map-switch" aria-pressed="${this._mapMode}">${this._mapMode ? "返回列表" : "包裹地图"}</button>` : "";
-    const list = map + (count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "");
+    const tools = this._payload.organizer && this._config.show_tools && !this._overview
+      ? '<button class="gt-tools-open" type="button" aria-haspopup="dialog">取件工具</button>' : "";
+    const list = map + tools + (count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "");
     if (!this._hass?.user?.is_admin || this._overview)
       return list ? `<div class="manage-bar">${list}</div>` : "";
     const hidden = this._payload.hidden_items?.length || 0;
@@ -2209,7 +2400,7 @@ class GuoTraceCard extends HTMLElement {
     const stations = new Map();
     const accounts = this._menuAccounts();
     items.forEach((p, index) => {
-      const station = normalizedText(p.pickup_station || p.station);
+      const station = this._stationName(p);
       const code = normalizedText(p.pickup_code);
       const id = normalizedText(p.entry_id || p.account_id);
       const shared = linkedIds(p).size > 1;
@@ -2224,13 +2415,14 @@ class GuoTraceCard extends HTMLElement {
       group.count++;
       const canCombine = code && station && id && !shared && (!p.account_scope || p.account_scope === "direct");
       const key = canCombine ? JSON.stringify([id,code]) : index;
-      if (!group.rows.has(key)) group.rows.set(key,{account,code,count:0,hint:pickupHint(p,true)});
+      if (!group.rows.has(key)) group.rows.set(key,{account,code,count:0,hint:pickupHint(p,true),origin:p.pickup_source});
+      if (group.rows.get(key).origin !== p.pickup_source) group.rows.get(key).origin = "";
       group.rows.get(key).count++;
     });
     return [...stations].map(([station,group]) => `<section class="pickup-station">
       <h4>${escapeHTML(station || "未提供驿站")}<small>${group.count} 件</small></h4>
       ${[...group.rows.values()].map(row => `<div class="pickup-ticket">
-        <span>${row.account ? escapeHTML(row.account) + " · " : ""}${row.count} 件</span>
+        <span>${row.account ? escapeHTML(row.account) + " · " : ""}${row.count} 件${row.code && this._config.show_platform && Object.hasOwn(TICKET_ORIGIN,row.origin) ? " · " + TICKET_ORIGIN[row.origin] : ""}</span>
         ${row.code ? `<button type="button" class="copy-pickup" title="复制取件码" aria-label="取件码 ${escapeHTML(row.code)}"><strong>${escapeHTML(row.code)}</strong></button>` : `<small>${row.hint}</small>`}
       </div>`).join("")}
     </section>`).join("");
@@ -2771,14 +2963,19 @@ class GuoTraceCard extends HTMLElement {
     if(this._mapMode) this._mapHandle?.locate?.(parcel);
     const showTrace = this._config.show_timeline || this._config.show_event;
     const canHide = this._hass?.user?.is_admin && parcel.visibility_id;
+    const canCollect = this._payload.organizer && canHide && parcel.entry_id && parcel.parcel_id &&
+      (parcel.manual_collection_at || canonicalStatus(parcel) === "ready_for_pickup");
     const links = this._followLinks(parcel);
     const dialog = this._showDialog("包裹详情", `
       ${this._renderParcel(parcel, true)}
+      ${this._config.show_pickup && parcel.pickup_code && Object.hasOwn(TICKET_ORIGIN,parcel.pickup_source) ? '<small class="collect-hint">取件码来自拼多多 · '+ TICKET_ORIGIN[parcel.pickup_source]+'</small>' : ''}
+      ${canCollect ? '<button type="button" class="collect-toggle">'+(parcel.manual_collection_at?'撤销手动已取':'标记已取')+'</button><small class="collect-hint collect-error" role="status">只在本机 HA 生效，全家共享，可撤销。</small>' : ''}
       ${this._noteEditor(parcel)}
       ${this._followPanel(links)}
       ${this._automationId(parcel)}
       ${canHide ? '<button class="hide-one" type="button">隐藏此包裹</button>' : ""}
       ${showTrace ? '<section class="timeline" aria-label="物流轨迹"></section>' : ""}`);
+    dialog.querySelector(".collect-toggle")?.addEventListener("click", e=>this._changeCollection(parcel,dialog,e.currentTarget));
     this._bindNoteEditor(dialog, parcel);
     this._bindFollowPanel(dialog, links);
     dialog.querySelector(".copy-watch-id")?.addEventListener("click", async () => {
@@ -2794,7 +2991,9 @@ class GuoTraceCard extends HTMLElement {
       }
     });
     dialog.querySelector(".hide-one")?.addEventListener("click", () => this._manage("hide", parcel));
-    if (showTrace) this._loadTimeline(dialog, parcel);
+    if (showTrace && !parcel.manual_collection_at) this._loadTimeline(dialog, parcel);
+    if (showTrace && parcel.manual_collection_at)
+      dialog.querySelector(".timeline").innerHTML=this._timelineHTML(parcel.timeline || [],"ready",0,parcel.timeline_source);
   }
 
   _showDialog(title, body) {
@@ -2876,6 +3075,7 @@ class GuoTraceCard extends HTMLElement {
       this._render();
     });
     root.querySelector(".follow-settings")?.addEventListener("click", () => this._openFollowSettings());
+    root.querySelector(".gt-tools-open")?.addEventListener("click", () => this._openTools());
     root.querySelector(".pickup-list-open")?.addEventListener("click", () => this._openPickupSheet());
     this._bindPickupCopy(root);
     root.querySelector(".filter-followed")?.addEventListener("click", () => {
@@ -3090,6 +3290,32 @@ class GuoTraceCard extends HTMLElement {
       .pickup strong { margin-left: auto; color: var(--gt-accent); font-size: 16px; letter-spacing: .08em; white-space: nowrap; }
       .copy-pickup { position:relative;z-index:2;cursor:pointer;border:0;background:none;margin-left:auto;padding:3px;user-select:text;max-width:100%; }
       .copy-pickup strong { white-space:normal;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text; }
+      .gt-desk { font-size:14px; line-height:1.55; color:var(--primary-text-color); }
+      .gt-desk nav,.gt-buttons,.gt-line { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+      .gt-desk nav { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:4px; padding-bottom:12px; border-bottom:1px solid var(--gt-border); }
+      .gt-desk button,.collect-toggle { border:1px solid var(--gt-border); background:transparent; color:var(--gt-accent); border-radius:10px; padding:9px 12px; cursor:pointer; font:inherit; min-height:40px; }
+      .gt-desk nav button { padding:7px 1px; font-size:13px; }
+      .gt-desk button[aria-pressed=true],.gt-desk .gt-main,.collect-toggle { background:var(--gt-accent-soft); font-weight:650; }
+      .gt-desk details,.gt-personal { padding:12px; margin-block:10px; background:var(--gt-surface); border:1px solid var(--gt-border); border-radius:14px; }
+      .gt-desk summary { font-weight:650; cursor:pointer; }
+      .gt-desk details[open] summary { margin-bottom:10px; }
+      .gt-desk p,.gt-desk small,.collect-hint { font-size:13px; color:var(--secondary-text-color); }
+      .gt-desk label,.gt-desk small { display:block; }
+      .gt-desk input,.gt-desk textarea { width:100%; min-height:42px; margin:5px 0 10px; padding:9px; font-size:16px; border:1px solid var(--gt-border); border-radius:8px; background:var(--card-background-color); color:inherit; box-sizing:border-box; }
+      .gt-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr)); gap:4px 12px; margin-top:10px; }
+      .gt-line { justify-content:space-between; padding-block:9px; overflow-wrap:anywhere; }
+      .gt-line + .gt-line { border-top:1px solid var(--gt-border); }
+      .gt-line span { min-width:0; flex:1; }
+      .gt-personal .copy-pickup { font-size:19px; background:var(--gt-accent-soft); }
+      .gt-message:not(:empty) { position:sticky; bottom:0; background:var(--card-background-color); padding:10px; font-weight:600; }
+      .gt-metrics,.gt-chart { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; text-align:center; margin:16px 0; font-size:12px; }
+      .gt-metrics div { padding:12px 2px; border-radius:12px; background:var(--gt-accent-soft); }
+      .gt-metrics b { display:block; color:var(--gt-accent); font-size:22px; }
+      .gt-chart { grid-template-columns:repeat(7,minmax(0,1fr)); align-items:end; }
+      .gt-chart i { display:block; width:60%; max-width:28px; margin:6px auto; border-radius:6px 6px 2px 2px; background:var(--gt-accent); }
+      .gt-desk a { color:var(--gt-accent); }
+      .collect-toggle { margin-top:14px; }
+      .collect-hint { display:block; margin-block:5px; }
       .manage-bar .pickup-list-open { background:var(--gt-accent-soft); font-weight:650; }
       .pickup-station { border:1px solid var(--gt-border); border-radius:15px; overflow:hidden; margin:10px 0; }
       .pickup-station h4,.pickup-ticket { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 14px; margin:0; overflow-wrap:anywhere; }
