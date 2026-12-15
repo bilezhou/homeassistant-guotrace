@@ -161,12 +161,14 @@
         "data": {
           "account_name": "账号昵称",
           "detail_limit": "每次补充轨迹的包裹数",
+          "exclude_hidden": "数量传感器排除已隐藏包裹",
           "include_other_scopes": "传感器计入关联号码和待确认包裹",
           "cainiao_entry_id": "拼多多缺少轨迹时，用哪个账号补查",
           "configure_courier": "配置第三方物流查询（所有账号共用）",
           "parcel_attributes": "实体包裹明细"
         },
         "data_description": {
+          "exclude_hidden": "默认关闭。开启后，隐藏或恢复包裹会立即更新此账号的数量，可能触发自动化。平台状态和卡片筛选不变。",
           "include_other_scopes": "默认只统计本账号。开启后统计该账号返回的所有运单，可能触发数量自动化。卡片分组和包裹动态提醒保持不变。",
           "detail_limit": "数值越大请求越多；不提供详情的平台会忽略此项",
           "cainiao_entry_id": "默认关闭。启用后将运单号交给选定账号查询，只补充快递公司和物流轨迹。自动补查每轮最多 2 件，详情数量设为 0 时只在打开包裹时补查。",

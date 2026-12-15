@@ -14,7 +14,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
-    CONF_INCLUDE_OTHER_SCOPES, CONF_PARCEL_ATTRIBUTES, DATA_COORDINATORS, DATA_COURIER, DOMAIN,
+    CONF_EXCLUDE_HIDDEN, CONF_INCLUDE_OTHER_SCOPES, CONF_PARCEL_ATTRIBUTES,
+    DATA_COORDINATORS, DATA_COURIER, DOMAIN,
     PLATFORM_CAINIAO, PLATFORM_JD, PLATFORM_TAOBAO,
 )
 from .coordinator import GuoTraceCoordinator
@@ -97,14 +98,15 @@ class _AccountDetails:
         self.snapshot: ParcelSnapshot | None = None
         self.signature: tuple = ()
         self.groups: dict[str, list[dict[str, Any]]] = {}
+        self.visible_counts: dict[str, int] = {}
         self.hidden_counts: dict[str, int] = {}
         self.orders: list[dict[str, str]] = []
 
-    def attributes(self, data: ParcelSnapshot, key: str) -> dict[str, Any]:
+    def _ensure_index(self, data: ParcelSnapshot) -> None:
         options = self.coordinator.entry.options
         mode = options.get(CONF_PARCEL_ATTRIBUTES, "counts")
         if mode not in ("masked", "full"):
-            return {"parcel_attributes": "counts"}
+            mode = "counts"
         domain = self.coordinator.hass.data.get(DOMAIN, {})
         visibility = domain.get(DATA_VISIBILITY)
         hidden = visibility.hidden if visibility else frozenset()
@@ -114,6 +116,17 @@ class _AccountDetails:
             linked = hidden_orders(domain.get(DATA_COORDINATORS, {}), hidden)
             self._index(data, mode, include, hidden, set(linked))
             self.snapshot, self.signature = data, signature
+
+    def visible_count(self, data: ParcelSnapshot, key: str) -> int:
+        self._ensure_index(data)
+        return self.visible_counts.get(key, 0)
+
+    def attributes(self, data: ParcelSnapshot, key: str) -> dict[str, Any]:
+        options = self.coordinator.entry.options
+        mode = options.get(CONF_PARCEL_ATTRIBUTES, "counts")
+        if mode not in ("masked", "full"):
+            return {"parcel_attributes": "counts"}
+        self._ensure_index(data)
         rows = self.groups.get(key, [])
         result = {
             "parcel_attributes": mode,
@@ -134,6 +147,7 @@ class _AccountDetails:
         hidden: frozenset[str], linked: set[str],
     ) -> None:
         self.groups, self.hidden_counts, self.orders = {}, {}, []
+        self.visible_counts = {}
         courier = self.coordinator.hass.data.get(DOMAIN, {}).get(DATA_COURIER)
         hidden_shipments = hidden.union(linked)
         shipped = {p.order_key for p in data.parcels if p.order_key}
@@ -145,6 +159,10 @@ class _AccountDetails:
                 for group in groups:
                     self.hidden_counts[group] = self.hidden_counts.get(group, 0) + 1
                 continue
+            for group in groups:
+                self.visible_counts[group] = self.visible_counts.get(group, 0) + 1
+            if mode == "counts":
+                continue
             row = _parcel_detail(parcel, mode)
             # Reuse the same cached fallback as the card. Reading a sensor never runs a query.
             if mode == "full" and not row["timeline"] and courier and courier.service != "off":
@@ -155,6 +173,8 @@ class _AccountDetails:
                     row["carrier"] = row["carrier"] or extra["carrier"]
             for group in groups:
                 self.groups.setdefault(group, []).append(row)
+        if mode == "counts":
+            return
         for order in data.untracked_orders:
             order_key = order.get("order_key")
             if order_key and (order_key in hidden or order_key in shipped):
@@ -198,7 +218,8 @@ async def async_setup_entry(
             if entity.hass is not None and entity.entity_description.count_key:
                 entity.async_write_ha_state()
 
-    if entry.options.get(CONF_PARCEL_ATTRIBUTES) in ("masked", "full"):
+    if (entry.options.get(CONF_PARCEL_ATTRIBUTES) in ("masked", "full")
+            or entry.options.get(CONF_EXCLUDE_HIDDEN) is True):
         entry.async_on_unload(hass.bus.async_listen(EVENT_VISIBILITY, visibility_changed))
 
 
@@ -228,6 +249,8 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
         if self.entity_description.count_key is not None:
             if data.platform == PLATFORM_JD and data.partial and not data.parcels:
                 return None
+            if self.coordinator.entry.options.get(CONF_EXCLUDE_HIDDEN) is True:
+                return self._details.visible_count(data, self.entity_description.count_key)
             include = self.coordinator.entry.options.get(CONF_INCLUDE_OTHER_SCOPES) is True
             return data.sensor_counts(include).get(self.entity_description.count_key, 0)
         try:
@@ -251,6 +274,8 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
             "revision": data.revision,
             "partial": data.partial,
             "stale": data.stale,
+            **({"exclude_hidden": True} if self.entity_description.count_key
+               and self.coordinator.entry.options.get(CONF_EXCLUDE_HIDDEN) is True else {}),
             "warning": data.warning,
             **({"sensor_scope": "all" if self.coordinator.entry.options.get(CONF_INCLUDE_OTHER_SCOPES) is True
                 else "direct"} if data.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) else {}),

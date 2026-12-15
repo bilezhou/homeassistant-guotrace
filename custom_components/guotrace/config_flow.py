@@ -47,6 +47,7 @@ from .const import (
     CONF_COOKIE,
     CONF_DETAIL_LIMIT,
     CONF_INCLUDE_OTHER_SCOPES,
+    CONF_EXCLUDE_HIDDEN,
     CONF_PARCEL_ATTRIBUTES,
     CONF_PHONE,
     CONF_PHONE_NUMBERS,
@@ -805,6 +806,9 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
                             mode=SelectSelectorMode.DROPDOWN,
                         )
                     ),
+                    vol.Optional(
+                        CONF_EXCLUDE_HIDDEN, default=options.get(CONF_EXCLUDE_HIDDEN, False),
+                    ): BooleanSelector(),
                     **self._lookup_options(),
                     vol.Optional("configure_courier", default=False): BooleanSelector(),
                 }

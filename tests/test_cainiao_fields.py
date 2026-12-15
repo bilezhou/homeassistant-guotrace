@@ -459,3 +459,42 @@ def test_station_channel_does_not_finish_on_station_acceptance(client, message):
     parcel = client._parse_package({"mailNo":"DEMO12345678", "logisticsStatusDesc":"待取件",
                                     "lastLogisticDetail":message}, "demo")
     assert parcel.canonical_status.value == "ready_for_pickup"
+
+
+def test_station_ticket_has_its_own_display_flag(client):
+    raw = {"mailNo": "TEST123456", "showPickupCode": False, "pickupCode": "GENERIC",
+           "lastLogisticDetail": "已到驿站，请及时取件",
+           "packageStation": {"authCode": "Z-12-333", "showAuthCode": True}}
+    p = client._parse_package(raw, "demo")
+    assert p.canonical_status.value == "ready_for_pickup"
+    assert not p.pickup_withheld and p.as_dict()["pickup_code"] == "Z-12-333"
+    allowed = dict(raw, showPickupCode=True)
+    detail = client._parse_detail({"data": {"result": allowed}}, raw["mailNo"])
+    assert detail["pickup_code"] == "Z-12-333"
+    assert p.as_dict(include_sensitive=False)["pickup_code"] == ""
+    client._apply_detail(p, {"mail_no": raw["mailNo"], "pickup_code": "OTHER"})
+    assert p.as_dict()["pickup_code"] == "Z-12-333"
+    p.latest_event = "您已取件"
+    p.refresh_status()
+    assert not p.as_dict()["pickup_code"]
+
+
+@pytest.mark.parametrize("change", [
+    {"showAuthCode": False}, {"showAuthCode": "false"}, {"showAuthCode": None},
+    {"mailNo": "OTHER998877"}, {"showPickupCode": False}, {"authCode": "NEED_SMS"},
+    {"authCode": "12***3"}, {"authCode": "TEST123456"}, {"authCode": "00000000000"},
+    {"authCode": "请查看验证码"}, {"authCode": True},
+])
+def test_station_ticket_permission_is_narrow(client, change):
+    raw = {"mailNo": "TEST123456", "lastLogisticDetail": "待取件，取件码：A-654",
+           "showPickupCode": False, "pickupCode": "WRONG",
+           "packageStation": {"authCode": "B-123", "showAuthCode": True, **change}}
+    p = client._parse_package(raw, "demo")
+    client._apply_detail(p, {"mail_no": raw["mailNo"], "pickup_code": "OTHER"})
+    assert p.pickup_withheld and not p.pickup_code and not p.as_dict()["pickup_code"]
+
+
+def test_denied_station_auth_does_not_leak_when_generic_flag_absent(client):
+    raw = {"mailNo": "TEST123456", "lastLogisticDetail": "待取件",
+           "packageStation": {"authCode": "B-123", "showAuthCode": False}}
+    assert not client._parse_package(raw, "demo").as_dict()["pickup_code"]

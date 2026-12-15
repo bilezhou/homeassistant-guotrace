@@ -86,6 +86,7 @@ def _browser_headers(platform: str, value: str) -> dict[str, str]:
                 headers[key] = content
         else:
             _check_origin(platform, content)
+            headers["origin_host"] = urlsplit(content).hostname or ""
     return headers
 
 
@@ -104,6 +105,7 @@ def import_session(platform: str, value: str) -> dict[str, str]:
         if not url:
             raise SessionImportError("web_wrong_site")
         _check_origin(platform, url[1])
+        headers["origin_host"] = urlsplit(url[1]).hostname or ""
         for match in re.finditer(
             r"""(?:^|\s)(-b|--cookie|-H|--header)(?:\s+|=)(['"])([^\r\n]*?)\2""", value
         ):
@@ -132,6 +134,12 @@ def import_session(platform: str, value: str) -> dict[str, str]:
         if all(cookies.get(k) for k in ("pt_key", "pt_pin", "thor", "pin")):
             if unquote(cookies["pin"]) != unquote(cookies["pt_pin"]):
                 raise SessionImportError("web_mixed_accounts")
+            # A desktop request may also carry old mobile cookies. Keep the
+            # desktop session only when the validated request identifies it.
+            if headers.get("origin_host") == "order.jd.com":
+                return {CONF_COOKIE: format_cookie_header({
+                    k: v for k, v in cookies.items() if k not in ("pt_key", "pt_pin")
+                })}
         for pair in (("pt_key", "pt_pin"), ("thor", "pin")):
             if all(cookies.get(name) for name in pair):
                 # A desktop JD session is the complete order-page Cookie.

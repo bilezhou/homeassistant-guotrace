@@ -276,6 +276,28 @@ def _pickup_withheld(row: dict[str, Any]) -> bool:
     )
 
 
+def _station_ticket(row: dict[str, Any], tracking: str) -> str:
+    """The station ticket has a distinct display flag from the generic pickup code."""
+    station = _mapping(row.get("packageStation"))
+    if station.get("showAuthCode") is not True:
+        return ""
+    if not tracking or _first(row, _MAIL_KEYS).upper() != tracking.upper():
+        return ""
+    if _pickup_withheld({k: v for k, v in row.items() if k not in ("showPickupCode", "showPickUpCode")}):
+        return ""
+    number = _first(station, _MAIL_KEYS)
+    if number and number.upper() != tracking.upper():
+        return ""
+    code = _pickup_code(_first(station, ("authCode",)), tracking)
+    plain = code.replace("-", "").replace("－", "")
+    if (not re.fullmatch(r"[a-zA-Z0-9]{1,8}(?:[-－][a-zA-Z0-9]{1,8}){0,3}", code)
+            or not 3 <= len(plain) <= 12 or not any(c.isdigit() for c in plain)
+            or (plain.isdigit() and len(plain) > 8)
+            or plain.upper() == tracking.upper().replace("-", "")):
+        return ""
+    return code
+
+
 def _station_fields(row: dict[str, Any], tracking: str) -> tuple[str, str]:
     """Read only this shipment's advertised pickup fields, never a login authCode."""
     station_keys = ("packageStation", "package_station", "stationInfo", "pickupInfo", "pickUpInfo")
@@ -289,11 +311,17 @@ def _station_fields(row: dict[str, Any], tracking: str) -> tuple[str, str]:
             continue
         if is_station:
             station = station or _first(part, ("pointName", "point_name", "stationName", "station_name", "name"))
-        keys = (*_PICKUP_KEYS, "authCode", "auth_code", "showPickupCode") if is_station else _PICKUP_KEYS
+        keys = _PICKUP_KEYS
+        if is_station and (part.get("showAuthCode") is True or "showAuthCode" not in part):
+            keys = (*keys, "authCode", "auth_code")
+        if is_station:
+            keys = (*keys, "showPickupCode")
         for key in keys:
             candidate = _first(part, (key,))
-            if candidate == "1" and key == "showPickupCode":
+            if key == "showPickupCode" and candidate in {"0", "1"}:
                 continue
+            if key == "authCode" and part is row.get("packageStation") and "showAuthCode" in part:
+                candidate = _station_ticket(row, tracking)
             if not code and (value := _pickup_code(candidate, tracking)):
                 code = value
     return ("" if _pickup_withheld(row) else code), station
@@ -756,6 +784,7 @@ class CainiaoClient:
         ):
             return None
         code, station_name = _station_fields(raw, tracking)
+        ticket = _station_ticket(raw, tracking)
         feature = _mapping(raw.get("feature"))
         items = _list(raw.get("packageItem"))
         first_item = items[0] if items else {}
@@ -800,9 +829,9 @@ class CainiaoClient:
             latest_time=latest_time or signed_time,
             **_shipment_hints(raw),
             signed_time=signed_time,
-            pickup_code=code,
+            pickup_code=ticket or code,
             pickup_station=station_name,
-            pickup_withheld=_pickup_withheld(raw),
+            pickup_withheld=not ticket and _pickup_withheld(raw),
             first_seen_at=_cainiao_time(raw, ("logisticsGmtCreated", "createTime", "gmtCreate")),
             last_seen_at=datetime.now(timezone.utc).isoformat(),
         )

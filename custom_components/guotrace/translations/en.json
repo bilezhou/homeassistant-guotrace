@@ -160,12 +160,14 @@
         "data": {
           "account_name": "Account label",
           "detail_limit": "Tracking details per update",
+          "exclude_hidden": "Exclude hidden parcels from sensor counts",
           "include_other_scopes": "Include linked and unconfirmed parcels in sensors",
           "cainiao_entry_id": "Cainiao account for missing Pinduoduo tracking",
           "configure_courier": "Configure shared tracking API",
           "parcel_attributes": "Entity parcel details"
         },
         "data_description": {
+          "exclude_hidden": "Off by default. Hiding or restoring a parcel updates this account’s counts immediately and can trigger automations. Does not change carrier status or card filters.",
           "include_other_scopes": "Off by default. Counts include all shipments returned for this account when enabled. Count-based automations may fire. Card groups and parcel events stay separate.",
           "cainiao_entry_id": "Optional. Only the waybill is sent to Cainiao with the selected session. Open a parcel for an on-demand lookup. Set details per update to zero for manual use only.",
           "parcel_attributes": "Counts preserves existing totals. Masked includes status, carrier, masked tracking and times. Full exposes products, waybills, pickup codes and tracking including possible addresses and phone numbers to entity readers. Hidden parcels are omitted."

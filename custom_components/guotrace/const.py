@@ -9,7 +9,7 @@ from datetime import timedelta
 
 DOMAIN = "guotrace"
 NAME = "裹迹 · GuoTrace"
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 
 PLATFORMS = ["sensor"]
 
@@ -25,6 +25,7 @@ CONF_USER_ID = "user_id"
 CONF_PHONE_NUMBERS = "phone_numbers"
 CONF_DETAIL_LIMIT = "detail_limit"
 CONF_CAINIAO_ENTRY = "cainiao_entry_id"
+CONF_EXCLUDE_HIDDEN = "exclude_hidden"
 CONF_PARCEL_ATTRIBUTES = "parcel_attributes"
 CONF_INCLUDE_OTHER_SCOPES = "include_other_scopes"
 DATA_COURIER = "courier"

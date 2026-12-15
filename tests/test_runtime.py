@@ -1705,3 +1705,41 @@ def test_account_details_contract(runtime, sensor_module):
     assert transit.extra_state_attributes["parcels"][0]["timeline"] == []
     coord.data = None
     assert total.extra_state_attributes == {} and total.native_value is None
+
+
+@pytest.mark.parametrize("mode", ["counts", "masked", "full"])
+def test_hidden_pickup_sensor_opt_in_and_restore(runtime, sensor_module, mode):
+    m, s = runtime.models, sensor_module
+    p = m.Parcel("demo", "test", "SAMPLE123456", order_key="order",
+                 canonical_status=m.ParcelStatus.READY_FOR_PICKUP, pickup_code="X-123")
+    data = m.ParcelSnapshot("demo", "test", [p, replace(p, tracking_number="OTHER7890",
+                            order_key="linked", account_scope="linked")], "2026-01-01T08:00:00Z")
+    entry = SimpleNamespace(entry_id="account", data={}, async_on_unload=MagicMock(),
+                            options={"parcel_attributes": mode, "exclude_hidden": True})
+    visibility = SimpleNamespace(hidden=frozenset())
+    hass = SimpleNamespace(data={"guotrace": {s.DATA_VISIBILITY: visibility}}, bus=MagicMock())
+    coord = entry.runtime_data = SimpleNamespace(hass=hass, entry=entry, data=data)
+    hass.data["guotrace"][s.DATA_COORDINATORS] = {"account": coord}
+    entities = []
+    asyncio.run(s.async_setup_entry(hass, entry, entities.extend))
+    sensors = {e.entity_description.key: e for e in entities}
+    ready = sensors["ready_for_pickup"]
+    assert ready.native_value == 1
+    for hidden in (s.shipment_key(p), "order"):
+        visibility.hidden = frozenset({hidden})
+        hass.bus.async_listen.call_args.args[1](None)
+        assert ready.native_value == sensors["active"].native_value == sensors["total"].native_value == 0
+        assert ready.extra_state_attributes["exclude_hidden"]
+        assert "X-123" not in str(ready.extra_state_attributes)
+        if mode == "counts":
+            assert "parcels" not in ready.extra_state_attributes
+        else:
+            assert ready.extra_state_attributes["hidden_count"] == 1
+        visibility.hidden = frozenset()
+        hass.bus.async_listen.call_args.args[1](None)
+        assert ready.native_value == 1
+    entry.options["include_other_scopes"] = True
+    assert ready.native_value == 2
+    entry.options["exclude_hidden"] = False
+    visibility.hidden = frozenset({s.shipment_key(p)})
+    assert ready.native_value == 2

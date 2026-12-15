@@ -548,7 +548,8 @@ class Parcel:
             "signed_time": self.signed_time,
             **({"order_time": self.order_time} if self.order_time else {}),
             "pickup_code": (
-                self.pickup_code if include_sensitive and self.canonical_status not in COMPLETED_STATUSES else ""
+                self.pickup_code if include_sensitive and not self.pickup_withheld
+                and self.canonical_status == ParcelStatus.READY_FOR_PICKUP else ""
             ),
             "pickup_station": self.pickup_station,
             "timeline": [item.as_dict() for item in self.timeline],

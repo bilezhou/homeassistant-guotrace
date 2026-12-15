@@ -662,3 +662,16 @@ def test_pdd_active_order_survives_station_and_recent_tab_outage(modules):
     data = asyncio.run(pdd.async_fetch_snapshot("example", detail_limit=0))
     assert data.partial and "424" in data.warning
     assert [p.tracking_number for p in data.parcels] == ["DEMO12345888"]
+
+
+def test_jd_import_respects_verified_order_page_with_both_sessions(modules):
+    load = modules.web_login.import_session
+    data = "pin=demo; thor=desktop; other=keep; pt_key=mobile; pt_pin=demo"
+    desktop = {"cookie": "pin=demo; thor=desktop; other=keep"}
+    assert load("jd", "curl 'https://order.jd.com/center/list.action' -b '" + data + "'") == desktop
+    assert load("jd", "请求网址：https://order.jd.com/center/list.action\nCookie: " + data) == desktop
+    mobile = {"cookie": "pt_key=mobile; pt_pin=demo"}
+    assert load("jd", "Request URL: https://trade.m.jd.com/order/\nCookie: " + data) == mobile
+    assert load("jd", data) == mobile
+    with pytest.raises(modules.web_login.SessionImportError, match="web_mixed_accounts"):
+        load("jd", "Request URL: https://order.jd.com/\nCookie: " + data.replace("pt_pin=demo", "pt_pin=other"))
