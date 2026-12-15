@@ -338,6 +338,17 @@ console.log("CARD_OVERVIEW_AND_PRIVACY_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });
 
 const test = require("node:test");
+test("only an administrator sees the integration repair link on a confirmed reauth", () => {
+  const view = new Card();
+  view._config={warning_style:"full"};
+  view._accountLabel=()=>"demo";
+  view._hass={user:{is_admin:true}};
+  const issue={reauth:true,warning:"renew"};
+  assert.match(view._warnings([issue],[]), /href="\/config\/integrations\/integration\/guotrace"/);
+  assert.doesNotMatch(view._warnings([{warning:"timeout"}],[]), /href=/);
+  view._hass.user.is_admin=false;
+  assert.doesNotMatch(view._warnings([issue],[]), /href=/);
+});
 test("summary requests counts only and discards stale or unexpected details", async () => {
   const view = freshCard();
   const calls = [];

@@ -314,6 +314,64 @@ class _OrderLookup:
         return cls(tracking.upper(), sn, source or None)
 
 
+def _session_replacement(
+    headers: Any, key: str, identities: dict[str, str], domains: set[str],
+    label: str, *, single_host: bool = False,
+) -> str | None:
+    """Validate an explicit first-party replacement for an existing account."""
+    if not headers:
+        return None
+    if hasattr(headers, "getall"):
+        lines = headers.getall("Set-Cookie", [])
+    else:
+        lines = [headers.get("Set-Cookie", "")]
+    replacement = None
+    for line in lines:
+        name = line.partition("=")[0].strip()
+        if (name != key and name not in identities) or len(line) > 8192:
+            continue
+        parsed = SimpleCookie()
+        try:
+            # Chromium may add Priority, which SimpleCookie otherwise parses
+            # as a second cookie. Ignore only that attribute, not scope flags.
+            parsed.load(re.sub(r";[ \t]*Priority=(?:High|Medium|Low)[ \t]*(?=;|$)", "", line, flags=re.I))
+        except CookieError:
+            continue
+        item = parsed.get(name)
+        if not item or len(parsed) != 1:
+            continue
+        domain = item["domain"].lower().removeprefix(".")
+        if domain and domain not in domains:
+            continue
+        value = item.value
+        if name != key:
+            if value and unquote(value) != unquote(identities[name]):
+                raise CainiaoAuthError(f"{label}返回的账号不一致，请使用原账号重新认证")
+            continue
+        # Never replay host-only cookies on a sibling domain.
+        if (not domain and not single_host) or item["path"] != "/":
+            continue
+        try:
+            if item["max-age"]:
+                expired = int(item["max-age"]) <= 0
+            elif item["expires"]:
+                expiry = parsedate_to_datetime(item["expires"])
+                expired = expiry <= datetime.now(timezone.utc)
+            else:
+                expired = False
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if expired or not value or value.lower() in {"deleted", "null"}:
+            raise CainiaoAuthError(f"{label}已结束登录，请重新认证")
+        # RFC 6265 cookie-octet. Reject separators, controls and injection.
+        if len(value) > 4096 or not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+", value):
+            continue
+        if replacement is not None and replacement != value:
+            raise CainiaoResponseError(f"{label}返回了冲突的登录更新")
+        replacement = value
+    return replacement
+
+
 def _pdd_ticket(value: str, tracking: str, order: str = "") -> str:
     """Keep only a single explicit ticket. Some feeds prepend the localized label."""
     text = re.sub(r"^(?:取件码|取货码|提货码)\s*[:：]?\s*", "", value.strip())
@@ -344,6 +402,8 @@ class PinduoduoClient(BaseProvider):
         self._cookie = str(data.get(CONF_COOKIE, "")).strip()
         cookies = parse_cookie_header(self._cookie)
         self._token = str(data.get(CONF_ACCESS_TOKEN, "")).strip() or cookies.get("PDDAccessToken", "")
+        # The order page and the pickup API live on different registrable domains.
+        self._order_token = cookies.get("PDDAccessToken") or self._token
         if not self._token:
             raise CainiaoAuthError("未找到拼多多 PDDAccessToken")
         self.account_id = web_account_id(self.platform, data)
@@ -371,7 +431,11 @@ class PinduoduoClient(BaseProvider):
             "Content-Type": "application/json;charset=UTF-8",
         }
         if self._cookie:
-            headers["Cookie"] = self._cookie
+            cookies = parse_cookie_header(self._cookie)
+            if "PDDAccessToken" in cookies:
+                cookies["PDDAccessToken"] = self._token
+            headers["Cookie"] = format_cookie_header(cookies)
+        sent_token = self._token
         payload, _headers = await self._request_json(
             "POST" if body is not None else "GET",
             self._base + path,
@@ -385,6 +449,11 @@ class PinduoduoClient(BaseProvider):
             raise CainiaoAuthError("拼多多会话失效")
         if code not in {"", "0", "1000000"}:
             raise CainiaoResponseError(f"拼多多接口业务错误：{code[:30]}")
+        if self._uid and self._token == sent_token and payload.get("success") is True:
+            self._token = _session_replacement(
+                _headers, "PDDAccessToken", dict.fromkeys(("pdd_user_id", "pdduid"), self._uid),
+                {"api.pinduoduo.com", "pinduoduo.com"}, "拼多多", single_host=True,
+            ) or self._token
         return payload
 
     async def async_validate(self) -> ProviderValidation:
@@ -489,7 +558,7 @@ class PinduoduoClient(BaseProvider):
 
     def read_history(self, account_name: str, stop) -> tuple[str, int, dict, dict]:
         """Blocking reader for a background task. Never pass a caller-supplied URL."""
-        result = _render_orders("pdd", {"uid": self._uid, "token": self._token}, stop=stop)
+        result = _render_orders("pdd", {"uid": self._uid, "token": self._order_token}, stop=stop)
         state = result.get("state", "interrupted")
         if state not in ("complete", "repeated", "interrupted"):
             return state, 0, {}, {}
@@ -563,7 +632,8 @@ class PinduoduoClient(BaseProvider):
         uid = cookies.get("pdd_user_id") or cookies.get("pdduid")
         if not uid:
             return []
-        header = f"PDDAccessToken={self._token}; pdd_user_id={uid}"
+        sent_token = self._order_token
+        header = f"PDDAccessToken={sent_token}; pdd_user_id={uid}"
         url = LOGIN_PAGES[PLATFORM_PDD] + (f"?type={tab}" if tab in (2, 3) else "")
         try:
             async with self._session.get(
@@ -579,7 +649,17 @@ class PinduoduoClient(BaseProvider):
                         raise CainiaoResponseError("拼多多订单页超出大小限制")
         except (ClientError, TimeoutError) as err:
             raise CainiaoConnectionError("拼多多订单页连接失败") from err
-        return self._order_rows(raw.decode("utf-8", errors="replace"), uid, tab)
+        rows = self._order_rows(raw.decode("utf-8", errors="replace"), uid, tab)
+        if self._order_token == sent_token:
+            replacement = _session_replacement(
+                getattr(response, "headers", None), "PDDAccessToken",
+                dict.fromkeys(("pdd_user_id", "pdduid"), uid),
+                {"mobile.yangkeduo.com", "yangkeduo.com"}, "拼多多", single_host=True,
+            )
+            if replacement:
+                self._order_token = cookies["PDDAccessToken"] = replacement
+                self._cookie = format_cookie_header(cookies)
+        return rows
 
     @staticmethod
     def _order_rows(html: str, uid: str, tab: int) -> list[dict[str, Any]]:
@@ -710,7 +790,7 @@ class PinduoduoClient(BaseProvider):
             return None
         url = "https://mobile.yangkeduo.com/goods_express.html"
         headers = {
-            "Cookie": f"PDDAccessToken={self._token}; pdd_user_id={self._uid}",
+            "Cookie": f"PDDAccessToken={self._order_token}; pdd_user_id={self._uid}",
             "User-Agent": DEFAULT_USER_AGENT,
             "Referer": LOGIN_PAGES[PLATFORM_PDD],
         }
@@ -1342,6 +1422,7 @@ class XiaomiClient(BaseProvider):
         }
 
     async def _post(self, path: str, event: dict[str, Any]) -> dict[str, Any]:
+        sent_token = self._token
         encrypted_path = self._encrypt(path)
         signature = sha1(
             f"yellowpage_encparam{encrypted_path}{self._salt}".encode(),
@@ -1414,6 +1495,12 @@ class XiaomiClient(BaseProvider):
                 payload["data"] = json.loads(value if value.startswith("{") else self._decrypt(value))
             except Exception as err:
                 raise CainiaoResponseError("小米返回数据解密失败") from err
+        if self._token == sent_token and isinstance(payload.get("data"), dict):
+            self._token = _session_replacement(
+                _headers, "serviceToken", {"cUserId": self._user_id},
+                {"verca.xpa.assistant.miui.com", "xpa.assistant.miui.com", "assistant.miui.com", "miui.com"},
+                "小米", single_host=True,
+            ) or self._token
         return payload
 
     async def _list(self) -> list[dict[str, Any]]:
@@ -1729,55 +1816,9 @@ class WebOrderClient(BaseProvider):
         values = parse_cookie_header(current)
         key, identity = ("pt_key", "pt_pin") if self._mobile else ("thor", "pin")
         domains = {"jd.com", "m.jd.com"} if self._mobile else {"jd.com"}
-        if hasattr(headers, "getall"):
-            lines = headers.getall("Set-Cookie", [])
-        else:
-            lines = [headers.get("Set-Cookie", "")]
-        replacement = None
-        for line in lines:
-            name = line.partition("=")[0].strip()
-            if name not in {key, "pin", "pt_pin"} or len(line) > 8192:
-                continue
-            parsed = SimpleCookie()
-            try:
-                # Chromium may add Priority, which SimpleCookie otherwise parses
-                # as a second cookie. Ignore only that attribute, not scope flags.
-                parsed.load(re.sub(r";[ \t]*Priority=(?:High|Medium|Low)[ \t]*(?=;|$)", "", line, flags=re.I))
-            except CookieError:
-                continue
-            item = parsed.get(name)
-            if not item or len(parsed) != 1:
-                continue
-            domain = item["domain"].lower().removeprefix(".")
-            if domain and domain not in domains:
-                continue
-            value = item.value
-            if name != key:
-                if value and unquote(value) != unquote(values[identity]):
-                    raise CainiaoAuthError("京东返回的账号不一致，请使用原账号重新认证")
-                continue
-            # Host-only and path-specific cookies cannot be replayed across
-            # the reader's JD endpoints. Ignore them even if the name matches.
-            if domain not in domains or item["path"] != "/":
-                continue
-            try:
-                if item["max-age"]:
-                    expired = int(item["max-age"]) <= 0
-                elif item["expires"]:
-                    expiry = parsedate_to_datetime(item["expires"])
-                    expired = expiry <= datetime.now(timezone.utc)
-                else:
-                    expired = False
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if expired or not value or value.lower() in {"deleted", "null"}:
-                raise CainiaoAuthError("京东已结束登录，请重新认证")
-            # RFC 6265 cookie-octet. Reject separators, controls and injection.
-            if len(value) > 4096 or not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+", value):
-                continue
-            if replacement is not None and replacement != value:
-                raise CainiaoResponseError("京东返回了冲突的登录更新")
-            replacement = value
+        replacement = _session_replacement(
+            headers, key, dict.fromkeys(("pin", "pt_pin"), values[identity]), domains, "京东"
+        )
         if not replacement or replacement == values[key]:
             return current
         values[key] = replacement

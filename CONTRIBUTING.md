@@ -25,6 +25,10 @@
 
 集成源码都位于 `custom_components/guotrace/`。新增模块和资源时，请同时更新 `scripts/build_release.py` 的打包清单。
 
+## 版本与安装包
+
+从 0.11.0 起，以本仓库为唯一维护源。集成、前端卡片和蓝图一起验证，家庭环境与公开安装使用同一构建产物。按账号的设置保存在 HA 中，勿写进代码或打包目录。发布前核对版本号、资源地址、更新日志和安装包的 SHA-256。
+
 ## 在本地运行
 
 使用 Python 3.12 或 3.14 和 Node.js 22 或 24。在仓库根目录创建并激活虚拟环境。Windows PowerShell 用 `.venv\Scripts\Activate.ps1`，Linux 或 macOS 用 `source .venv/bin/activate`。

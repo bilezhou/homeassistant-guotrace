@@ -24,6 +24,8 @@
 
 ## 安装
 
+从 **v0.11.0** 起，所有用户使用同一套集成、卡片和蓝图。已安装 0.9.x 或 0.10.x 的用户可直接[升级原集成](docs/start.md#升级裹迹)，无需重建账号。
+
 需要 **Home Assistant 2025.1.0+**。使用 HACS 时按以下顺序操作。
 
 <p>
@@ -56,7 +58,7 @@
 <details>
 <summary>侧边栏找不到裹迹，或卡片加载失败？</summary>
 
-先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.9.14`。
+先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.11.0`。
 
 </details>
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from hashlib import md5, sha256
 import json
 import logging
@@ -613,22 +614,44 @@ class CainiaoClient:
 
         return {"cookie": self.cookie_header}
 
-    def _update_set_cookies(self, headers: Any) -> None:
+    @staticmethod
+    def _update_set_cookies(cookies: dict[str, str], headers: Any, *, retry: bool = False) -> None:
         try:
             values = headers.getall("Set-Cookie", [])
         except (AttributeError, KeyError):
-            values = []
+            values = [headers.get("Set-Cookie")] if headers else []
         for value in values:
+            if not isinstance(value, str) or not value or len(value) > 8192:
+                continue
             parsed = SimpleCookie()
             try:
                 parsed.load(value)
             except Exception:  # pragma: no cover - defensive against malformed provider headers
                 continue
-            for name, morsel in parsed.items():
-                if morsel.value and morsel["max-age"] != "0":
-                    self._cookies[name] = morsel.value
-                else:
-                    self._cookies.pop(name, None)
+            if len(parsed) != 1:
+                continue
+            name, morsel = next(iter(parsed.items()))
+            if morsel["domain"].lower().removeprefix(".") not in (
+                "", "taobao.com", "m.taobao.com", "h5api.m.taobao.com"
+            ) or morsel["path"] != "/":
+                continue
+            if name in ("unb", "uid", "user_id", "userId"):
+                if cookies.get(name) and morsel.value and unquote(cookies[name]) != unquote(morsel.value):
+                    raise CainiaoAuthError("返回的账号不一致，请使用原账号重新认证")
+                continue
+            if retry and name not in ("_m_h5_tk", "_m_h5_tk_enc"):
+                continue
+            if name not in cookies and name not in _TOKEN_KEYS:
+                continue
+            try:
+                expired = (int(morsel["max-age"]) <= 0 if morsel["max-age"] else
+                           morsel["expires"] and parsedate_to_datetime(morsel["expires"]) <= datetime.now(timezone.utc))
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if expired or morsel.value.lower() in {"", "deleted", "null"}:
+                cookies.pop(name, None)
+            elif re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]{1,4096}", morsel.value):
+                cookies[name] = morsel.value
 
     async def _async_call(self, api: str, data: dict[str, Any]) -> dict[str, Any]:
         if not self._cookies:
@@ -636,10 +659,13 @@ class CainiaoClient:
         url = f"{MTOP_BASE}/{api.lower()}/1.0/"
         data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         last_code = ""
+        original = self._cookies.copy()
+        candidate = original.copy()
         for attempt in range(3):
             timestamp = int(datetime.now(timezone.utc).timestamp() * 1000)
-            previous_pair = (self._cookies.get("_m_h5_tk"), self._cookies.get("_m_h5_tk_enc"))
-            old_token = extract_mtop_token(self.cookie_header)
+            previous_pair = (candidate.get("_m_h5_tk"), candidate.get("_m_h5_tk_enc"))
+            cookie_header = format_cookie_header(candidate)
+            old_token = extract_mtop_token(cookie_header)
             params = {
                 "jsv": "2.7.4",
                 "appKey": MTOP_APP_KEY,
@@ -652,7 +678,7 @@ class CainiaoClient:
                 "data": data_json,
             }
             headers = {
-                "Cookie": self.cookie_header,
+                "Cookie": cookie_header,
                 "User-Agent": self._user_agent,
                 "Referer": "https://h5.m.taobao.com/",
                 "Accept": "application/json",
@@ -664,7 +690,6 @@ class CainiaoClient:
                     headers=headers,
                     allow_redirects=False,
                 ) as response:
-                    self._update_set_cookies(response.headers)
                     raw = await response.read()
                     if len(raw) > 8 * 1024 * 1024:
                         raise CainiaoResponseError("响应超过大小限制")
@@ -685,6 +710,9 @@ class CainiaoClient:
             ret = root.get("ret")
             last_code = str(ret[0] if isinstance(ret, list) and ret else ret or "").upper()
             if last_code.startswith("SUCCESS"):
+                self._update_set_cookies(candidate, response.headers)
+                if self._cookies == original:
+                    self._cookies = candidate
                 return root
             if "USER_VALIDATE" in last_code or "RGV587" in last_code:
                 raise CainiaoVerificationRequired("平台要求安全验证，请先在淘宝或菜鸟官方页面完成验证")
@@ -698,10 +726,11 @@ class CainiaoClient:
             if any(term in code for term in ("TOKEN_EMPTY", "TOKEN_EXPIRED", "TOKEN_EXOIRED")):
                 # A renewal can change just the expiry suffix or the paired cookie.
                 # A deletion, unrelated Set-Cookie or unchanged pair cannot renew it.
-                current_pair = (self._cookies.get("_m_h5_tk"), self._cookies.get("_m_h5_tk_enc"))
+                self._update_set_cookies(candidate, response.headers, retry=True)
+                current_pair = (candidate.get("_m_h5_tk"), candidate.get("_m_h5_tk_enc"))
                 if (
                     attempt < 2 and current_pair != previous_pair
-                    and extract_mtop_token(self.cookie_header)
+                    and extract_mtop_token(format_cookie_header(candidate))
                     and (current_pair[1] or not previous_pair[1])
                 ):
                     continue

@@ -65,12 +65,30 @@ def test_repeated_refreshes_stop_at_three_requests(qr_login):
     api = importlib.import_module(f"{qr_login.__package__}.api")
     session = MagicMock()
     session.get.side_effect = [
-        _list_response("FAIL_SYS_TOKEN_EXOIRED::expired", f"_m_h5_tk=sample_{n}")
+        _list_response("FAIL_SYS_TOKEN_EXOIRED::expired", f"_m_h5_tk=sample_{n}; Path=/")
         for n in (1, 2, 3)
     ]
     with pytest.raises(api.CainiaoTokenError):
         asyncio.run(api.CainiaoClient(session, "unb=demo").async_validate())
     assert session.get.call_count == 3
+
+
+def test_failed_retry_and_changed_owner_cannot_commit_a_rotation(qr_login):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    session = MagicMock()
+    original = "unb=same; _m_h5_tk=sample_100; _m_h5_tk_enc=old"
+    client = api.CainiaoClient(session, original)
+    session.get.side_effect = [
+        _list_response("FAIL_SYS_TOKEN_EXPIRED", "_m_h5_tk_enc=new; Path=/"),
+        _list_response("FAIL_SYS_SESSION_EXPIRED"),
+        _list_response("SUCCESS", "_m_h5_tk_enc=new; Path=/", "unb=other; Path=/"),
+        _list_response("SUCCESS", "_m_h5_tk=bad; Path=/; Domain=example.org"),
+    ]
+    for error in (api.CainiaoSessionExpired, api.CainiaoAuthError):
+        with pytest.raises(error):
+            asyncio.run(client.async_validate())
+        assert client.cookie_header == original
+    assert asyncio.run(client.async_validate()).cookie == original
 
 
 def test_list_fields_reach_card_without_detail_lookup(client):

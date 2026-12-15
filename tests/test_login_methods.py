@@ -20,6 +20,50 @@ def modules(qr_login):
     })
 
 
+@pytest.mark.asyncio
+async def test_pdd_rotations_stay_on_their_own_host_after_restart(modules):
+    p = modules.providers
+    data = {"cookie": "PDDAccessToken=original; pdd_user_id=12"}
+    body = b'rawData={"ordersStore":{"uid":"12","currentType":2,"orders":[]}}'
+    orders = MockResponse(body)
+    orders.headers = {"Set-Cookie":"PDDAccessToken=orders; Path=/; Domain=.yangkeduo.com"}
+    client = p.PinduoduoClient(MockSession(orders), data)
+    assert await client._orders(2) == []
+    client._request_json = AsyncMock(return_value=(
+        {"success":True}, {"Set-Cookie":"PDDAccessToken=pickup; Path=/; Domain=.pinduoduo.com"}
+    ))
+    await client._call("/sample", None)
+    assert "orders" not in client._request_json.call_args.kwargs["headers"]["Cookie"]
+    restored = p.PinduoduoClient(MockSession(MockResponse(body)), client.credential_updates)
+    assert restored.account_id == client.account_id
+    await restored._orders(2)
+    assert "PDDAccessToken=orders" in restored._session.calls[0][1]["headers"]["Cookie"]
+    restored._request_json = AsyncMock(return_value=({"success":True}, {}))
+    await restored._call("/sample", None)
+    sent = restored._request_json.call_args.kwargs["headers"]
+    assert sent["AccessToken"] == "pickup" and "PDDAccessToken=pickup" in sent["Cookie"]
+
+
+@pytest.mark.asyncio
+async def test_xiaomi_rotation_and_identity_checks(modules):
+    p = modules.providers
+    client = p.XiaomiClient(None, {"service_token":"before", "user_id":"same"})
+    for line, expected in [
+        ("serviceToken=ignore; Path=/; Domain=.example.org", "before"),
+        ("serviceToken=ignore; Path=/private", "before"),
+        ("serviceToken=after; Path=/; Secure", "after"),
+    ]:
+        client._request_json = AsyncMock(return_value=({"code":0, "data":{}}, {"Set-Cookie":line}))
+        await client._post("/sample", {})
+        assert client.credential_updates["service_token"] == expected
+    headers = CIMultiDict([("Set-Cookie","serviceToken=bad; Path=/"), ("Set-Cookie","cUserId=other; Path=/")])
+    client._request_json = AsyncMock(return_value=({"code":0, "data":{}}, headers))
+    with pytest.raises(p.CainiaoAuthError):
+        await client._post("/sample", {})
+    assert client.credential_updates["service_token"] == "after"
+    assert p.XiaomiClient(None, client.credential_updates).account_id == client.account_id
+
+
 class MockResponse:
     def __init__(self, payload, status=200, cookie=""):
         self.status = status

@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
-from .api import parse_cookie_header
+from .api import ROUTE_FIELDS, parse_cookie_header
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
 from .follows import DATA_FOLLOWS, EVENT_FOLLOWS, can_follow
@@ -98,7 +98,8 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             preserved_links = target["linked_accounts"]
             preserved_names = target["linked_account_names"]
             replacement = dict(source)
-            for field in ("image_url", "carrier", "carrier_code", "signed_time", "order_time"):
+            # A stronger status can come from a provider without a map.
+            for field in ("image_url", "carrier", "carrier_code", "signed_time", "order_time", *ROUTE_FIELDS):
                 if not replacement.get(field) and target.get(field):
                     replacement[field] = target[field]
             replacement["linked_accounts"] = preserved_links
@@ -119,9 +120,9 @@ _LOGIN_HELP = {
 }
 
 
-def _login_status(entry, domain):
+def _login_status(entry_id, entry, domain):
     """Return only fixed categories, times and flags. Never return credentials."""
-    status, checked = domain.get("login_health", {}).get(entry.entry_id, ("unknown", ""))
+    status, checked = domain.get("login_health", {}).get(entry_id, ("unknown", ""))
     info = {"state": status, "checked": checked}
     if entry.data.get("platform") == "jd":
         values = parse_cookie_header(entry.data.get("cookie") or "")
@@ -134,32 +135,54 @@ def _login_status(entry, domain):
     return info
 
 
-def _attach_logins(hass, rows, restrict):
-    """Include enabled accounts with a failed first sync for admin recovery."""
-    entries = getattr(getattr(hass, "config_entries", None), "async_entries", None)
-    if not callable(entries):
+def _attach_logins(hass, rows, restrict, revision_parts):
+    """Add admin recovery hints, including entries HA unloaded before the first sync."""
+    manager = getattr(hass, "config_entries", None)
+    if manager is None:
         return
-    domain = hass.data[DOMAIN]
+    entries = getattr(manager, "async_entries", None)
+    progress = getattr(getattr(manager, "flow", None), "async_progress_by_handler", None)
+    pending = set()
+    for flow in progress(DOMAIN) if progress else ():
+        context = flow.get("context") or {}
+        key = context.get("entry_id")
+        if context.get("source") == "reauth" and key and (not restrict or key in restrict):
+            pending.add(key)
+    by_id = {
+        entry.entry_id: entry for entry in (entries(DOMAIN) if entries else ())
+        if not restrict or entry.entry_id in restrict
+    }
+    # Some registries omit failed entries from their loaded-account list.
+    lookup = getattr(manager, "async_get_entry", None)
+    if lookup:
+        for key in sorted(pending - by_id.keys()):
+            entry = lookup(key)
+            if entry is not None and entry.domain == DOMAIN:
+                by_id[key] = entry
+
     accounts = {row["entry_id"]: row for row in rows}
-    progress = getattr(getattr(hass.config_entries, "flow", None), "async_progress_by_handler", None)
-    pending = {(item.get("context") or {}).get("entry_id") for item in (progress(DOMAIN) if progress else ())
-               if (item.get("context") or {}).get("source") == "reauth"}
-    for entry in entries(DOMAIN):
-        key = entry.entry_id
-        if getattr(entry, "disabled_by", None) or (restrict and key not in restrict):
+    for key, entry in by_id.items():
+        if getattr(entry, "disabled_by", None):
             continue
         platform = entry.data.get("platform", "cainiao")
         if platform not in PROVIDERS:
             continue
-        info = _login_status(entry, domain)
+        info = _login_status(key, entry, hass.data[DOMAIN])
         row = accounts.get(key)
         if row is None:
-            row = {"entry_id": key, "account_name": entry.options.get("account_name") or entry.title,
-                   "platform": platform, "platform_name": PROVIDERS[platform]["name"],
-                   "stale": True, "unavailable": True, "warning": "等待首次成功同步，请检查账号状态。"}
+            options = getattr(entry, "options", {}) or {}
+            row = {
+                "entry_id": key, "account_name": options.get("account_name") or entry.title,
+                "platform": platform, "platform_name": PROVIDERS[platform]["name"],
+                "stale": True, "unavailable": True, "warning": "等待首次成功同步，请检查账号状态。",
+                "counts": count_statuses([]), "untracked_orders": [], "retry_after": 0,
+            }
             rows.append(row)
-        if (key in pending or row.get("reauth")) and info["state"] == "unknown":
-            info["state"] = "auth"
+        if key in pending:
+            revision_parts.append(f"{key}:reauth")
+            row["stale"] = True
+            if info["state"] != "verify":
+                info["state"] = "auth"
         row["login"] = info
         state = info["state"]
         if state in _LOGIN_HELP:
@@ -386,8 +409,8 @@ async def websocket_packages(
             },
         )
         return
-    if manage:
-        _attach_logins(hass, account_rows, set(msg.get("entry_ids") or []))
+    if getattr(getattr(connection, "user", None), "is_admin", False):
+        _attach_logins(hass, account_rows, set(msg.get("entry_ids") or []), revision_parts)
     connection.send_result(
         msg["id"],
         {

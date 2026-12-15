@@ -1399,15 +1399,20 @@ async def test_history_is_background_distinct_and_per_account(runtime, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_jd_late_renewal_cannot_overwrite_manual_reauth(runtime):
+@pytest.mark.parametrize(("platform","cookie"), [
+    ("jd","pin=demo; thor=initial"),
+    ("cainiao","unb=demo; _m_h5_tk=initial"),
+    ("pdd","PDDAccessToken=initial; pdd_user_id=demo"),
+])
+async def test_late_renewal_cannot_overwrite_manual_reauth(runtime, platform, cookie):
     entry = SimpleNamespace(
-        entry_id="id", title="demo", data={"platform":"jd","cookie":"pin=demo; thor=initial"},
+        entry_id="id", title="demo", data={"platform":platform,"cookie":cookie},
         options={}, async_on_unload=MagicMock(),
     )
     hass = SimpleNamespace(config_entries=MagicMock())
     coord = runtime.coordinator.GuoTraceCoordinator(hass, entry)
-    entry.data = {**entry.data, "cookie":"pin=demo; thor=manual"}
-    coord.client._cookie = "pin=demo; thor=late"
+    entry.data = {**entry.data, "cookie":cookie.replace("initial", "manual")}
+    coord.client = SimpleNamespace(credential_updates={"cookie":cookie.replace("initial","late")})
     coord._save_credentials()
     hass.config_entries.async_update_entry.assert_not_called()
 
@@ -1455,6 +1460,32 @@ async def test_pdd_untracked_history_is_not_pending(runtime):
     await runtime.websocket.websocket_packages(hass, conn, {"id": 1, "summary_only": True})
     assert conn.send_result.call_args.args[1]["pending_orders"] == 1
     assert "closed" not in json.dumps(conn.send_result.call_args.args[1])
+
+
+@pytest.mark.asyncio
+async def test_startup_reauth_is_admin_only_and_respects_selected_accounts(runtime):
+    entries = MagicMock()
+    entries.flow.async_progress_by_handler.return_value = [
+        {"context":{"source":"reauth", "entry_id":"unloaded"}, "data":{"private":"secret"}},
+        {"context":{"source":"user", "entry_id":"extra"}},
+    ]
+    entries.async_get_entry.return_value = SimpleNamespace(
+        title="Offline", disabled_by=None, data={"platform":"jd","cookie":"secret"}, domain=runtime.DOMAIN)
+    hass = SimpleNamespace(data={runtime.DOMAIN:{}}, config_entries=entries)
+    conn = MagicMock()
+    async def get(**kwargs):
+        await runtime.websocket.websocket_packages(hass, conn, {"id": 42, **kwargs})
+        return conn.send_result.call_args.args[1]
+
+    conn.user.is_admin = True
+    result = await get()
+    assert len(result["accounts"]) == 1 and not result["packages"]
+    assert result["accounts"][0]["reauth"] and result["accounts"][0]["unavailable"]
+    assert "secret" not in str(result)
+    assert not (await get(entry_ids=["other"]))["accounts"]
+    assert "unloaded" not in str(await get(summary_only=True))
+    conn.user.is_admin = False
+    assert not (await get())["accounts"]
 
 
 @pytest.mark.asyncio
@@ -1960,3 +1991,55 @@ async def test_jd_unknown_is_distinct_from_confirmed_empty(runtime, sensor_modul
         assert sensors["total"].native_value == expected
         assert sensors["last_update"].extra_state_attributes["jd_order_state"] == code
         assert "jd_order_state" not in sensors["total"].extra_state_attributes
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_combined_accounts_keep_route_when_status_source_changes(runtime, reverse):
+    route = {
+        "origin_city": "甲市", "destination_city": "丙市", "route_cities": ["甲市", "乙市"],
+        "predicted_cities": ["丙市"], "estimated_delivery": "预计次日送达",
+        "next_station_eta": "明早",
+    }
+    base = {"tracking_number": "TEST00123456", "canonical_status": "in_transit"}
+    original = dict(base, _entry_id="route", source="cainiao", **route)
+    better = dict(base, _entry_id="status", source="pdd", canonical_status="ready_for_pickup",
+                  pickup_code="D-234", pickup_station="示例站")
+    rows = [original, better]
+    merged, = runtime.websocket._deduplicate([p.copy() for p in (rows[::-1] if reverse else rows)])
+    assert merged["entry_id"] == "status" and merged["pickup_code"] == "D-234"
+    assert {k: merged[k] for k in route} == route
+    assert {r["entry_id"] for r in merged["linked_accounts"]} == {"status", "route"}
+    single, = runtime.websocket._deduplicate([better.copy()])
+    assert not set(route).intersection(single)
+    separate = runtime.websocket._deduplicate([original.copy(), dict(better, tracking_number="OTHER0023456")])
+    assert len(separate) == 2 and not set(route).intersection(separate[1])
+
+
+@pytest.mark.asyncio
+async def test_account_repair_does_not_duplicate_loaded_account_or_leak_flow(runtime):
+    coord = order_coord(runtime, "jd")
+    entry = coord.entry
+    coord.data = snapshot(runtime, "jd")
+    entries = MagicMock()
+    entries.async_entries.return_value = [entry]
+    entries.flow.async_progress_by_handler.return_value = [
+        {"context": {"source": "reauth", "entry_id": entry.entry_id}, "data": {"cookie": "login-only"}},
+        {"context": {"source": "reauth", "entry_id": "disabled"}},
+    ]
+    entries.async_get_entry.return_value = SimpleNamespace(disabled_by="user", domain=runtime.DOMAIN)
+    domain = {runtime.DATA_COORDINATORS: {entry.entry_id: coord},
+              "login_health": {entry.entry_id: ("success", "2026-12-10T12:00:00Z")}}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain}, config_entries=entries)
+    conn = MagicMock()
+    conn.user.is_admin = True
+    await runtime.websocket.websocket_packages(hass, conn, {"id":1})
+    response = conn.send_result.call_args.args[1]
+    account, = response["accounts"]
+    assert account["reauth"] and account["stale"] and account["login"]["state"] == "auth"
+    assert "login-only" not in str(response) and "disabled" not in str(response)
+    entries.flow.async_progress_by_handler.assert_called_once_with(runtime.DOMAIN)
+    conn.user.is_admin = False
+    await runtime.websocket.websocket_packages(hass, conn, {"id":2})
+    result = conn.send_result.call_args.args[1]
+    assert "login" not in result["accounts"][0] and "reauth" not in result["revision"]
+    entries.flow.async_progress_by_handler.assert_called_once_with(runtime.DOMAIN)

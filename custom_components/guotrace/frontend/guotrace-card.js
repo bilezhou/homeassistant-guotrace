@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.9.14";
+const CARD_VERSION = "0.11.0";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1766,7 +1766,11 @@ class GuoTraceCard extends HTMLElement {
 
   _loginButton(account) {
     if (!this._hass?.user?.is_admin || this._config.display_mode==="summary") return "";
-    if (account && !account.login) return this._accountSettings();
+    if (account && !account.login) {
+      return account.reauth
+        ? '<a class="account-settings" href="/config/integrations/integration/guotrace">前往裹迹重新认证 ›</a>'
+        : this._accountSettings();
+    }
     const id = account ? escapeHTML(accountId(account)) : "";
     return '<button type="button" class="gt-login" aria-haspopup="dialog" data-login-id="'+id+'">'+
       (account ? "查看登录方式" : "登录管理")+'</button>';
@@ -2303,7 +2307,7 @@ class GuoTraceCard extends HTMLElement {
       </details>`;
     }).join("");
     return `<p>按账号保留本次加载后最近 16 次同步的汇总，不含登录资料和单号。后台分页前的件数与最终列表可能不同。</p>${logs||"暂无同步记录"}
-    <p>卡片 v${CARD_VERSION} · <a target="_blank" rel="noopener noreferrer" href="https://github.com/bilezhou/homeassistant-guotrace/blob/main/CHANGELOG.md">查看公开版更新日志</a></p>`;
+    <p>卡片 v${CARD_VERSION} · <a target="_blank" rel="noopener noreferrer" href="https://github.com/bilezhou/homeassistant-guotrace/blob/main/CHANGELOG.md">查看更新日志</a></p>`;
   }
 
   _personalPanel(state, editing) {
