@@ -533,3 +533,41 @@ def test_hidden_detail_cannot_restore_ticket_via_trace(client):
     assert not asyncio.run(client.async_pickup_detail(parcel))[1]
     client._apply_detail(parcel, detail)
     assert not parcel.as_dict()["pickup_code"]
+
+
+@pytest.mark.parametrize("variant", ["normal", "reverse", "brackets", "no_deposit", "same_time", "older",
+                                     "instructions", "locker_agent", "newer_deposit", "no_date", "stale",
+                                     "signed_only", "conflicting_time"])
+def test_locker_final_scan_follows_a_distinct_deposit(client, variant):
+    arrival = "【自提柜】您的包裹已存放至【示例智能柜】，如有取件码问题请联系站点。"
+    final = "【自提柜】包裹已签收！如有问题请联系派件员，您的快递已经妥投，感谢使用。"
+    morning, evening = "2026-10-01 09:00:00", "2026-10-01 18:30:00"
+    accepted = variant in {"normal", "reverse", "brackets"}
+    if variant == "brackets":
+        final = final.replace("【自提柜】", "[快递柜] ")
+    if variant == "instructions":
+        final += "请凭取件码及时领取。"
+    if variant == "locker_agent":
+        final = final.replace("已经妥投", "已经妥投至快递柜")
+    if variant == "signed_only":
+        final = "【自提柜】包裹已签收！"
+    first = {"time": evening if variant=="same_time" else morning, "desc":arrival}
+    last = {"time": "" if variant=="no_date" else morning if variant=="older" else evening, "desc":final}
+    traces = [last] if variant=="no_deposit" else [last,first]
+    if variant=="reverse":
+        traces.reverse()
+    if variant in ("newer_deposit", "conflicting_time"):
+        traces.append({"desc":arrival,"time":evening if variant=="conflicting_time" else "2026-10-01 19:00:00"})
+    listed = "2026-10-01 19:00:00" if variant=="stale" else evening
+    parcel = client._parse_package({"mailNo":"SAMPLE123456","logisticsStatusDesc":"待取件",
+                                    "statusTime":listed,"signedDate":listed}, "demo")
+    detail = client._parse_detail({"data":{"mailNo":"SAMPLE123456","detailList":traces}})
+    result = client.confirmed_pickup(parcel,detail["timeline"])
+    assert bool(result)==accepted
+    client._apply_detail(parcel,detail)
+    assert parcel.canonical_status.value == ("delivered" if accepted else "ready_for_pickup")
+    if accepted:
+        assert not parcel.as_dict()["pickup_code"] and parcel.signed_time==result.signed_time
+        assert "18:30" in result.signed_time
+        parcel.refresh_status()
+        assert parcel.canonical_status.value=="delivered"

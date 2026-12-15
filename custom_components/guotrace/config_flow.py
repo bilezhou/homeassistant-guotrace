@@ -270,8 +270,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         language = getattr(getattr(getattr(self, "hass", None), "config", None), "language", "zh-Hans")
         english = str(language).startswith("en")
         taobao = (
-            "登录淘宝并确认能看到自己的包裹。选 h5api.m.taobao.com 中返回包裹列表的请求。若页面跳转，请从「我的淘宝 → 已买到的宝贝 → 查看物流」进入。",
-            "Sign in to Taobao and check your parcels. Select the parcel list request to h5api.m.taobao.com. If redirected, go to My Taobao → Purchases → Logistics.",
+            "本集成通过淘宝账号读取菜鸟物流。登录淘宝并确认能看到自己的包裹。选 h5api.m.taobao.com 中返回包裹列表的请求。若页面跳转，请从「我的淘宝 → 已买到的宝贝 → 查看物流」进入。",
+            "Cainiao parcel access uses your Taobao account. Sign in to Taobao and check your parcels. Select the parcel list request to h5api.m.taobao.com. If redirected, go to My Taobao → Purchases → Logistics.",
         )
         hints = {
             PLATFORM_CAINIAO: taobao,
@@ -294,6 +294,9 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             "account_name": self._account_name,
             "login_url": PROVIDERS[platform]["configuration_url"],
             "request_hint": hints[platform][int(english)],
+            "login_site": (("Open Taobao orders for Cainiao" if english else "打开淘宝订单（菜鸟物流）")
+                           if platform == PLATFORM_CAINIAO else
+                           ("Open " + PROVIDERS[platform]["name"] if english else "打开" + PROVIDERS[platform]["name"] + "官网")),
         }
 
     async def async_step_web_login(

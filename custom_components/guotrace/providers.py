@@ -1970,9 +1970,9 @@ class WebOrderClient(BaseProvider):
             image = _find_image({"imageUrl": row.get("image")})
             date = _first(row, ("date",))
             if not numbers:
-                if not terminal and status not in {"已取消", "交易关闭", "待付款", "等待付款"}:
-                    unresolved += 1
                 pending = status in {"待发货", "等待发货", "等待商家发货", "等待卖家发货", "商家备货中", "待出库", "等待出库"}
+                if not pending and not terminal and status not in {"已取消", "交易关闭", "待付款", "等待付款"}:
+                    unresolved += 1
                 untracked.append({"title": title, "image_url": image, "status": status, "date": date,
                                   **({"kind": "pending_shipment"} if pending else {})})
                 continue
@@ -2006,6 +2006,8 @@ class WebOrderClient(BaseProvider):
             "without_tracking": len(untracked), "unresolved": unresolved,
         }
         snapshot.untracked_orders = untracked
+        snapshot.jd_order_state = ("no_waybill" if unresolved and not parcels else
+                                   "partial" if unresolved else "orders" if rows else "empty")
         return snapshot
 
     async def async_validate(self) -> ProviderValidation:
@@ -2049,6 +2051,7 @@ class WebOrderClient(BaseProvider):
         """An empty desktop shell may require the normal JavaScript page."""
         failure = None
         candidate = self._cookie
+        state = ""
         try:
             async with asyncio.timeout(15):
                 parcels, candidate = await self._fetch(account_name)
@@ -2072,6 +2075,7 @@ class WebOrderClient(BaseProvider):
                     if activating:
                         raise CainiaoVerificationRequired("请在京东官网完成备用账号验证")
                     snapshot.partial = True
+                    snapshot.jd_order_state = "verification"
                     snapshot.warning = "京东订单详情需要验证，请在京东官网确认后刷新。"
                 else:
                     self._cookie = candidate
@@ -2080,17 +2084,17 @@ class WebOrderClient(BaseProvider):
                 raise CainiaoResponseError("京东订单页暂未加载，请稍后重试") from failure
         if parcels or self._mobile:
             self._cookie = candidate
-        return _snapshot(
-            self.platform,
-            self.account_id,
-            account_name,
-            parcels,
-            partial=True,
-            warning=(
-                "仅显示京东网页中可读取的运单，可能有遗漏。"
-                if parcels else "京东登录已验证，网页未提供可读取的运单，数量暂时未知。"
-            ),
-        )
+        if parcels:
+            reason, message = "partial", "仅显示京东网页中可读取的运单，可能有遗漏。"
+        elif self._mobile:
+            reason, message = "mobile_no_waybill", "京东手机网页版未读到运单，数量未知。请在电脑订单页核对，必要时重新配置电脑版登录。"
+        elif state == "unsupported":
+            reason, message = "renderer_unavailable", "京东订单页需动态加载，当前 HA 环境不支持本地渲染，数量未知。可在原账号尝试手机网页版登录。"
+        else:
+            reason, message = "page_unreadable", "京东网页未提供可读取的运单，数量暂时未知。请确认官网能看到订单，稍后刷新。"
+        snapshot = _snapshot(self.platform, self.account_id, account_name, parcels, partial=True, warning=message)
+        snapshot.jd_order_state = reason
+        return snapshot
 
 
 def create_provider_client(

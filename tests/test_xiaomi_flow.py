@@ -362,6 +362,9 @@ def test_first_screen_contract(flow_module, platform):
             step = doc["config"]["step"][form["step_id"]]
             text = step["description"].format(**values)
             assert f"]({expected[platform]})" in text
+            if platform=="cainiao":
+                assert ("淘宝订单（菜鸟物流）" if language=="zh-Hans" else "Taobao orders for Cainiao") in text
+                assert "打开菜鸟官网" not in text
             if platform != "fengchao":
                 assert request[platform] in text and "F12" in text and "Cookie" in text
                 assert ("cUserId" in text) == (platform == "xiaomi")

@@ -1919,3 +1919,44 @@ async def test_jd_switch_and_renewal_have_separate_timestamps(runtime):
     data = c.hass.config_entries.async_update_entry.call_args.kwargs["data"]
     assert data["jd_last_switch"] and data["jd_last_rotation"] is None and not data["jd_backup_cookie"]
     assert data["cookie"] == c.client._cookie
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "taobao"])
+async def test_separate_locker_receipt_updates_live_snapshot(runtime, platform):
+    entry = SimpleNamespace(title="demo",data={"platform":platform,"cookie":"unb=demo"},
+                            options={},async_on_unload=MagicMock())
+    coordinator = runtime.GuoTraceCoordinator(SimpleNamespace(), entry)
+    coordinator.data = snapshot(runtime, "current", "ready_for_pickup")
+    coordinator.async_set_updated_data = MagicMock(side_effect=lambda v:setattr(coordinator, "data", v))
+    parcel = coordinator.data.parcels[0]
+    parcel.source = platform
+    parcel.latest_time = parcel.signed_time = "2026-02-12T18:30:00+08:00"
+    parcel.raw_status = "待取件"
+    events = [
+        runtime.models.TrackingEvent(time="2026-02-12T09:15:00+08:00",text="【自提柜】您的包裹已存放至【示例智能柜】"),
+        runtime.models.TrackingEvent(time=parcel.latest_time,text="【自提柜】包裹已签收！如有问题请联系派件员，您的快递已经妥投，感谢使用。"),
+    ]
+    client = getattr(coordinator.client,"_cainiao",coordinator.client)
+    client._async_detail = AsyncMock(return_value={"timeline":events})
+    result = await coordinator.async_timeline(parcel.parcel_id)
+    assert result["completion_status"]=="delivered" and not result.get("pickup_confirmed")
+    assert coordinator.data.counts["ready_for_pickup"]==0 and coordinator.data.counts["completed"]==1
+    assert not coordinator.data.parcels[0].pickup_code
+
+
+@pytest.mark.asyncio
+async def test_jd_unknown_is_distinct_from_confirmed_empty(runtime, sensor_module):
+    client = runtime.providers.WebOrderClient(None, "jd", {"cookie":"pin=demo; thor=test"})
+    s = sensor_module
+    coord = order_coord(runtime, "jd")
+    sensors = {d.key:s.GuoTraceSensor(coord, coord.entry, d) for d in s.SENSORS}
+    for state, rows, expected, code in [
+        ("orders", [{"title":"demo","status":"待收货","codes":[]}], None, "no_waybill"),
+        ("orders", [{"title":"demo","status":"等待发货","codes":[]}], 0, "orders"),
+        ("empty", [], 0, "empty"),
+    ]:
+        coord.data = client._rendered_snapshot({"state":state,"rows":rows}, "demo")
+        assert sensors["total"].native_value == expected
+        assert sensors["last_update"].extra_state_attributes["jd_order_state"] == code
+        assert "jd_order_state" not in sensors["total"].extra_state_attributes

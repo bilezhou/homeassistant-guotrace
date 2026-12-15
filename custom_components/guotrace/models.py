@@ -445,6 +445,37 @@ def newest_event(events: Iterable[TrackingEvent]) -> TrackingEvent | None:
     return rows[0]
 
 
+_LOCKER_CHANNEL = re.compile(r"^(?:【(?:自提柜|快递柜)】|\[(?:自提柜|快递柜)\])")
+
+
+def confirms_locker_completion(events: list[TrackingEvent], latest: TrackingEvent) -> bool:
+    """A distinct final locker receipt must be later than the deposit on this waybill."""
+    text = re.sub(r"\s+", "", latest.text)
+    if not _LOCKER_CHANNEL.match(text):
+        return False
+    text = _LOCKER_CHANNEL.sub("", text, count=1)
+    if (not re.match(r"^(?:您的?)?(?:包裹|快件|快递)已签收(?:[，,。！!；;]|$)", text)
+            or not re.search(r"(?:^|[，,。！!；;])(?:您的?)?(?:快递|快件|包裹|邮件)已(?:经)?妥投(?:[，,。！!；;]|$)", text)
+            or _contains(text, ("代签", "代收", "待取", "待领", "待自提", "取件码", "取货码", "请取",
+                                "请您取", "请及时", "入柜", "存放", "存入", "投放", "未妥投", "凭码"))
+            or re.search(r"请.{0,15}(?:取件|领取|取出|取走|自提)", text)):
+        return False
+    final_at = _parse_event_time(latest.time)
+    if not final_at:
+        return False
+    deposited = False
+    for event in events:
+        if event is latest:
+            continue
+        when = _parse_event_time(event.time)
+        if when and (when > final_at or (when == final_at and event.text != latest.text)):
+            return False
+        if (when and when < final_at and _LOCKER_CHANNEL.match(event.text.strip())
+                and _contains(event.text, ("已存放至", "已存放在", "已放入", "已入柜", "已存入", "已投放至"))):
+            deposited = True
+    return deposited
+
+
 def mask_tracking_number(value: str) -> str:
     """Mask a tracking number while retaining enough characters to identify it."""
 
@@ -516,6 +547,13 @@ class Parcel:
             self.pickup_code,
             self.pickup_station,
         )
+        if (latest and self.source in ("cainiao", "taobao")
+                and self.canonical_status not in (ParcelStatus.PICKED_UP, ParcelStatus.EXCEPTION,
+                                                  ParcelStatus.RETURNED, ParcelStatus.CANCELLED)
+                and confirms_locker_completion(self.timeline, latest)):
+            self.canonical_status = ParcelStatus.DELIVERED
+            self.signed_time = latest.time
+            self.pickup_code = ""
         if self.canonical_status in COMPLETED_STATUSES and latest and latest.time:
             if normalize_status("", latest.text) in COMPLETED_STATUSES:
                 self.signed_time = latest.time
@@ -605,6 +643,7 @@ class ParcelSnapshot:
     order_summary: dict[str, int] = field(default_factory=dict)
     untracked_orders: list[dict[str, str]] = field(default_factory=list)
     stale: bool = False
+    jd_order_state: str = ""
 
     @property
     def counts(self) -> dict[str, int]:

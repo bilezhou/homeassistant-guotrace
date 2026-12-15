@@ -901,3 +901,16 @@ def test_jd_validate_both_logins_and_reverse_direction(modules, monkeypatch):
     assert [v[1]["headers"]["Cookie"] for v in session.calls] == [mobile,desktop]
     assert asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0)).parcels
     assert client.credential_updates == {"cookie":desktop, "jd_backup_cookie":""}
+
+
+@pytest.mark.parametrize("state,reason", [("unsupported","renderer_unavailable"),
+                                          ("loading","page_unreadable"), ("mobile","mobile_no_waybill")])
+def test_jd_explains_unknown_without_guessing_zero(modules, monkeypatch, state,reason):
+    session = MockSession(_jd_response(html="我的订单"))
+    cookie = "pt_pin=test; pt_key=demo" if state=="mobile" else "pin=test; thor=demo"
+    client = modules.providers.WebOrderClient(session, "jd", {"cookie":cookie})
+    client._request_json = AsyncMock(return_value=({"islogin":1,"pin":"test"},{}))
+    monkeypatch.setattr(modules.providers, "_render_jd", lambda *args:{"state":state})
+    result = asyncio.run(client.async_fetch_snapshot("test",detail_limit=0))
+    assert result.partial and result.jd_order_state == reason
+    assert "未知" in result.warning and "demo" not in result.warning

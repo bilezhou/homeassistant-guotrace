@@ -37,6 +37,7 @@ from .models import (
     TrackingEvent,
     confirms_recipient_pickup,
     confirms_station_completion,
+    confirms_locker_completion,
     ticket_from_scan,
     newest_event,
 )
@@ -949,7 +950,8 @@ class CainiaoClient:
         latest = newest_event(events)
         listed = _parse_datetime(parcel.latest_time)
         traced = _parse_datetime(latest.time) if latest else None
-        if latest and (not traced or (listed and traced < listed) or _recipient_signature(latest.text)):
+        if latest and (not traced or (listed and traced < listed) or _recipient_signature(latest.text)
+                       or confirms_locker_completion(events, latest)):
             return events, ""
         return events, _pickup_code(str(detail.get("pickup_code") or ""), number) or (
             ticket_from_scan(latest.text, number) if latest else ""
@@ -967,7 +969,7 @@ class CainiaoClient:
             return None
         if confirms_recipient_pickup(latest.text):
             expected = ParcelStatus.PICKED_UP
-        elif _recipient_signature(latest.text):
+        elif _recipient_signature(latest.text) or confirms_locker_completion(events, latest):
             # Generic "已签收" may be a station accepting the parcel, not its recipient.
             expected = ParcelStatus.DELIVERED
         else:
@@ -1069,7 +1071,7 @@ class CainiaoClient:
                     (dt for dt in (listed_at, _parse_datetime(parcel.latest_time)) if dt),
                     default=None,
                 )
-                if newest and _recipient_signature(newest.text):
+                if newest and (_recipient_signature(newest.text) or confirms_locker_completion(timeline, newest)):
                     if not traced_at:
                         return
                     recipient_time = newest.time

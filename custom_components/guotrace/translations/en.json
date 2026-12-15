@@ -15,7 +15,7 @@
       },
       "credentials": {
         "title": "Import Cookie · {platform} · {account_name}",
-        "description": "**[Quick login · Open {platform}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.",
+        "description": "**[Quick login · {login_site}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.",
         "data": {
           "cookie": "Cookie (recommended)",
           "phone_numbers": "Xiaomi bound phone numbers (optional)",
@@ -56,7 +56,7 @@
       },
       "reauth_confirm": {
         "title": "Update {account_name} · Cookie",
-        "description": "Use the original account to keep the existing entities and settings.\n\n**[Quick login · Open {platform}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.",
+        "description": "Use the original account to keep the existing entities and settings.\n\n**[Quick login · {login_site}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.",
         "data": {
           "cookie": "Cookie (recommended)",
           "phone_numbers": "Xiaomi bound phone numbers (optional)",
@@ -101,7 +101,7 @@
       },
       "web_login": {
         "title": "Quick sign-in · {account_name}",
-        "description": "**[Quick login · Open {platform}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.\n\n**Alternative** Right-click the order request → Copy → Copy as cURL and paste below. Parsed as text only. Never run it in a terminal. Example format is Cookie: name=value.",
+        "description": "**[Quick login · {login_site}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.\n\n**Alternative** Right-click the order request → Copy → Copy as cURL and paste below. Parsed as text only. Never run it in a terminal. Example format is Cookie: name=value.",
         "data": {
           "cookie": "Orders request or Cookie (paste only)",
           "jd_backup_cookie": "JD alternate session (optional)"
