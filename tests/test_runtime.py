@@ -2115,3 +2115,40 @@ async def test_late_hidden_order_link_updates_peer_sensors(runtime, sensor_modul
     await runtime.async_unload_entry(hass, source.entry)
     assert ready.async_write_ha_state.call_count == 4 and ready.native_value == 1
     peer.client.async_fetch_snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", ["auth","verify","limited"])
+async def test_jd_login_pause_survives_reload_without_provider_requests(runtime, category):
+    first = order_coord(runtime,"jd")
+    def save(entry, data):
+        entry.data=data
+    first.hass.config_entries = SimpleNamespace(async_update_entry=save)
+    failure = {"auth":runtime.api.CainiaoAuthError,"verify":runtime.api.CainiaoVerificationRequired,
+               "limited":runtime.api.CainiaoRateLimitError}[category]
+    first.client.async_fetch_snapshot = AsyncMock(side_effect=failure("sample"))
+    for coord in (first,first):
+        with pytest.raises(RuntimeError if category=="limited" else PermissionError):
+            await coord._async_update_data()
+    first.client.async_fetch_snapshot.assert_awaited_once()
+    assert first.entry.data.get("jd_retry_after" if category=="limited" else "jd_paused")
+    next_coord=order_coord(runtime,"jd")
+    next_coord.entry.data=dict(first.entry.data)
+    next_coord.client.async_fetch_snapshot=AsyncMock()
+    with pytest.raises(RuntimeError if category=="limited" else PermissionError):
+        await next_coord._async_update_data()
+    next_coord.client.async_fetch_snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_jd_standby_refresh_never_marks_primary_as_switched(runtime):
+    c=order_coord(runtime,"jd")
+    c.entry.data["jd_backup_cookie"]="pt_pin=demo; pt_key=before"
+    c._saved_entry_data=dict(c.entry.data)
+    c.hass.config_entries=MagicMock()
+    c.client._backup_changed=True
+    c.client._backup="pt_pin=demo; pt_key=next"
+    runtime.GuoTraceCoordinator._save_credentials(c)
+    data=c.hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert not data.get("jd_last_switch") and data["cookie"]==c.entry.data["cookie"]
+    assert data["jd_backup_cookie"]==c.client._backup

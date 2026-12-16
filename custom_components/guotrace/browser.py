@@ -66,13 +66,23 @@ class Page:
         target = self.command("Target.createTarget", url="about:blank")["targetId"]
         self.session = self.command("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
 
-    def open_jd(self, cookies):
+    def open_jd(self, cookies, site="desktop"):
+        # Never put the domestic session on a redirect target.
+        url, domain = {
+            "desktop": ("https://order.jd.com/center/list.action", ".jd.com"),
+            "mobile": ("https://trade.m.jd.com/order/orderlist_jdm.shtml", ".m.jd.com"),
+        }[site]
         self.attach()
+        self.command("Network.enable")
+        self.command("Network.setBlockedURLs", urls=["*://jd.hk/*", "*://*.jd.hk/*"])
+        if site == "mobile":
+            self.command("Emulation.setDeviceMetricsOverride", width=412, height=915,
+                         deviceScaleFactor=1, mobile=True)
         self.command("Network.setCookies", cookies=[
-            {"name": name, "value": value, "domain": ".jd.com", "path": "/", "secure": True}
+            {"name": name, "value": value, "domain": domain, "path": "/", "secure": True}
             for name, value in cookies.items() if value
         ])
-        self.command("Page.navigate", url="https://order.jd.com/center/list.action")
+        self.command("Page.navigate", url=url)
 
     def view(self, expression):
         result = self.command("Runtime.evaluate", expression=expression, returnByValue=True, userGesture=True)

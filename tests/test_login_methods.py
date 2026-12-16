@@ -999,3 +999,128 @@ def test_jd_unrecognized_redirect_still_stops(modules, location):
     with pytest.raises(modules.api.CainiaoVerificationRequired):
         asyncio.run(client.async_validate())
     assert len(session.calls) == 1
+
+
+def _jd_redirect(path="/center/list.action"):
+    response = _jd_response(status=302)
+    response.headers["Location"] = "https://order.jd.hk" + path
+    return response
+
+
+@pytest.mark.parametrize("validating", [False, True])
+def test_jd_read_standby_when_order_page_changes_region(modules, monkeypatch, validating):
+    p = modules.providers
+    desktop = "pin=sample; thor=pc"
+    mobile = "pt_pin=sample; pt_key=mobile"
+    orders = _jd_response("pt_key=fresh; Path=/; Domain=jd.com", html="""
+        <script type="application/json">{"orders":[{"waybillNo":"JD13579135",
+        "productName":"example","statusDesc":"派送中","companyName":"京东物流"}]}</script>""")
+    session = MockSession(_jd_redirect("/center/list.action?ignore=private"), orders)
+    client = p.WebOrderClient(session, "jd", {"cookie": desktop, "jd_backup_cookie": mobile})
+    login = AsyncMock(return_value=({"islogin": 1, "pin":"sample"}, {}))
+    monkeypatch.setattr(p.WebOrderClient, "_request_json", login)
+    if validating:
+        data = asyncio.run(client.async_validate()).credentials
+    else:
+        result = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=2))
+        assert [x.tracking_number for x in result.parcels] == ["JD13579135"]
+        assert result.parcels[0].carrier == "京东物流"
+        assert result.parcels[0].title == "example"
+        assert result.jd_read_source == "mobile_backup"
+        data = client.credential_updates
+    assert data["cookie"] == desktop and "fresh" in data["jd_backup_cookie"]
+    assert login.await_count == 1
+    assert [url for url, _ in session.calls] == ["https://order.jd.com/center/list.action",
+                                                "https://trade.m.jd.com/order/orderlist_jdm.shtml"]
+    assert [opts["headers"]["Cookie"] for _, opts in session.calls] == [desktop, mobile]
+    assert all(not opts["allow_redirects"] for _, opts in session.calls)
+
+
+@pytest.mark.parametrize("host", ["order.jd.hk", "o.jd.hk"])
+def test_jd_only_accepts_domestic_sessions(modules, host):
+    with pytest.raises(modules.web_login.SessionImportError):
+        modules.web_login.import_session("jd", f"curl 'https://{host}/' -b 'pin=sample; thor=hk'")
+
+
+def test_jd_mobile_renders_authorized_orders_if_html_shell(modules, monkeypatch):
+    p = modules.providers
+    client = p.WebOrderClient(MockSession(_jd_response(html="<title>订单</title>")), "jd",
+                              {"cookie":"pt_pin=sample; pt_key=h5"})
+    client._request_json = AsyncMock(return_value=({"islogin":1, "pin":"sample"}, {}))
+    render = MagicMock(return_value={"state":"orders","rows":[{
+        "status":"待收货", "codes":["JD13579135"], "title":"sample", "carrier":"京东物流",
+        "traces":[{"text":"快件派送中", "time":"2026-12-16 11:50:00"}]}]})
+    monkeypatch.setattr(p, "_render_orders", render)
+    result = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=2))
+    assert result.parcels[0].tracking_number == "JD13579135"
+    assert result.parcels[0].timeline[0].text == "快件派送中"
+    assert render.call_args.args[1]["site"] == "mobile"
+
+
+@pytest.mark.parametrize("state", ["empty","orders","incomplete","check","limited"])
+def test_jd_standby_respects_evidence_and_stop_conditions(modules, monkeypatch, state):
+    p = modules.providers
+    desktop, mobile = "pin=sample; thor=pc", "pt_pin=sample; pt_key=phone"
+    session = MockSession(_jd_redirect("/"), _jd_response(html="<title>订单</title>"))
+    client = p.WebOrderClient(session, "jd", {"cookie":desktop, "jd_backup_cookie":mobile})
+    login = AsyncMock(return_value=({"islogin":1,"pin":"sample"},{}))
+    monkeypatch.setattr(p.WebOrderClient, "_request_json", login)
+    rendered = {"state":state, "rows":[{"title":"sample","status":"待收货","codes":[]}] if state=="orders" else []}
+    monkeypatch.setattr(p, "_render_orders", lambda *_: rendered)
+    if state in ("check","limited"):
+        with pytest.raises(modules.api.CainiaoVerificationRequired if state=="check" else modules.api.CainiaoRateLimitError):
+            asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
+    else:
+        result = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
+        if state=="empty":
+            assert not result.partial and result.jd_order_state=="empty" and result.jd_read_source=="mobile_backup"
+        else:
+            assert result.partial and result.jd_order_state=="international_redirect"
+    assert client.credential_updates == {"cookie": desktop} and client._backup==mobile
+    assert len(session.calls)==2 and login.await_count==1
+
+
+def test_jd_mobile_redirect_reads_only_domestic_desktop(modules, monkeypatch):
+    p = modules.providers
+    response = _jd_redirect()
+    response.headers["Location"] = "https://o.jd.hk/"
+    session = MockSession(response, _jd_response())
+    client = p.WebOrderClient(session,"jd", {"cookie":"pt_pin=demo; pt_key=phone",
+                                            "jd_backup_cookie":"pin=demo; thor=pc"})
+    client._request_json = AsyncMock(return_value=({"islogin":1,"pin":"demo"},{}))
+    result = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=2))
+    assert result.jd_read_source=="desktop_backup" and result.parcels[0].tracking_number=="SAMPLE123456"
+    assert [url for url,_ in session.calls]==["https://trade.m.jd.com/order/orderlist_jdm.shtml",
+                                            "https://order.jd.com/center/list.action"]
+    assert client._mobile and not client.switched
+
+
+@pytest.mark.parametrize("html", ["我的订单 订单号：812345678934", "我的订单 运单号：JD12345678****"])
+def test_jd_no_fabricated_tracking_from_ids_or_masked_labels(modules, monkeypatch, html):
+    p = modules.providers
+    client = p.WebOrderClient(MockSession(_jd_response(html=html)), "jd", {"cookie":"pin=sample; thor=pc"})
+    monkeypatch.setattr(p, "_render_orders", lambda *_: {"state":"incomplete"})
+    result = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
+    assert result.partial and not result.parcels and result.jd_order_state=="list_incomplete"
+
+
+def test_jd_redirect_without_domestic_alternate_makes_no_second_request(modules,monkeypatch):
+    p = modules.providers
+    session = MockSession(_jd_redirect())
+    client = p.WebOrderClient(session,"jd",{"cookie":"pin=demo; thor=pc"})
+    monkeypatch.setattr(p,"_render_orders", MagicMock(side_effect=AssertionError("unexpected render")))
+    result = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
+    assert result.partial and result.jd_order_state=="international_redirect"
+    assert len(session.calls)==1 and session.calls[0][1]["allow_redirects"] is False
+
+
+def test_jd_region_never_falls_back_on_verification(modules,monkeypatch):
+    p = modules.providers
+    session = MockSession(_jd_redirect("/?challenge=1"))
+    client = p.WebOrderClient(session, "jd", {"cookie":"pin=demo; thor=pc","jd_backup_cookie":"pt_pin=demo; pt_key=phone"})
+    login = AsyncMock()
+    monkeypatch.setattr(p.WebOrderClient,"_request_json",login)
+    with pytest.raises(modules.api.CainiaoVerificationRequired):
+        asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
+    assert len(session.calls)==1
+    login.assert_not_awaited()

@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.2";
+const CARD_VERSION = "0.11.3";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1789,7 +1789,7 @@ class GuoTraceCard extends HTMLElement {
     const help = {
       cainiao:taobao,taobao,
       jd:["https://order.jd.com/center/list.action","京东电脑版","电脑或手机网页版 · 可另设备用",
-          "电脑端选 list.action 文档，手机网页选 orderlist_jdm.shtml。建议先用电脑端，手机端可作为同一账号的备用。两端分开粘贴，重新配置时备用栏留空会清除原备用。"],
+          "电脑端选 list.action 文档，手机网页选 orderlist_jdm.shtml。同账号的两端登录分开填写。订单页跳转时可用另一端读取国内订单，主登录保持不变。重新配置时备用栏留空会清除原备用。"],
       pdd:["https://mobile.yangkeduo.com/orders.html","拼多多订单","完整 Cookie 优先",
           "确认是本人的订单，选 orders.html 文档。仅令牌通常只能查驿站。官网有扫码入口时才可扫码，网页登录可能影响手机端的登录状态。"],
       xiaomi:["https://account.xiaomi.com/","小米账号","助手 Cookie 或实验扫码",
@@ -1806,7 +1806,9 @@ class GuoTraceCard extends HTMLElement {
       const title=escapeHTML(this._accountLabel(a,all));
       const target="/config/integrations/integration/guotrace#config_entry="+encodeURIComponent(accountId(a));
       const link=(url,text)=>'<a target="_blank" rel="noreferrer noopener" href="'+url+'">'+text+' ↗</a>';
-      const modeText=jd && info.kind ? '<p class="gt-jd-session">当前使用'+(info.kind==="mobile"?"手机网页版":"电脑版")+
+      const sources={mobile:"手机网页版",desktop:"电脑版",mobile_backup:"手机网页版（备用）",desktop_backup:"电脑版（备用）"};
+      const modeText=jd && info.kind ? '<p class="gt-jd-session">主登录 · '+(info.kind==="mobile"?"手机网页版":"电脑版")+
+        (Object.prototype.hasOwnProperty.call(sources,info.read_source)?'<br>上次读取 · '+sources[info.read_source]:"")+
         ' · '+(info.standby?"已配置备用，使用时复核":"未设备用")+
         (info.jd_last_switch?'<br>最近切换备用 · '+escapeHTML(formatDateTime(info.jd_last_switch)):"")+
         (info.jd_last_rotation?'<br>最近收到登录更新 · '+escapeHTML(formatDateTime(info.jd_last_rotation)):"")+'</p>' : "";
@@ -2312,9 +2314,10 @@ class GuoTraceCard extends HTMLElement {
       `平台 ${platform} · 同步 ${code(login.state, outcomes)}`,
     ];
     if (platform === "jd") {
-      const reason = code(login.order_state, ["international_redirect","renderer_unavailable","page_unreadable",
+      const reason = code(login.order_state, ["international_redirect","list_incomplete","renderer_unavailable","page_unreadable",
         "mobile_no_waybill","no_waybill","orders","empty","partial","verification"]);
-      lines.push(`京东网页 ${code(login.kind, ["mobile","desktop"])} · 订单状态 ${reason}`);
+      const source = code(login.read_source, ["desktop","mobile","mobile_backup","desktop_backup"]);
+      lines.push(`京东网页 ${code(login.kind, ["mobile","desktop"])} · 订单状态 ${reason} · 读取来源 ${source}`);
     }
     const records = Array.isArray(account.sync_log) ? account.sync_log.slice(0,16) : [];
     if (!records.length) lines.push("暂无同步记录");

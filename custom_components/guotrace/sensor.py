@@ -287,7 +287,8 @@ class GuoTraceSensor(GuoTraceEntity, SensorEntity):
             **({"exclude_hidden": True} if self.entity_description.count_key
                and self.coordinator.entry.options.get(CONF_EXCLUDE_HIDDEN) is True else {}),
             "warning": data.warning,
-            **({"jd_order_state": "stale" if data.stale else data.jd_order_state or "unknown"}
+            **({"jd_order_state": "stale" if data.stale else data.jd_order_state or "unknown",
+                "jd_read_source": data.jd_read_source or "unknown"}
                if data.platform == PLATFORM_JD and self.entity_description.key == "last_update" else {}),
             **({"sensor_scope": "all" if self.coordinator.entry.options.get(CONF_INCLUDE_OTHER_SCOPES) is True
                 else "direct"} if data.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) else {}),

@@ -644,6 +644,7 @@ class ParcelSnapshot:
     untracked_orders: list[dict[str, str]] = field(default_factory=list)
     stale: bool = False
     jd_order_state: str = ""
+    jd_read_source: str = ""
 
     @property
     def counts(self) -> dict[str, int]:

@@ -28,7 +28,7 @@
           "use_experimental_qr": "Leave Cookie empty, enable this and submit. Switch back to Cookie if QR fails.",
           "use_web_login": "A single order-page cURL request also works above. For examples, leave the field empty, turn this on and submit.",
           "phone_numbers": "Enter only bound phone numbers, separated by commas.",
-          "jd_backup_cookie": "Use the other session for the same account (desktop and mobile web, one per field). Both must validate. Used only on explicit expiry. Leaving this blank when signing in again clears the alternate."
+          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate."
         }
       },
       "taobao_qr": {
@@ -69,7 +69,7 @@
           "use_experimental_qr": "Leave Cookie empty, enable this and submit. Switch back to Cookie if QR fails.",
           "use_web_login": "A single order-page cURL request also works above. For examples, leave the field empty, turn this on and submit.",
           "phone_numbers": "Enter only bound phone numbers, separated by commas.",
-          "jd_backup_cookie": "Use the other session for the same account (desktop and mobile web, one per field). Both must validate. Used only on explicit expiry. Leaving this blank when signing in again clears the alternate."
+          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate."
         }
       },
       "reauth_fengchao": {
@@ -107,14 +107,14 @@
           "jd_backup_cookie": "JD alternate session (optional)"
         },
         "data_description": {
-          "jd_backup_cookie": "Use the other session for the same account (desktop and mobile web, one per field). Both must validate. Used only on explicit expiry. Leaving this blank when signing in again clears the alternate."
+          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate."
         }
       }
     },
     "error": {
       "cannot_connect": "Cannot connect to the platform",
       "invalid_auth": "The credentials are invalid, expired, or incomplete",
-      "jd_international_redirect": "JD redirected to its international site. GuoTrace stopped before following the redirect. Check the domestic orders page or try the same account on the mobile website.",
+      "jd_international_redirect": "JD redirected to its international site. GuoTrace stopped the redirect and could not read domestic orders. Check the account on the domestic site.",
       "verification_required": "Complete the security check in the official app or site",
       "rate_limited": "The platform temporarily rate-limited requests",
       "invalid_response": "The provider response format is not recognized",

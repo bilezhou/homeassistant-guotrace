@@ -186,14 +186,23 @@ def _attach_logins(hass, rows, restrict, revision_parts):
         coordinator = hass.data[DOMAIN].get(DATA_COORDINATORS, {}).get(key)
         order_state = getattr(getattr(coordinator, "data", None), "jd_order_state", None)
         if platform == "jd" and order_state in (
-            "international_redirect", "renderer_unavailable", "page_unreadable", "mobile_no_waybill",
+            "international_redirect", "list_incomplete", "renderer_unavailable", "page_unreadable", "mobile_no_waybill",
             "no_waybill", "orders", "empty", "partial", "verification",
         ):
             info["order_state"] = order_state
+        source = getattr(getattr(coordinator, "data", None), "jd_read_source", None)
+        if platform == "jd" and source in ("desktop", "mobile", "desktop_backup", "mobile_backup"):
+            info["read_source"] = source
+        paused = entry.data.get("jd_paused") if platform == "jd" else None
+        if paused in ("verify", "auth"):
+            info["state"] = paused
         row["login"] = info
         state = info["state"]
         if state in _LOGIN_HELP:
-            row["warning"] = _LOGIN_HELP[state]
+            row["warning"] = (
+                "京东已暂停同步。请先在官网确认账号恢复，再在原条目重新认证，请勿反复登录。"
+                if paused in ("verify", "auth") else _LOGIN_HELP[state]
+            )
             row["reauth"] = state in ("auth", "verify")
 
 

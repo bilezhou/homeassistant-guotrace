@@ -690,6 +690,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_PLATFORM: self._platform,
                 **validation.credentials,
                 **({"jd_last_rotation": None, "jd_last_switch": None,
+                    "jd_paused": None, "jd_retry_after": 0,
                     "jd_backup_cookie": validation.credentials.get("jd_backup_cookie", "")}
                    if self._platform == PLATFORM_JD else {}),
             },

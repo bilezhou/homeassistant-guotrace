@@ -387,7 +387,31 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             warning="京东订单页暂未加载，保留上次成功同步的记录，最长一小时。请留意更新时间。",
         )
 
+    def _pause_jd(self, reason: str) -> None:
+        """Do not replay a rejected session on automatic refresh, reload or restart."""
+        if self.platform != PLATFORM_JD or self._unloaded or self.entry.data != self._saved_entry_data:
+            return
+        manager = getattr(self.hass, "config_entries", None)
+        if not getattr(manager, "async_update_entry", None):
+            return
+        data = dict(self.entry.data)
+        if reason == "limited":
+            # Local backoff, independent of the normal account polling interval.
+            data["jd_retry_after"] = int(datetime.now(timezone.utc).timestamp()) + 3600
+        else:
+            data["jd_paused"] = reason
+        manager.async_update_entry(self.entry, data=data)
+        self._saved_entry_data = dict(self.entry.data)
+
     async def _fetch_snapshot(self) -> ParcelSnapshot:
+        if self.platform == PLATFORM_JD:
+            paused = self.entry.data.get("jd_paused")
+            if paused in ("verify", "auth"):
+                exc = CainiaoVerificationRequired if paused == "verify" else CainiaoAuthError
+                message = "京东已暂停同步。请先在官网确认账号恢复，再在原条目重新认证。"
+                raise ConfigEntryAuthFailed(message) from exc(message)
+            if (self.entry.data.get("jd_retry_after") or 0) > datetime.now(timezone.utc).timestamp():
+                raise UpdateFailed("京东请求过于频繁，暂缓刷新") from CainiaoRateLimitError()
         try:
             snapshot = await self.client.async_fetch_snapshot(
                 self.account_name,
@@ -395,8 +419,10 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             )
         except (CainiaoVerificationRequired, CainiaoAuthError) as err:
             self._jd_valid_until = 0.0
+            self._pause_jd("verify" if isinstance(err, CainiaoVerificationRequired) else "auth")
             raise ConfigEntryAuthFailed(str(err)) from err
         except CainiaoRateLimitError as err:
+            self._pause_jd("limited")
             raise UpdateFailed(str(err)) from err
         except (CainiaoConnectionError, CainiaoResponseError, TimeoutError) as err:
             if cached := self._previous_jd():
@@ -408,6 +434,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         # A verified mobile login may rotate even when no waybills are readable.
         self._save_credentials()
         if self.platform == PLATFORM_JD:
+            if snapshot.jd_order_state == "verification":
+                self._pause_jd("verify")
             if snapshot.partial and not snapshot.parcels and not snapshot.order_summary:
                 if cached := self._previous_jd():
                     if snapshot.jd_order_state == "international_redirect":
@@ -440,7 +468,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         }
         if credential_updates:
             if self.platform == PLATFORM_JD and CONF_COOKIE in credential_updates:
-                if "jd_backup_cookie" in credential_updates:
+                if credential_updates.get("jd_backup_cookie") == "":
                     credential_updates["jd_last_switch"] = datetime.now(timezone.utc).isoformat()
                     credential_updates["jd_last_rotation"] = None
                 else:
