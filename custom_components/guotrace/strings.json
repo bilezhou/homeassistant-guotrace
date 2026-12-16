@@ -115,6 +115,7 @@
     "error": {
       "cannot_connect": "无法连接平台服务，请稍后重试",
       "invalid_auth": "登录凭据无效、已过期或缺少必要字段",
+      "jd_international_redirect": "京东订单页跳转到国际站，裹迹未跟随跳转。请核对国内订单页，或尝试同一账号的手机网页版。",
       "verification_required": "官方平台要求安全验证，请先在官方 App 或网页完成验证",
       "rate_limited": "请求过于频繁，平台暂时限流",
       "invalid_response": "平台返回结构发生变化，暂时无法识别",

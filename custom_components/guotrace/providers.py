@@ -1765,6 +1765,10 @@ def _render_jd(cookies: dict[str, str], detail_limit: int) -> dict[str, Any]:
     return _render_orders("jd", {"cookies": cookies, "limit": max(0, detail_limit)})
 
 
+class JdInternationalRedirect(CainiaoError):
+    """The domestic order page redirected to the separate JD international site."""
+
+
 class _JdExpired(CainiaoAuthError):
     """An explicit logged-out response, never a challenge or a transport failure."""
 
@@ -1934,7 +1938,17 @@ class WebOrderClient(BaseProvider):
                 raw = await response.read()
                 final = urlparse(str(response.url))
                 if 300 <= response.status < 400:
-                    target = urlparse(response.headers.get("Location", ""))
+                    try:
+                        target = urlparse(response.headers.get("Location", ""))
+                    except ValueError:
+                        raise CainiaoVerificationRequired("请在京东订单页确认访问") from None
+                    # Classify the redirect only. Do not send the session to another site.
+                    if target.scheme in ("", "https") and target.netloc.lower() in {
+                        "order.jd.hk", "order.jd.hk:443",
+                    }:
+                        raise JdInternationalRedirect(
+                            "京东订单页跳转到国际站，裹迹未跟随跳转。请核对国内订单页，或尝试同一账号的手机网页版。"
+                        )
                     if target.hostname in {"passport.jd.com", "plogin.m.jd.com"}:
                         if re.search("verify|risk|challenge|captcha|safecheck", target.path, re.I):
                             raise CainiaoVerificationRequired("请在京东订单页确认访问")
@@ -2058,7 +2072,7 @@ class WebOrderClient(BaseProvider):
             alternate = WebOrderClient(self._session, self.platform, {CONF_COOKIE: self._backup})
             try:
                 await alternate.async_validate()
-            except (CainiaoVerificationRequired, CainiaoRateLimitError):
+            except (CainiaoVerificationRequired, CainiaoRateLimitError, JdInternationalRedirect):
                 raise
             except (CainiaoError, TimeoutError) as err:
                 raise SessionImportError("jd_backup_invalid") from err
@@ -2096,6 +2110,12 @@ class WebOrderClient(BaseProvider):
         try:
             async with asyncio.timeout(15):
                 parcels, candidate = await self._fetch(account_name)
+        except JdInternationalRedirect as err:
+            if validating or activating:
+                raise
+            snapshot = _snapshot(self.platform, self.account_id, account_name, [], partial=True, warning=str(err))
+            snapshot.jd_order_state = "international_redirect"
+            return snapshot
         except (CainiaoConnectionError, CainiaoResponseError, TimeoutError) as err:
             if self._mobile:
                 raise
@@ -2130,7 +2150,7 @@ class WebOrderClient(BaseProvider):
         elif self._mobile:
             reason, message = "mobile_no_waybill", "京东手机网页版未读到运单，数量未知。请在电脑订单页核对，必要时重新配置电脑版登录。"
         elif state == "unsupported":
-            reason, message = "renderer_unavailable", "京东订单页需动态加载，当前 HA 环境不支持本地渲染，数量未知。可在原账号尝试手机网页版登录。"
+            reason, message = "renderer_unavailable", "京东订单页需动态加载，当前 HA 环境缺少可用的 Chromium 或 Python 渲染环境，数量未知。可在原账号尝试手机网页版登录。"
         else:
             reason, message = "page_unreadable", "京东网页未提供可读取的运单，数量暂时未知。请确认官网能看到订单，稍后刷新。"
         snapshot = _snapshot(self.platform, self.account_id, account_name, parcels, partial=True, warning=message)

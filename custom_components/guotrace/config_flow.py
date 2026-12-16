@@ -72,6 +72,7 @@ from .const import COURIER_SERVICES as SERVICES, DATA_COURIER
 from .providers import (
     FengchaoChallenge,
     FengchaoClient,
+    JdInternationalRedirect,
     StationServiceUnavailable,
     XiaomiSessionRejected,
     async_validate_provider,
@@ -140,6 +141,8 @@ def _flow_error(error: Exception) -> str:
         return "wrong_account"
     if isinstance(error, StationServiceUnavailable):
         return "pdd_station_unavailable"
+    if isinstance(error, JdInternationalRedirect):
+        return "jd_international_redirect"
     if isinstance(error, CainiaoVerificationRequired):
         return "verification_required"
     if isinstance(error, SessionImportError):

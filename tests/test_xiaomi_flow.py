@@ -391,6 +391,12 @@ def test_pdd_shortcut_supports_request_or_cookie_without_switch(flow_module):
     assert flow_module._flow_error(flow_module.StationServiceUnavailable("test")) == "pdd_station_unavailable"
 
 
+def test_jd_redirect_has_distinct_login_message(flow_module):
+    error = flow_module.JdInternationalRedirect("test")
+    assert flow_module._import_error("jd", error) == "jd_international_redirect"
+    assert flow_module._flow_error(error) == "jd_international_redirect"
+
+
 def test_jd_standby_sessions_are_opt_in_and_not_mixed(flow_module):
     unpack = flow_module._credential_data
     user = {"cookie":"pin=demo; thor=sample", "jd_backup_cookie":"pt_pin=demo; pt_key=sample2"}

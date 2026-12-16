@@ -1977,6 +1977,25 @@ async def test_separate_locker_receipt_updates_live_snapshot(runtime, platform):
 
 
 @pytest.mark.asyncio
+async def test_jd_redirect_preserves_previous_time_warning_and_expiry(runtime, monkeypatch):
+    coord = order_coord(runtime, "jd")
+    success = runtime.providers._snapshot("jd", "test", "sample", [])
+    redirect = runtime.providers._snapshot("jd", "test", "sample", [], partial=True, warning="跳转到国际站")
+    redirect.jd_order_state = "international_redirect"
+    coord.client.async_fetch_snapshot = AsyncMock(side_effect=[success, redirect, redirect])
+    now = [1.]
+    monkeypatch.setattr(runtime.coordinator, "monotonic", lambda: now[0])
+    await coord.async_config_entry_first_refresh()
+    now[0] += 60
+    coord.data = await coord._async_update_data()
+    assert coord.data.stale and coord.data.updated_at == success.updated_at
+    assert "国际站" in coord.data.warning and "保留" in coord.data.warning
+    now[0] += 3541
+    fresh = await coord._async_update_data()
+    assert not fresh.stale and fresh.partial and fresh.jd_order_state == "international_redirect"
+
+
+@pytest.mark.asyncio
 async def test_jd_unknown_is_distinct_from_confirmed_empty(runtime, sensor_module):
     client = runtime.providers.WebOrderClient(None, "jd", {"cookie":"pin=demo; thor=test"})
     s = sensor_module

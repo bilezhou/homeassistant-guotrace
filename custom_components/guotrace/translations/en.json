@@ -114,6 +114,7 @@
     "error": {
       "cannot_connect": "Cannot connect to the platform",
       "invalid_auth": "The credentials are invalid, expired, or incomplete",
+      "jd_international_redirect": "JD redirected to its international site. GuoTrace stopped before following the redirect. Check the domestic orders page or try the same account on the mobile website.",
       "verification_required": "Complete the security check in the official app or site",
       "rate_limited": "The platform temporarily rate-limited requests",
       "invalid_response": "The provider response format is not recognized",

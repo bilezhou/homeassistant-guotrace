@@ -958,3 +958,44 @@ def test_jd_explains_unknown_without_guessing_zero(modules, monkeypatch, state,r
     result = asyncio.run(client.async_fetch_snapshot("test",detail_limit=0))
     assert result.partial and result.jd_order_state == reason
     assert "未知" in result.warning and "demo" not in result.warning
+
+
+@pytest.mark.parametrize("location", ["https://order.jd.hk/orders?ref=hidden", "//ORDER.JD.HK/list"])
+@pytest.mark.parametrize("validating", [True, False])
+def test_jd_international_redirect_stays_on_original_site(modules, monkeypatch, location, validating):
+    p = modules.providers
+    response = _jd_response("thor=unexpected; Domain=jd.com; Path=/", status=302)
+    response.headers["Location"] = location
+    session = MockSession(response)
+    desktop, mobile = "pin=sample; thor=pc", "pt_pin=sample; pt_key=mobile"
+    client = p.WebOrderClient(session, "jd", {"cookie": desktop, "jd_backup_cookie": mobile})
+    render = MagicMock(side_effect=AssertionError("should not render a redirect"))
+    monkeypatch.setattr(p, "_render_jd", render)
+    if validating:
+        with pytest.raises(modules.api.CainiaoError) as error:
+            asyncio.run(client.async_validate())
+        assert not isinstance(error.value, modules.api.CainiaoAuthError)
+        message = str(error.value)
+    else:
+        result = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0))
+        assert result.partial and not result.parcels and result.jd_order_state == "international_redirect"
+        message = result.warning
+    assert "国际站" in message and "hidden" not in message and "thor" not in message
+    assert client.credential_updates == {"cookie": desktop} and client._backup == mobile
+    assert len(session.calls) == 1 and session.calls[0][1]["allow_redirects"] is False
+    render.assert_not_called()
+
+
+@pytest.mark.parametrize("location", [
+    "https://order.jd.hk.example.com/", "https://order.jd.hk@example.com/",
+    "https://example.com/?next=order.jd.hk", "https://passport.jd.com/verify",
+    "https://other@order.jd.hk/", "https://order.jd.hk:8080/", "",
+])
+def test_jd_unrecognized_redirect_still_stops(modules, location):
+    response = _jd_response(status=302)
+    response.headers["Location"] = location
+    session = MockSession(response)
+    client = modules.providers.WebOrderClient(session, "jd", {"cookie": "pin=demo; thor=test"})
+    with pytest.raises(modules.api.CainiaoVerificationRequired):
+        asyncio.run(client.async_validate())
+    assert len(session.calls) == 1

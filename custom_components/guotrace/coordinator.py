@@ -411,6 +411,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         if self.platform == PLATFORM_JD:
             if snapshot.partial and not snapshot.parcels and not snapshot.order_summary:
                 if cached := self._previous_jd():
+                    if snapshot.jd_order_state == "international_redirect":
+                        return replace(cached, warning=f"{snapshot.warning} 暂时保留上次结果，最长一小时。")
                     return cached
             else:
                 self._jd_valid_until = monotonic() + 3600
