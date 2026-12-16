@@ -1532,3 +1532,55 @@ test("login management shows recovery guidance without putting account data in e
   view.setConfig({display_mode:"summary"});
   assert.equal(view._loginPanel('all'),"");
 });
+
+
+test("optional feedback is an allowlist for one account without raw strings or counts by default",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full"});
+  c._hass={user:{is_admin:true},config:{version:"2026.2.3"}};
+  const sample={entry_id:"private-id",platform:"jd",account_name:"private-name",
+    warning:"private URL",login:{version:"0.11.2",state:"partial",kind:"mobile",order_state:"international_redirect"},
+    sync_log:Array(18).fill({outcome:"partial",at:"private-time",total:137,tickets:52,duration_ms:200,interval:15,
+      message:"private-log",pickup_code:"private-code"})};
+  const text=c._feedbackLog(sample);
+  assert.match(text,/2026.2.3/);
+  assert.match(text,/international_redirect/);
+  assert.equal(text.match(/200 \/ 15/g).length,16);
+  assert.doesNotMatch(text,/private|137|52|件数/);
+  assert.match(c._feedbackLog(sample,true),/137 \/ 52/);
+  assert.doesNotMatch(c._feedbackLog(sample),/137|52/);
+  c._hass.config.version="private-version";
+  const bad={platform:"private",login:{state:"private",version:"private",order_state:"private"},
+    sync_log:[{outcome:"private",duration_ms:"private",total:"private",interval:-5,tickets:11111111111}]};
+  assert.doesNotMatch(c._feedbackLog(bad,true),/private|111111|-5/);
+  c._payload={accounts:[sample,{entry_id:"other",platform:"pdd",account_name:"other-name"}],packages:[]};
+  c._activeAccount=sample.entry_id;
+  assert.match(c._syncPanel(),/预览反馈日志/);
+  assert.doesNotMatch(c._syncPanel(),/other-name/);
+  c._hass.user.is_admin=false;
+  assert.equal(c._feedbackLog(sample),"");
+  assert.equal(c._syncPanel(),"");
+  c._hass.user.is_admin=true;
+  c.setConfig({display_mode:"summary"});
+  assert.equal(c._syncPanel(),"");
+  assert.equal(c._feedbackLog(sample),"");
+});
+
+test("feedback only toggles the preview and offers manual copy on insecure connections",async()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full"});
+  c._hass={user:{is_admin:true}};
+  let selected=false,pressed="false";
+  const text={defaultValue:"safe",value:"safe",dataset:{withCounts:"with totals"},focus(){},select(){selected=true;}};
+  const tip={};
+  const box={querySelector:q=>q==="textarea"?text:tip};
+  const button={closest:()=>box,dataset:{report:"counts"},getAttribute:()=>pressed,setAttribute:(_,v)=>{pressed=v;}};
+  await c._feedbackAction(button);
+  assert.equal(text.value,"with totals");
+  await c._feedbackAction(button);
+  assert.equal(text.value,"safe");
+  button.dataset.report="copy";
+  await c._feedbackAction(button);
+  assert.ok(selected);
+  assert.match(tip.textContent,/手动复制/);
+});

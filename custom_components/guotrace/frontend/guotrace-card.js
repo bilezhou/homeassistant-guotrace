@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.1";
+const CARD_VERSION = "0.11.2";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -2297,13 +2297,93 @@ class GuoTraceCard extends HTMLElement {
       ${top.length?`<h4>常用驿站</h4>${top.map(([name,n])=>`<div class="gt-line"><span>${escapeHTML(name)}</span><b>${n} 件</b></div>`).join("")}`:""}`;
   }
 
+  _feedbackLog(account, includeCounts = false) {
+    if (!this._hass?.user?.is_admin || this._config.display_mode === "summary" || !account) return "";
+    // Build a fresh report from a closed list of fields. Never serialize the account or raw errors.
+    const code = (value, allowed) => allowed.includes(value) ? value : "unknown";
+    const version = value => typeof value === "string" && /^\d{1,4}\.\d{1,2}\.\d{1,3}$/.test(value) ? value : "unknown";
+    const number = (value, max) => Number.isInteger(value) && value >= 0 && value <= max ? value : "-";
+    const outcomes = ["auth","verify","limited","network","stale","success","partial","failed"];
+    const login = account.login || {};
+    const platform = code(account.platform, ["jd","taobao","cainiao","pdd","fengchao","xiaomi"]);
+    const lines = [
+      "裹迹反馈日志 · 单账号",
+      `集成 ${version(login.version)} · 卡片 ${CARD_VERSION} · HA ${version(this._hass.config?.version)}`,
+      `平台 ${platform} · 同步 ${code(login.state, outcomes)}`,
+    ];
+    if (platform === "jd") {
+      const reason = code(login.order_state, ["international_redirect","renderer_unavailable","page_unreadable",
+        "mobile_no_waybill","no_waybill","orders","empty","partial","verification"]);
+      lines.push(`京东网页 ${code(login.kind, ["mobile","desktop"])} · 订单状态 ${reason}`);
+    }
+    const records = Array.isArray(account.sync_log) ? account.sync_log.slice(0,16) : [];
+    if (!records.length) lines.push("暂无同步记录");
+    else {
+      lines.push("最近同步（从新到旧）", "序号 / 结果 / 耗时(ms) / 周期(min)" + (includeCounts ? " / 件数 / 有码件数" : ""));
+      records.forEach((item,i) => {
+        const fields = [i+1, code(item?.outcome, outcomes), number(item?.duration_ms, 3600000), number(item?.interval, 1440)];
+        if (includeCounts === true) fields.push(number(item?.total, 999999),number(item?.tickets, 999999));
+        lines.push(fields.join(" / "));
+      });
+    }
+    return lines.join("\n");
+  }
+
+  async _feedbackAction(button) {
+    if (!this._hass?.user?.is_admin || this._config.display_mode === "summary") return;
+    const box = button.closest(".gt-feedback");
+    const preview = box?.querySelector("textarea"), tip = box?.querySelector("[role=status]");
+    if (!preview || !tip) return;
+    const action = button.dataset.report;
+    if (action === "counts") {
+      const include = button.getAttribute("aria-pressed") !== "true";
+      button.setAttribute("aria-pressed",String(include));
+      preview.value = include ? preview.dataset.withCounts : preview.defaultValue;
+      tip.textContent = include ? "已加入每次同步的件数和有码件数。" : "已移除件数。";
+      return;
+    }
+    if (action === "copy") {
+      try {
+        await navigator.clipboard.writeText(preview.value);
+        tip.textContent = "已复制，请检查后按需粘贴到反馈中。";
+      } catch {
+        preview.focus();
+        preview.select();
+        tip.textContent = "请手动复制已选中的文字，或下载文本。";
+      }
+    } else if (action === "download") {
+      try {
+        const link = document.createElement("a");
+        link.download = "GuoTrace-feedback.txt";
+        link.href = URL.createObjectURL(new Blob([preview.value], {type:"text/plain;charset=utf-8"}));
+        box.append(link);
+        try { link.click(); } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+        }
+        tip.textContent = "已请求下载。若应用未保存文件，可点复制。";
+      } catch {
+        tip.textContent = "此设备无法下载，请点复制。";
+      }
+    }
+  }
+
   _syncPanel() {
+    if (!this._hass?.user?.is_admin || this._config.display_mode === "summary") return "";
     const labels={auth:"需重新登录",verify:"需官网验证",limited:"平台限流",network:"连接失败",stale:"保留上次结果",success:"已同步",partial:"部分同步",failed:"同步失败"};
     const accounts=this._accounts().filter(a=>this._activeAccount==="all"||accountId(a)===this._activeAccount);
     const logs=accounts.map(a=>{
       const items=a.sync_log || [];
       return `<details><summary>${escapeHTML(this._accountLabel(a,accounts))} · ${labels[items[0]?.outcome] || "暂无记录"}</summary>
       ${items.map(l=>`<div class="gt-line"><span>${escapeHTML(formatDateTime(l.at))} · ${labels[l.outcome]||"未完成"}<small>${Number(l.duration_ms)} ms · 间隔 ${Number(l.interval)} 分钟</small></span>${l.total==null?"":`<b>${Number(l.total)} 件 · ${Number(l.tickets)} 个码</b>`}</div>`).join("")}
+      <details class="gt-feedback"><summary>预览反馈日志（可选）</summary>
+        <p>仅此账号，默认不含件数、账号名、单号、取件码和登录信息。请核对下方文字，复制或下载后自行决定是否分享。</p>
+        <button type="button" data-report="counts" aria-pressed="false">附带件数和有码件数</button>
+        <textarea readonly rows="8" aria-label="反馈日志预览" spellcheck="false" data-with-counts="${escapeHTML(this._feedbackLog(a,true))}">${escapeHTML(this._feedbackLog(a))}</textarea>
+        <div class="gt-buttons"><button type="button" class="gt-main" data-report="copy">复制日志</button>
+          <button type="button" data-report="download">下载 TXT</button></div>
+        <small role="status">仅在本机生成，不会自动上传。</small>
+      </details>
       </details>`;
     }).join("");
     return `<p>按账号保留本次加载后最近 16 次同步的汇总，不含登录资料和单号。后台分页前的件数与最终列表可能不同。</p>${logs||"暂无同步记录"}
@@ -2375,6 +2455,10 @@ class GuoTraceCard extends HTMLElement {
     dlg.querySelector(".gt-desk").addEventListener("click",async(event)=>{
       const button=event.target.closest("button");
       if (!button || busy || !alive())return;
+      if (tab==="log" && button.dataset.report) {
+        await this._feedbackAction(button);
+        return;
+      }
       const next=button.dataset.tab;
       if(next) {
         if(tab===next || !discard())return;
@@ -3366,6 +3450,9 @@ class GuoTraceCard extends HTMLElement {
       .gt-desk nav button { padding:7px 1px; font-size:13px; }
       .gt-desk button[aria-pressed=true],.gt-desk .gt-main,.collect-toggle { background:var(--gt-accent-soft); font-weight:650; }
       .gt-desk details,.gt-personal { padding:12px; margin-block:10px; background:var(--gt-surface); border:1px solid var(--gt-border); border-radius:14px; }
+      .gt-desk details.gt-feedback { padding:10px; background:var(--card-background-color); }
+      .gt-desk .gt-feedback textarea { font:13px/1.6 monospace; resize:vertical; margin:10px 0; }
+      .gt-feedback small { margin-top:8px; }
       .gt-desk summary { font-weight:650; cursor:pointer; }
       .gt-desk details[open] summary { margin-bottom:10px; }
       .gt-desk p,.gt-desk small,.collect-hint { font-size:13px; color:var(--secondary-text-color); }

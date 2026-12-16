@@ -58,7 +58,7 @@
 <details>
 <summary>侧边栏找不到裹迹，或卡片加载失败？</summary>
 
-先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.11.1`。
+先确认「设置 → 设备与服务」中裹迹已加载，刷新页面或重开手机应用。仍有问题可[恢复侧边栏](docs/dashboard.md#侧边栏没有裹迹)或[检查卡片资源](docs/dashboard.md#卡片加载失败)。当前资源地址为 `/guotrace/guotrace-card.js?v=0.11.2`。
 
 </details>
 
@@ -78,9 +78,9 @@
 
 </details>
 
-[更多问题](docs/troubleshooting.md) · [提交 Issue](https://github.com/bilezhou/homeassistant-guotrace/issues/new/choose) · [隐私与安全](SECURITY.md) · [参与开发](CONTRIBUTING.md)
+[更多问题](docs/troubleshooting.md) · [附上反馈日志（可选）](docs/troubleshooting.md#如何提供有用的反馈) · [提交 Issue](https://github.com/bilezhou/homeassistant-guotrace/issues/new/choose) · [隐私与安全](SECURITY.md) · [参与开发](CONTRIBUTING.md)
 
-请勿公开 Cookie、取件码、完整日志或未打码的截图。
+管理员可在「取件工具 → 同步记录」预览单个账号的反馈日志。请勿公开 Cookie、取件码、HA 原始日志或未打码的截图。
 
 ---
 

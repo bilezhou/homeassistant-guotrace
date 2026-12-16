@@ -11,7 +11,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
+from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, VERSION, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
 from .api import ROUTE_FIELDS, parse_cookie_header
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
@@ -19,7 +19,7 @@ from .follows import DATA_FOLLOWS, EVENT_FOLLOWS, can_follow
 from .organizer import DATA_ORGANIZER, projected
 from .models import ParcelStatus, PROBLEM_STATUSES, _parse_event_time, count_statuses, mask_tracking_number
 from .notes import DATA_NOTES, NOTE_LIMIT, NOTE_MODES
-from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
+from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key, sync_hidden_links
 from .visibility import hidden_orders as _hidden_orders
 
 
@@ -123,7 +123,7 @@ _LOGIN_HELP = {
 def _login_status(entry_id, entry, domain):
     """Return only fixed categories, times and flags. Never return credentials."""
     status, checked = domain.get("login_health", {}).get(entry_id, ("unknown", ""))
-    info = {"state": status, "checked": checked}
+    info = {"state": status, "checked": checked, "version": VERSION}
     if entry.data.get("platform") == "jd":
         values = parse_cookie_header(entry.data.get("cookie") or "")
         info.update(kind="mobile" if values.get("pt_key") and values.get("pt_pin") else "desktop",
@@ -183,6 +183,13 @@ def _attach_logins(hass, rows, restrict, revision_parts):
             row["stale"] = True
             if info["state"] != "verify":
                 info["state"] = "auth"
+        coordinator = hass.data[DOMAIN].get(DATA_COORDINATORS, {}).get(key)
+        order_state = getattr(getattr(coordinator, "data", None), "jd_order_state", None)
+        if platform == "jd" and order_state in (
+            "international_redirect", "renderer_unavailable", "page_unreadable", "mobile_no_waybill",
+            "no_waybill", "orders", "empty", "partial", "verification",
+        ):
+            info["order_state"] = order_state
         row["login"] = info
         state = info["state"]
         if state in _LOGIN_HELP:
@@ -563,7 +570,7 @@ async def websocket_visibility(
     changed = await visibility.async_change(keys, msg["action"] != "restore")
     connection.send_result(msg["id"], {"changed": changed})
     if changed:
-        hass.bus.async_fire(EVENT_VISIBILITY)
+        sync_hidden_links(hass, explicit=True)
 
 
 @websocket_api.websocket_command(

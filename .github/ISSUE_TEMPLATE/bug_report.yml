@@ -52,6 +52,16 @@ body:
     attributes:
       label: 补充信息（选填）
       description: 可写错误类别、件数、浏览器、屏幕宽度或脱敏后的卡片配置。请勿上传诊断原文件。
+  - type: textarea
+    id: feedback_log
+    attributes:
+      label: 反馈日志（可选）
+      description: |
+        管理员在「裹迹 → 取件工具 → 同步记录」展开一个账号，预览后复制文字或附上 TXT。[操作教程](https://github.com/bilezhou/homeassistant-guotrace/blob/main/docs/troubleshooting.md#如何提供有用的反馈)
+        默认不含件数。不提供也能提交。请勿上传 HA 原始日志、诊断原文件或登录信息。
+      placeholder: 仅粘贴已检查的反馈日志，或留空
+    validations:
+      required: false
   - type: checkboxes
     id: privacy
     attributes:

@@ -27,7 +27,7 @@ from .follows import DATA_FOLLOWS, ParcelFollows
 from .frontend import async_register_frontend
 from .notes import DATA_NOTES, ParcelNotes
 from .organizer import DATA_ORGANIZER, Organizer
-from .visibility import DATA_VISIBILITY, Visibility
+from .visibility import DATA_VISIBILITY, Visibility, sync_hidden_links
 from .websocket import async_register_websocket
 
 
@@ -76,6 +76,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.parcel_changes.compare(coordinator.data, baseline=True)
     entry.runtime_data = coordinator
     hass.data.setdefault(DOMAIN, {}).setdefault(DATA_COORDINATORS, {})[entry.entry_id] = coordinator
+    sync_hidden_links(hass)
     if not hasattr(config_entries, "OptionsFlowWithReload"):
         # Older HA passes both token renewals and settings changes to this listener.
         original_options = dict(entry.options)
@@ -110,4 +111,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         hass.data.get(DOMAIN, {}).get(DATA_COORDINATORS, {}).pop(entry.entry_id, None)
+        sync_hidden_links(hass)
     return unloaded

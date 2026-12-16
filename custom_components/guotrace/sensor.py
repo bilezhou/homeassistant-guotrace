@@ -22,7 +22,7 @@ from .coordinator import GuoTraceCoordinator
 from .entity import GuoTraceEntity
 from .models import Parcel, ParcelSnapshot, ParcelStatus, mask_tracking_number, status_groups
 from .organizer import DATA_ORGANIZER, projected
-from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, hidden_orders, shipment_key
+from .visibility import DATA_HIDDEN_LINKS, DATA_VISIBILITY, EVENT_VISIBILITY, hidden_orders, shipment_key
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -123,7 +123,7 @@ class _AccountDetails:
         visibility = domain.get(DATA_VISIBILITY)
         hidden = visibility.hidden if visibility else frozenset()
         include = options.get(CONF_INCLUDE_OTHER_SCOPES) is True
-        signature = (data.revision, mode, include, hidden)
+        signature = (data.revision, mode, include, hidden, domain.get(DATA_HIDDEN_LINKS))
         if data is not self.snapshot or signature != self.signature:
             linked = hidden_orders(domain.get(DATA_COORDINATORS, {}), hidden)
             self._index(data, mode, include, hidden, set(linked))

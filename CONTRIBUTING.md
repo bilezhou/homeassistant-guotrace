@@ -62,6 +62,12 @@ GitHub 的文件列表显示最近一次提交的标题。按用途拆分提交�
 3. 构建脚本在 `dist/` 生成包含集成、蓝图、许可证及来源声明的 ZIP 和 SHA-256 文件。只将 `custom_components/guotrace/` 复制到 HA 对应目录。蓝图按需[单独导入](docs/automation.md)。
 4. 用隔离的测试实例验证安装、从旧版升级、重新认证和卸载。发布前请确认变更遵守 [GPL-3.0-only](LICENSE)，保留[项目来源](NOTICE.md)。
 
+## 发布说明和论坛排版
+
+GitHub 首页依次介绍功能、安装、使用和常见问题。首页只放常用入口，逐步操作、示例和排查放在 docs。新功能说明写明入口、默认行为、适用权限、验证方法和限制。涉及反馈时注明可选内容与隐私范围。
+
+论坛主帖保留示例图，依次介绍功能、安装与升级、常用场景、问题反馈、来源与支持。版本记录集中放在帖子最下方，按新到旧排列，最后一行链接到 CHANGELOG.md。发布前核对实际版本、图文和链接，确保示例不含个人资料。
+
 ## 设计与维护参考
 
 - [Home Assistant 配置选项](https://contributors.home-assistant.io/core/integrations/options-flow/)与[诊断数据规范](https://contributors.home-assistant.io/core/quality-scale/diagnostics/)用于核对配置重载和隐私处理。

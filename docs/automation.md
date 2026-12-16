@@ -161,6 +161,30 @@ data:
   message: "{{ parcel_message }}"
 ```
 
+## 离开驿站后刷新账号
+
+如果已经在 HA 设置好驿站区域和手机定位，可以在离开时刷新一次，减少回家播报旧数量的情况。
+
+1. 创建自动化，触发器选「区域」，选择自己的人员实体、驿站区域和「离开」。
+2. 添加延时 2 分钟，让平台有时间回传取件结果。
+3. 添加 [homeassistant.update_entity](https://www.home-assistant.io/integrations/homeassistant/) 动作，目标选择对应账号的「最近更新」传感器。每个账号选一个即可。下例可粘贴到新自动化的 YAML 编辑器。请替换示例中的人员、区域和传感器实体。
+
+```yaml
+alias: 裹迹 · 离开驿站后刷新账号
+triggers:
+  - trigger: zone
+    entity_id: person.example
+    zone: zone.example_station
+    event: leave
+actions:
+  - delay: "00:02:00"
+  - action: homeassistant.update_entity
+    target:
+      entity_id: sensor.example_guotrace_last_update
+```
+
+保存后运行一次动作，在「取件工具 → 同步记录」核对结果。该动作请求更新账号，平台未回传时数量可能暂时不变。请勿循环刷新。确认拿到包裹后，也可以由管理员在详情手动标记已取。
+
 ## 验证与排查
 
 <img src="../assets/guides/notify.png" width="600" alt="先试音箱或手机，再监听包裹变化事件，最后检查自动化运行轨迹">

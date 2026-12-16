@@ -9,10 +9,11 @@ from hashlib import sha256
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN
+from .const import DATA_COORDINATORS, DOMAIN
 from .models import Parcel
 
 DATA_VISIBILITY = "visibility"
+DATA_HIDDEN_LINKS = "hidden_shipment_links"
 EVENT_VISIBILITY = f"{DOMAIN}_visibility_changed"
 
 
@@ -33,6 +34,19 @@ def hidden_orders(coordinators, hidden: frozenset[str]) -> dict[str, str]:
         for parcel in coordinator.data.parcels
         if parcel.order_key in hidden
     }
+
+
+def sync_hidden_links(hass: HomeAssistant, *, explicit: bool = False) -> frozenset[str]:
+    """Notify existing sensors when another account gains or loses a hidden waybill."""
+    domain = hass.data[DOMAIN]
+    visibility = domain.get(DATA_VISIBILITY)
+    hidden = visibility.hidden if visibility else frozenset()
+    linked = frozenset(hidden_orders(domain.get(DATA_COORDINATORS, {}), hidden))
+    previous = domain.get(DATA_HIDDEN_LINKS, frozenset())
+    domain[DATA_HIDDEN_LINKS] = linked
+    if explicit or previous != linked:
+        hass.bus.async_fire(EVENT_VISIBILITY)
+    return linked
 
 
 class Visibility:

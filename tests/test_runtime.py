@@ -1936,6 +1936,13 @@ async def test_login_health_preserves_scope_and_recovers_after_failed_setup(runt
     domain[runtime.DATA_COORDINATORS][coord.entry.entry_id] = coord
     active = (await result())["accounts"][0]
     assert active["login"]["state"] == "success" and not active.get("reauth")
+    assert active["login"]["version"] == runtime.websocket.VERSION
+    coord.data.jd_order_state = "renderer_unavailable"
+    assert (await result())["accounts"][0]["login"]["order_state"] == "renderer_unavailable"
+    coord.data.jd_order_state = "private user text"
+    assert "order_state" not in (await result())["accounts"][0]["login"]
+    conn.user.is_admin = False
+    assert "login" not in (await result())["accounts"][0]
 
 
 @pytest.mark.asyncio
@@ -2062,3 +2069,49 @@ async def test_account_repair_does_not_duplicate_loaded_account_or_leak_flow(run
     result = conn.send_result.call_args.args[1]
     assert "login" not in result["accounts"][0] and "reauth" not in result["revision"]
     entries.flow.async_progress_by_handler.assert_called_once_with(runtime.DOMAIN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,exclude", [("counts", True), ("masked", True), ("full", True), ("full", False)])
+async def test_late_hidden_order_link_updates_peer_sensors(runtime, sensor_module, mode, exclude):
+    m, s = runtime.models, sensor_module
+    source, peer = order_coord(runtime, "jd"), order_coord(runtime, "pdd")
+    hass = source.hass
+    hass.bus = MagicMock()
+    peer.hass = hass
+    peer.entry.entry_id = "peer"
+    peer.entry.runtime_data = peer
+    peer.entry.options.update(parcel_attributes=mode, exclude_hidden=exclude)
+    hidden = SimpleNamespace(hidden=frozenset({"purchase"}))
+    domain = {s.DATA_VISIBILITY: hidden, s.DATA_COORDINATORS: {"example": source, "peer": peer}}
+    hass.data["guotrace"] = domain
+    p = m.Parcel("demo", "peer", "SAMPLE123456", canonical_status=m.ParcelStatus.READY_FOR_PICKUP,
+                 pickup_code="private")
+    peer.data = m.ParcelSnapshot("demo", "peer", [p], "2026-01-01T08:00:00Z")
+    peer.client.async_fetch_snapshot = AsyncMock()
+    entities = []
+    await s.async_setup_entry(hass, peer.entry, entities.extend)
+    sensors = {e.entity_description.key:e for e in entities}
+    ready = sensors["ready_for_pickup"]
+    assert ready.native_value == 1
+    assert ready.extra_state_attributes["parcel_attributes"] == mode
+    callback = hass.bus.async_listen.call_args.args[1]
+    hass.bus.async_fire.side_effect = lambda name,*args: callback(None) if name == s.EVENT_VISIBILITY else None
+    source.data = m.ParcelSnapshot("demo", "origin", [replace(p, order_key="purchase")], "2026-01-01T08:10:00Z")
+    source._emit_update_event()
+    ready.async_write_ha_state.assert_called_once()
+    assert ready.native_value == sensors["total"].native_value == (0 if exclude else 1)
+    assert "private" not in str(ready.extra_state_attributes)
+    if mode != "counts":
+        assert ready.extra_state_attributes["hidden_count"] == 1
+    source._emit_update_event()
+    ready.async_write_ha_state.assert_called_once()
+    source.data = replace(source.data, parcels=[])
+    source._emit_update_event()
+    assert ready.async_write_ha_state.call_count == 2 and ready.native_value == 1
+    source.data = replace(source.data, parcels=[replace(p, order_key="purchase")])
+    source._emit_update_event()
+    hass.config_entries = SimpleNamespace(async_unload_platforms=AsyncMock(return_value=True))
+    await runtime.async_unload_entry(hass, source.entry)
+    assert ready.async_write_ha_state.call_count == 4 and ready.native_value == 1
+    peer.client.async_fetch_snapshot.assert_not_awaited()

@@ -33,7 +33,6 @@ from .const import (
     CONF_COOKIE,
     CONF_DETAIL_LIMIT,
     CONF_PLATFORM,
-    DATA_COORDINATORS,
     DEFAULT_DETAIL_LIMIT,
     DEFAULT_PLATFORM,
     DOMAIN,
@@ -52,7 +51,7 @@ from .models import ParcelSnapshot, ParcelStatus
 from .providers import ParcelProvider, PinduoduoClient, create_provider_client
 from .supplement import PddSupplement, station_arrival
 from .organizer import DATA_ORGANIZER
-from .visibility import DATA_VISIBILITY, hidden_orders, shipment_key
+from .visibility import DATA_VISIBILITY, shipment_key, sync_hidden_links
 
 _LOGGER = logging.getLogger(__name__)
 _SUPPORTS_ENTRY = "config_entry" in signature(DataUpdateCoordinator.__init__).parameters
@@ -143,7 +142,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         visibility = domain.get(DATA_VISIBILITY)
         hidden = visibility.hidden if visibility else frozenset()
         if hidden:
-            hidden = hidden.union(hidden_orders(domain.get(DATA_COORDINATORS, {}), hidden))
+            hidden = hidden.union(sync_hidden_links(self.hass))
         desk = domain.get(DATA_ORGANIZER)
         if desk and desk.collected:
             hidden = hidden.union(shipment_key(p) for p in self.data.parcels
