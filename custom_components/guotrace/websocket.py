@@ -359,6 +359,11 @@ async def websocket_packages(
                 for parcel in visible
             )
             continue
+        if snapshot.platform == "pdd" and not stale:
+            if snapshot.pdd_recent_state in ("success", "partial", "station_only"):
+                health["pdd_recent_state"] = snapshot.pdd_recent_state
+            if snapshot.pdd_history_state in ("running", "complete", "retry", "unsupported", "verify", "skipped"):
+                health["pdd_history_state"] = snapshot.pdd_history_state
         account_rows.append(
             {
                 **health,

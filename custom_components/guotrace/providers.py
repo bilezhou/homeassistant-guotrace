@@ -615,13 +615,16 @@ class PinduoduoClient(BaseProvider):
         }
         warning = ""
         if state == "unsupported":
-            warning = "此环境没有可用的 Chromium，拼多多仅显示订单首屏。"
+            warning = "当前 HA 环境无法使用 Chromium 翻页，拼多多仍可读取近期订单。"
         elif state in ("login", "check", "mismatch", "redirect"):
+            state = "verify"
             warning = "拼多多未能确认历史订单页账号，请在官网核对登录和验证状态。"
         elif state not in ("running", "complete"):
+            state = "retry"
             warning = "拼多多历史订单加载中断，保留已读取的记录，稍后重试。"
         return replace(
             fresh, parcels=parcels, untracked_orders=untracked, order_summary=summary,
+            pdd_history_state=state,
             partial=fresh.partial or bool(warning),
             warning=" ".join(filter(None, (fresh.warning, warning))),
         )
@@ -1153,6 +1156,11 @@ class PinduoduoClient(BaseProvider):
         self._lookups = lookups
         self._awaiting = awaiting
         self._recent = self._index_orders(recent, account_name)
+        # Capture the foreground result before a later history warning changes partial.
+        snapshot.pdd_recent_state = (
+            "station_only" if not self._uid else "partial" if snapshot.partial else "success"
+        )
+        snapshot.pdd_history_state = "skipped" if not complete_front else ""
         self._recent_ok = complete_front
         self.needs_history = complete_front and more
         if complete_front and not more:

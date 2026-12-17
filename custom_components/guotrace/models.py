@@ -645,6 +645,8 @@ class ParcelSnapshot:
     stale: bool = False
     jd_order_state: str = ""
     jd_read_source: str = ""
+    pdd_recent_state: str = ""
+    pdd_history_state: str = ""
 
     @property
     def counts(self) -> dict[str, int]:

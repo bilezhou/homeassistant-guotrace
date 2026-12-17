@@ -1566,6 +1566,50 @@ test("optional feedback is an allowlist for one account without raw strings or c
   assert.equal(c._feedbackLog(sample),"");
 });
 
+test("PDD account health and single-account feedback separate current sync from history",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full",show_tools:true});
+  c._hass={user:{is_admin:true},config:{version:"2026.2.3"}};
+  const a={platform:"pdd",entry_id:"e",account_name:"private-name",warning:"private-message",
+    login:{state:"success"},pdd_recent_state:"success",partial:true,
+    sync_log:[{outcome:"success",duration_ms:76,interval:15,total:137,tickets:52}],
+    order_summary:{visible:193,history_pages:17,without_tracking:74}};
+  c._payload={accounts:[a],packages:[]};
+  c._activeAccount="all";
+  for(const [state,label] of [
+    ["running","读取中"],["complete","已读完"],["retry","中断，待重试"],
+    ["unsupported","当前 HA 环境不支持翻页（需 Chromium）"],["verify","需核对官网登录"],["skipped","未读取"]
+  ]){
+    a.pdd_history_state=state;
+    const line="近期同步：成功 · 历史订单："+label;
+    assert.ok(c._tools([a]).includes(line));
+    assert.ok(c._syncPanel().includes(line));
+    for(const counts of [false,true]){
+      const report=c._feedbackLog(a,counts);
+      assert.equal(report.split("\n").filter(x=>x===line).length,1);
+      assert.doesNotMatch(report,/private|193|17 页|74 笔/);
+      assert.equal(report.includes("137 / 52"),counts);
+    }
+  }
+  const update=overrides=>c._feedbackLog({...a,...overrides});
+  assert.match(update({pdd_recent_state:"station_only"}),/近期同步：仅查驿站 · 历史订单：未读取/);
+  assert.match(update({pdd_recent_state:"partial"}),/近期同步：部分成功/);
+  assert.match(update({stale:true,pdd_history_state:"complete"}),/近期同步：同步失败，保留上次结果 · 历史订单：状态未知/);
+  assert.match(update({reauth:true}),/需重新登录 · 历史订单：状态未知/);
+  assert.match(update({unavailable:true}),/等待首次同步 · 历史订单：状态未知/);
+  assert.doesNotMatch(update({platform:"jd"}),/近期同步|历史订单/);
+  const bad={...a,pdd_recent_state:"<script>private",pdd_history_state:"constructor"};
+  assert.match(c._feedbackLog(bad),/近期同步：状态未知 · 历史订单：状态未知/);
+  assert.doesNotMatch(c._tools([bad]),/script|constructor/);
+  delete a.pdd_recent_state;
+  delete a.pdd_history_state;
+  assert.match(c._feedbackLog(a),/近期同步：状态未知 · 历史订单：状态未知/);
+  a.order_summary.history_loading=1;
+  assert.match(c._feedbackLog(a),/历史订单：读取中/);
+  a.order_summary={history_complete:1};
+  assert.match(c._feedbackLog(a),/历史订单：已读完/);
+});
+
 test("feedback only toggles the preview and offers manual copy on insecure connections",async()=>{
   const c=freshCard();
   c.setConfig({display_mode:"full"});

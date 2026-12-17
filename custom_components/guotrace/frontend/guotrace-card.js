@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.3";
+const CARD_VERSION = "0.11.4";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -221,6 +221,28 @@ function timestamp(value) {
   }
   const parsed = Date.parse(String(value));
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+const PDD_RECENT_LABELS = new Map([["success","成功"], ["partial","部分成功"], ["station_only","仅查驿站"]]);
+const PDD_HISTORY_LABELS = new Map([
+  ["running","读取中"], ["complete","已读完"], ["retry","中断，待重试"],
+  ["unsupported","当前 HA 环境不支持翻页（需 Chromium）"],
+  ["verify","需核对官网登录"], ["skipped","未读取"],
+]);
+
+// Shared by the account list and both report variants. Only fixed labels can enter a report.
+function pddSyncText(account) {
+  if (account.platform !== "pdd") return "";
+  if (account.reauth || account.unavailable || account.stale) {
+    const reason = account.login?.state === "verify" ? "需官网验证" : account.reauth ? "需重新登录" :
+      account.unavailable ? "等待首次同步" : "同步失败，保留上次结果";
+    return `近期同步：${reason} · 历史订单：状态未知`;
+  }
+  const summary = account.order_summary || {};
+  // Older servers only supplied progress flags. Zero pages does not explain why reading stopped.
+  const progress = account.pdd_history_state ??
+    (summary.history_loading === 1 ? "running" : summary.history_complete === 1 ? "complete" : "");
+  return `近期同步：${PDD_RECENT_LABELS.get(account.pdd_recent_state) || "状态未知"} · 历史订单：${PDD_HISTORY_LABELS.get(progress) || "状态未知"}`;
 }
 
 const dateFormats = new Map();
@@ -1681,11 +1703,13 @@ class GuoTraceCard extends HTMLElement {
     const health = selected.map(a => {
       const label = a.login?.state==="verify" ? "需官网验证" : a.reauth ? "需重新登录" : a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
       const summary = a.order_summary || {};
-      const history = summary.history_loading ? " · 正在后台读取历史订单…" :
-        summary.history_pages ? ` · 已读取 ${Number(summary.visible)} 笔订单（${Number(summary.history_pages)} 页${summary.history_complete ? "" : "，未读完"}）` : "";
+      const sync = pddSyncText(a);
+      const history = summary.history_loading ? (sync ? "" : " · 正在后台读取历史订单…") :
+        summary.history_pages && !a.stale ? ` · 已读取 ${Number(summary.visible)} 笔订单（${Number(summary.history_pages)} 页${summary.history_complete ? "" : "，未读完"}）` : "";
       const extra = history + (summary.without_tracking ? ` · ${Number(summary.without_tracking)} 笔无运单号` : "");
       const updated = a.updated_at ? formatDateTime(a.updated_at) : "等待同步";
-      return `<li><strong>${escapeHTML(this._accountLabel(a))}</strong><span>${label} · ${escapeHTML(updated)}${extra}</span></li>`;
+      const detail = sync ? `<span class="pdd-sync">${escapeHTML(sync)}</span>` : "";
+      return `<li><strong>${escapeHTML(this._accountLabel(a))}</strong><span>${label} · ${escapeHTML(updated)}${extra}</span>${detail}</li>`;
     }).join("");
     return `<div class="tools">
       <input type="search" class="search" aria-label="搜索包裹" autocomplete="off" placeholder="搜索商品${this._notesEnabled ? "、备注" : ""}、快递公司${this._config.show_tracking ? "或单号尾号" : ""}" value="${escapeHTML(this._query)}">
@@ -2313,6 +2337,7 @@ class GuoTraceCard extends HTMLElement {
       `集成 ${version(login.version)} · 卡片 ${CARD_VERSION} · HA ${version(this._hass.config?.version)}`,
       `平台 ${platform} · 同步 ${code(login.state, outcomes)}`,
     ];
+    if (platform === "pdd") lines.push(pddSyncText(account));
     if (platform === "jd") {
       const reason = code(login.order_state, ["international_redirect","list_incomplete","renderer_unavailable","page_unreadable",
         "mobile_no_waybill","no_waybill","orders","empty","partial","verification"]);
@@ -3608,6 +3633,7 @@ class GuoTraceCard extends HTMLElement {
       .health ul { margin:6px 0; padding:0; }
       .health li { display:flex; flex-wrap:wrap; justify-content:space-between; padding:6px; gap:6px; font-size:13px; overflow-wrap:anywhere; }
       .health li span { color:var(--gt-muted); }
+      .health .pdd-sync { flex-basis:100%; line-height:1.5; }
       .reason, .muted { margin:5px 0; font-size:13px; }
       .parcel-detail { width:min(640px,94vw); max-width:94vw; max-height:86dvh; overflow:auto; overscroll-behavior:contain; padding:0 16px 16px; background:var(--gt-surface); color:var(--primary-text-color); border:1px solid var(--gt-border); border-radius:20px; --gt-title-lines:20; --gt-event-lines:50; --gt-font-scale:1; --gt-image-size:76px; }
       .manage-bar { display:flex; flex-wrap:wrap; gap:6px; padding:0 var(--gt-card-padding) 8px; }

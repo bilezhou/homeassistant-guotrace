@@ -1370,7 +1370,9 @@ async def test_history_is_background_distinct_and_per_account(runtime, monkeypat
     await coord.async_config_entry_first_refresh()
     assert coord.data.order_summary["history_loading"] == 1
     assert coord.data.order_summary["pending"] == 1
+    assert (coord.data.pdd_recent_state, coord.data.pdd_history_state) == ("success", "running")
     await coord._history_task
+    assert (coord.data.pdd_recent_state, coord.data.pdd_history_state) == ("success", "complete")
     assert coord.data.order_summary == {
         "visible": 171, "pending": 1, "without_tracking": 11,
         "history_pages": 18, "history_complete": 1, "history_loading": 0,
@@ -1443,6 +1445,76 @@ async def test_jd_transient_preserves_time_but_never_extends_or_hides_reauth(run
     with pytest.raises(PermissionError):
         await coord._async_update_data()
     assert coord._jd_valid_until == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("result", "expected"), [
+    ("unsupported", "unsupported"), ("unavailable", "retry"), ("interrupted", "retry"),
+    ("repeated", "retry"), ("login", "verify"), ("check", "verify"), ("redirect", "verify"),
+    ("mismatch", "verify"), ("private exception", "retry"),
+])
+async def test_pdd_history_status_survives_background_update_without_extra_reads(runtime, monkeypatch, result, expected):
+    coord = order_coord(runtime, "pdd")
+    client = coord.client
+    client._call = AsyncMock(return_value={"success": True, "result": {"count": 0}})
+    rows = [{"orderSn": str(i), "orderStatusPrompt": "已取消"} for i in range(10)]
+    client._orders = AsyncMock(side_effect=[[], [], rows])
+    worker = MagicMock(return_value={"state": result})
+    monkeypatch.setattr(runtime.providers, "_render_orders", worker)
+    await coord.async_config_entry_first_refresh()
+    before = coord.data
+    await coord._history_task
+    assert not before.partial and coord.data.partial
+    assert before.counts == coord.data.counts
+    assert (coord.data.pdd_recent_state, coord.data.pdd_history_state) == ("success", expected)
+    assert "private" not in coord.data.warning
+    assert client._orders.await_count == 3
+    worker.assert_called_once()
+    coord._stop_lookups()
+
+
+@pytest.mark.asyncio
+async def test_pdd_status_first_page_only_missing_recent_and_station_only(runtime):
+    coord = order_coord(runtime, "pdd")
+    client = coord.client
+    client._call = AsyncMock(return_value={"success": True, "result": {"count": 0}})
+    client._orders = AsyncMock(side_effect=[[], [], [], [], [], runtime.providers.CainiaoError("private")])
+    first = await coord._async_update_data()
+    assert (first.pdd_recent_state, first.pdd_history_state) == ("success", "complete")
+    partial = await coord._async_update_data()
+    assert (partial.pdd_recent_state, partial.pdd_history_state) == ("partial", "skipped")
+    client._uid = None
+    station = await coord._async_update_data()
+    assert (station.pdd_recent_state, station.pdd_history_state) == ("station_only", "skipped")
+    assert client._orders.await_count == 6
+    assert coord._history_task is None
+    coord._stop_lookups()
+
+
+@pytest.mark.asyncio
+async def test_pdd_status_is_scoped_sanitized_and_excluded_from_summary(runtime):
+    accounts = {}
+    for key in ("current", "old", "bad", "other"):
+        snap = snapshot(runtime, key)
+        snap.platform = "jd" if key == "other" else "pdd"
+        snap.pdd_recent_state = "unexpected-secret" if key == "bad" else "success"
+        snap.pdd_history_state = "unexpected-secret" if key == "bad" else "unsupported"
+        accounts[key] = SimpleNamespace(data=snap, last_update_success=key != "old")
+    hass = SimpleNamespace(data={runtime.DOMAIN: {runtime.DATA_COORDINATORS: accounts}})
+    conn = MagicMock()
+    conn.user.is_admin = False
+    await runtime.websocket.websocket_packages(hass, conn, {"id": 1})
+    full = conn.send_result.call_args.args[1]
+    rows = {a["entry_id"]: a for a in full["accounts"]}
+    assert rows["current"]["pdd_recent_state"] == "success"
+    assert rows["current"]["pdd_history_state"] == "unsupported"
+    assert "unexpected-secret" not in json.dumps(full)
+    for key in ("old", "bad", "other"):
+        assert "pdd_history_state" not in rows[key] and "pdd_recent_state" not in rows[key]
+    await runtime.websocket.websocket_packages(hass, conn, {"id": 2, "summary_only": True})
+    summary = conn.send_result.call_args.args[1]
+    assert summary["counts"] == full["counts"]
+    assert "pdd_" not in json.dumps(summary)
 
 
 @pytest.mark.asyncio
