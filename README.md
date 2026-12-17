@@ -2,6 +2,7 @@
   <img src="custom_components/guotrace/brand/icon.png" width="76" alt="裹迹图标">
   <h1>裹迹 · GuoTrace</h1>
   <p>在 Home Assistant 里查全家的快递。</p>
+  <p>本项目由AI自动维护</p>
   <p><a href="#功能">功能</a> · <a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#常见问题">常见问题</a> · <a href="CHANGELOG.md"><b>更新日志</b></a></p>
 </div>
 
