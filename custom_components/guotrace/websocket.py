@@ -185,13 +185,15 @@ def _attach_logins(hass, rows, restrict, revision_parts):
                 info["state"] = "auth"
         coordinator = hass.data[DOMAIN].get(DATA_COORDINATORS, {}).get(key)
         order_state = getattr(getattr(coordinator, "data", None), "jd_order_state", None)
+        if platform == "jd" and entry.data.get("jd_hk_cookie"):
+            info["hk_list"] = True
         if platform == "jd" and order_state in (
             "international_redirect", "list_incomplete", "renderer_unavailable", "page_unreadable", "mobile_no_waybill",
-            "no_waybill", "orders", "empty", "partial", "verification",
+            "no_waybill", "orders", "empty", "partial", "verification", "hk_incomplete",
         ):
             info["order_state"] = order_state
         source = getattr(getattr(coordinator, "data", None), "jd_read_source", None)
-        if platform == "jd" and source in ("desktop", "mobile", "desktop_backup", "mobile_backup"):
+        if platform == "jd" and source in ("desktop", "mobile", "desktop_backup", "mobile_backup", "hk_desktop"):
             info["read_source"] = source
         paused = entry.data.get("jd_paused") if platform == "jd" else None
         if paused in ("verify", "auth"):

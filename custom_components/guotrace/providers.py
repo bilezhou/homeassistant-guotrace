@@ -73,7 +73,7 @@ from .models import (
     COMPLETED_STATUSES, Parcel, ParcelSnapshot, ParcelStatus, TrackingEvent,
     _parse_event_time, newest_event, normalize_status,
 )
-from .web_login import LOGIN_PAGES, SessionImportError
+from .web_login import LOGIN_PAGES, SessionImportError, validate_jd_hk_pair
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1777,6 +1777,7 @@ class JdInternationalRedirect(CainiaoError):
     """The domestic order page redirected to the separate JD international site."""
 
     domestic_fallback = False
+    hk_list_redirect = False
 
 
 class _JdExpired(CainiaoAuthError):
@@ -1801,6 +1802,11 @@ class WebOrderClient(BaseProvider):
             raise CainiaoAuthError("京东登录信息不完整")
         self.account_hint = "京东账号"
         self._backup = data.get("jd_backup_cookie") or ""
+        self._hk_list = data.get("jd_hk_cookie") or ""
+        if self._hk_list:
+            if self._backup:
+                raise SessionImportError("jd_hk_pair")
+            validate_jd_hk_pair(self._cookie, self._hk_list)
         self._backup_changed = False
         self._read_backup = False
         self.switched = False
@@ -1992,6 +1998,10 @@ class WebOrderClient(BaseProvider):
                         error.domestic_fallback = target.path in {
                             "", "/", "/center/list.action", "/order/orderlist_jdm.shtml",
                         }
+                        error.hk_list_redirect = (
+                            not self._mobile and target.hostname == "order.jd.hk"
+                            and target.path == "/center/list.action"
+                        )
                         raise error
                     if target.hostname in {"passport.jd.com", "plogin.m.jd.com"}:
                         raise _JdExpired("京东会话过期")
@@ -2114,8 +2124,12 @@ class WebOrderClient(BaseProvider):
 
     async def async_validate(self) -> ProviderValidation:
         self._read_backup = False
-        await self._read_orders(provider_name(self.platform) + "账号", 0, validating=True)
+        checked = await self._read_orders(provider_name(self.platform) + "账号", 0, validating=True)
         credentials = self.credential_updates
+        if self._hk_list:
+            if checked.jd_read_source != "hk_desktop" or not checked.parcels:
+                raise SessionImportError("jd_hk_unconfirmed")
+            credentials["jd_hk_cookie"] = self._hk_list
         if self._backup:
             credentials["jd_backup_cookie"] = self._backup
         if self._backup and not self._read_backup:
@@ -2160,6 +2174,36 @@ class WebOrderClient(BaseProvider):
     def _alternate(self):
         return WebOrderClient(self._session, self.platform, {CONF_COOKIE: self._backup})
 
+    async def _read_hk_details(self, name: str, limit: int, validating: bool) -> ParcelSnapshot:
+        """Only a separately authorized desktop pair can access the HK order list."""
+        limit = 3 if validating else min(3, max(0, limit))
+        opts = {"site": "hk_desktop", "limit": limit, "cookies": parse_cookie_header(self._cookie),
+                "hk_list": parse_cookie_header(self._hk_list)}
+        result = await asyncio.to_thread(_render_orders, "jd", opts) if limit else {}
+        state = result.get("state")
+        if state == "check":
+            raise CainiaoVerificationRequired("请在京东官网完成验证")
+        if state == "limited":
+            raise CainiaoRateLimitError("京东访问频繁，请稍后再试")
+        if state == "login":
+            raise CainiaoAuthError("请检查京东香港站订单列表和国内详情页的登录状态")
+        snapshot = self._rendered_snapshot(result, name) if state == "orders" else None
+        if not snapshot or not snapshot.parcels:
+            unsupported = state == "unsupported"
+            if validating:
+                raise SessionImportError("jd_hk_renderer" if unsupported else "jd_hk_unconfirmed")
+            snapshot = _snapshot(self.platform, self.account_id, name, [], partial=True,
+                                 warning="香港站需要可用的 Chromium 渲染环境。" if unsupported else
+                                 "香港站未核实到运单，数量未知。请检查详情读取上限和官网订单详情。")
+            snapshot.jd_order_state = "renderer_unavailable" if unsupported else "hk_incomplete"
+            return snapshot
+        # The bounded scan cannot establish full account coverage.
+        snapshot.partial = True
+        snapshot.jd_order_state = "partial"
+        snapshot.jd_read_source = "hk_desktop"
+        snapshot.warning = f"香港站实验读取，每次最多核对 {limit} 笔详情，仅显示已核实的运单。"
+        return snapshot
+
     async def _standby_orders(self, account_name: str, detail_limit: int) -> ParcelSnapshot | None:
         """Read the same account through a separately authorized domestic session once."""
         if not self._backup:
@@ -2191,6 +2235,8 @@ class WebOrderClient(BaseProvider):
             async with asyncio.timeout(15):
                 parcels, candidate = await self._fetch(account_name)
         except JdInternationalRedirect as err:
+            if self._hk_list and err.hk_list_redirect and not activating:
+                return await self._read_hk_details(account_name, detail_limit, validating)
             if err.domestic_fallback and not activating:
                 recovered = await self._standby_orders(account_name, detail_limit if not validating else 2)
                 if recovered is not None:

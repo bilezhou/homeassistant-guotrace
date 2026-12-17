@@ -4,6 +4,7 @@ The site loads orders after the static HTML. A fresh, sandboxed browser reads
 the visible page. There are no browser profiles to import or network listeners.
 Only the caller's selected JD session is used. No browser cookies are exported.
 """
+import re
 import time
 
 
@@ -59,21 +60,53 @@ _DETAILS = r"""(() => {
     if(location.protocol!=="https:" || location.port ||
        !["details.jd.com","trade.m.jd.com"].includes(location.hostname))return null;
     const text=document.body?.innerText||"";
-    if(/验证身份|请完成安全验证|请拖动滑块/.test(text))return {check:true};
+    if(/操作过于频繁|访问过于频繁|请求过于频繁/.test(text)) return {limited:true};
+    if(/验证身份|请完成安全验证|请先完成验证|请拖动滑块|访问受限|账号存在风险|安全校验/.test(text) ||
+       /verify|risk|challenge|captcha|safecheck/i.test(location.pathname))return {check:true};
     if(!/订单跟踪|订单信息|物流详情|物流信息|订单详情/.test(text))return null;
     const codes=Array.from(text.matchAll(/(?:物流单号|运单号码?|快递单号|运单编号|配送单号|货运单号)\s*[:：]?\s*([A-Za-z0-9-]{8,48})(?![A-Za-z0-9*＊-])/g),m=>m[1]);
     const carrier=["京东物流","京东快递","顺丰速运","顺丰快递","中通快递","圆通速递","申通快递","韵达快递","极兔速递","邮政快递","德邦快递"].find(v=>text.includes(v)) || "";
     const traces=[];
-    // Only read individually dated logistics rows. Never assign one order's
-    // progress to multiple shipments or include arbitrary page text.
+    // Date headings can be shared by consecutive rows within one shipment.
     if (new Set(codes).size === 1) {
         const selectors = ['.track-list li', '#track-list li', '.track-rcol li',
             '[class*="trackList"] li', '[class*="logisticsTrack"] li', '.track-list tr', '.logistics-list li', '.track-item'];
+        const clean=el=>(el?.innerText||"").replace(/\s+/g," ").trim();
+        const validDay=s=>{
+            const parts=s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s*(?:星期|周)[一二三四五六日天])?$/);
+            if(!parts) return "";
+            const [y,m,d]=parts.slice(1).map(Number);
+            const dt=new Date(Date.UTC(y,m-1,d));
+            return y>=2000 && y<=2100 && dt.getUTCMonth()===m-1 && dt.getUTCDate()===d
+                ? dt.toISOString().slice(0,10) : "";
+        };
+        let previous=null, day="";
         for (const el of document.querySelectorAll(selectors.join(","))) {
-            const row=(el.innerText||"").replace(/\s+/g," ").trim();
-            const match=row.match(/^(\d{4}[-/]\d{1,2}[-/]\d{1,2})\s*(?:星期[一二三四五六日]\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s+(.{2,500})$/);
-            if (!match || !/快递|配送|签收|包裹|揽收|派送|取件|分拣|运送|到达|发出|出库/.test(match[3])) continue;
-            traces.push({time:match[1]+" "+match[2], text:match[3]});
+            if(!el.getClientRects().length) { previous=null; day=""; continue; }
+            if(previous!==el.previousElementSibling || !previous || previous.parentElement!==el.parentElement) day="";
+            previous=el;
+            const dateNode=el.querySelector(".date");
+            const stamp=clean(el.querySelector(".time"));
+            const detail=clean(el.querySelector(".txt"));
+            let clock, message;
+            if (el.matches(".track-list li, #track-list li") && stamp && detail) {
+                const date=clean(dateNode);
+                if(date) day=validDay(date);
+                else if(/^\d{1,4}[-/年月]/.test(clean(el))) day="";
+                const status=clean(el.querySelector(".stress-txt"));
+                clock=stamp;
+                message=status && !detail.startsWith(status) ? status+" "+detail : detail;
+            } else {
+                const match=clean(el).match(/^(\d{4}[-/]\d{1,2}[-/]\d{1,2})\s*(?:(?:星期|周)[一二三四五六日天]\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s+(.{2,500})$/);
+                day=match ? validDay(match[1]) : "";
+                if(!match) continue;
+                clock=match[2]; message=match[3];
+            }
+            if (!day || !/^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(clock)) { day=""; continue; }
+            if (message.length>500 || !/快递|配送|签收|包裹|揽收|派送|取件|分拣|运送|运输|到达|发出|出库|入库|转运|妥投|已取|仓库处理/.test(message)) continue;
+            const city=message.match(/(?:^|\s)[【[]([\u4e00-\u9fa5]{2,10}(?:市|州|地区|盟))[】\]]/);
+            traces.push({time:day+" "+clock.replace(/^(\d):/,"0$1:"),
+                         text:message,...(city?{location:city[1]}:{})});
             if (traces.length >= 100) break;
         }
     }
@@ -100,7 +133,8 @@ def _details(page, index):
                 const u=new URL(el.href);
                 if (u.protocol!=="https:" || u.username || u.password || u.port) continue;
                 const expected={"order.jd.com":"details.jd.com","trade.m.jd.com":"trade.m.jd.com"};
-                if(u.hostname!==expected[location.hostname] || !/orderdetail|orderdetails|ordertrack|logistic|order_tracking|order_detail/i.test(u.pathname))continue;
+                if(u.hostname!==expected[location.hostname] || !(/orderdetail|orderdetails|ordertrack|logistic|order_tracking|order_detail/i.test(u.pathname)
+                   || (u.hostname==="details.jd.com" && u.pathname==="/normal/item.action")))continue;
                 window.open(u.href,"_blank","noopener");return true;
             }
             const el=card.querySelector('[class*="detailLink-"]');
@@ -125,7 +159,7 @@ def _details(page, index):
         for _ in range(7):
             time.sleep(.5)
             result = page.view(_DETAILS)
-            if result:
+            if result and (result.get("codes") or result.get("check") or result.get("limited")):
                 return result
         return {}
     finally:
@@ -171,6 +205,8 @@ def read_orders(page, limit):
             detail = _details(page, row["i"])
         except (RuntimeError, TimeoutError, KeyError):
             break
+        if detail.get("limited"):
+            return {"state":"limited"}
         if detail.get("check"):
             last["details_blocked"] = True
             break
@@ -183,6 +219,119 @@ def read_orders(page, limit):
     return last
 
 
+# Each stage reads only public, visible elements of the user's signed-in page.
+# Never copy page state, execute a link from a row, or expose an order ID to HA.
+_HK_LIST = r"""(() => {
+    if(location.href==="about:blank" || document.readyState==="loading") return {state:"loading"};
+    const text=document.body?.innerText||"";
+    if(/操作过于频繁|访问过于频繁|请求过于频繁/.test(text)) return {state:"limited"};
+    if(/验证身份|安全验证|请先完成验证|请拖动滑块|访问受限|账号存在风险|安全校验/.test(text)
+       || /verify|risk|challenge|captcha|safecheck/i.test(location.pathname)) return {state:"check"};
+    if(/^(?:passport|plogin)\.jd\.(?:com|hk)$/.test(location.hostname) ||
+       /请(?:先|重新)?登录后查看订单|登录状态已失效/.test(text)) return {state:"login"};
+    if(location.origin!=="https://order.jd.hk" || location.pathname!=="/center/list.action")
+        return {state:"unavailable"};
+    const ids=new Map();
+    for(const a of document.querySelectorAll("a[href], [data-href]")) {
+        if(!a.getClientRects().length) continue;
+        let u;
+        try { u=new URL(a.href || a.dataset.href,location.origin); } catch { continue; }
+        if(u.origin!=="https://details.jd.com" || u.username || u.password ||
+           u.pathname!=="/normal/item.action") continue;
+        const keys=[...u.searchParams].filter(([k])=>k.toLowerCase()==="orderid");
+        if(keys.length!==1 || !/^[0-9]{6,24}$/.test(keys[0][1])) continue;
+        const id=keys[0][1];
+        const label=(a.innerText||"").replace(/\s+/g,"");
+        if(!/^(?:订单详情|查看订单|查看详情|查看物流|物流详情|訂單詳情|訂單詳細)$/.test(label)
+           && label.replace(/^(订单编号|订单号|訂單編號|訂單號)[:：]?/,"")!==id) continue;
+        const row=a.closest("tbody[id],.order-item,.order-card,[class*='orderItem'],[class*='order-card']");
+        const hint=row?.innerText||"";
+        if(/交易关闭|已取消|待付款/.test(hint)) continue;
+        if(!ids.has(id)) ids.set(id,/待收货|等待收货|已发货|运输中|派送中/.test(hint)?0:1);
+        if(ids.size===40) break;
+    }
+    return ids.size ? {state:"links", ids:[...ids].sort((a,b)=>a[1]-b[1]).map(a=>a[0])}
+                    : {state:"loading"};
+})()"""
+
+
+_VERIFIED_DETAIL = r"""(() => {
+    if(location.href==="about:blank" || document.readyState==="loading")return {state:"loading"};
+    const text=document.body?.innerText||"";
+    if(/操作过于频繁|访问过于频繁|请求过于频繁/.test(text))return {state:"limited"};
+    if(/安全验证|请先完成验证|请拖动滑块|访问受限|账号存在风险|安全校验/.test(text) ||
+       /verify|risk|challenge|captcha|safecheck/i.test(location.pathname))return {state:"check"};
+    if(/^(?:passport|plogin)\.jd\.(?:com|hk)$/.test(location.hostname) ||
+        /请(?:先|重新)?登录后查看订单|登录状态已失效/.test(text))return {state:"login"};
+    if(location.origin!=="https://details.jd.com" || location.pathname!=="/normal/item.action")
+        return {state:"unavailable"};
+    const expected="__ORDER__";
+    const visible=new Set(Array.from(text.matchAll(/(?:订单编号|订单号码?|訂單編號|訂單號)\s*[:：]?\s*(\d{6,24})(?!\d)/g),m=>m[1]));
+    if(visible.size!==1 || !visible.has(expected)) return {state:"loading"};
+    const result=__DETAIL_READER__;
+    if(result?.check)return {state:"check"};
+    if(!result?.codes?.length) return {state:"loading"};
+    const field=selector=>Array.from(document.querySelectorAll(selector))
+                    .find(el=>el.getClientRects().length);
+    const title=field(".goods-name,.p-name,.sku-name,.item-name,.product-name")?.innerText||"";
+    const image=field(".goods-img img,.p-img img,.sku-img img")?.src||"";
+    const status=field(".order-status,.state-txt,.orderStatus")?.innerText||"";
+    return {state:"orders",row:{...result,title:title.trim().slice(0,160),
+        image:/^https:\/\/img\d+\.360buyimg\.com\//.test(image)?image.slice(0,1000):"",
+        status:status.trim().slice(0,32)}};
+})()""".replace("__DETAIL_READER__", _DETAILS)
+
+
+def _jd_page_result(page, script, attempts):
+    """Wait for a stable rendered row, including delayed logistics blocks."""
+    previous = None
+    for _ in range(attempts):
+        if page.deadline - time.monotonic() < 2:
+            break
+        time.sleep(.5)
+        view = page.view(script)
+        if not view or view.get("state") == "loading":
+            previous = None
+            continue
+        if view.get("state") not in {"links", "orders"} or view == previous:
+            return view
+        previous = view
+    return {"state": "incomplete"}
+
+
+def read_hk_orders(page, options):
+    """Use the separate HK list only to locate a user's own domestic details."""
+    limit = min(3, max(0, options["limit"]))
+    if not limit or not options.get("hk_list") or not options.get("cookies"):
+        return {"state": "incomplete"}
+    context = page.open_jd_isolated("order.jd.hk", options["hk_list"])
+    try:
+        page.command("Page.navigate", url="https://order.jd.hk/center/list.action")
+        listing = _jd_page_result(page, _HK_LIST, 20)
+    finally:
+        page.discard_jd_context(context)
+    if listing.get("state") != "links":
+        return {"state": listing.get("state", "incomplete")}
+    ids = list(dict.fromkeys(k for k in listing["ids"] if isinstance(k, str) and re.fullmatch(r"[0-9]{6,24}", k)))
+    rows = []
+    for key in ids[:limit]:
+        if page.deadline - time.monotonic() < 6:
+            break
+        context = page.open_jd_isolated("details.jd.com", options["cookies"])
+        try:
+            page.command("Page.navigate", url="https://details.jd.com/normal/item.action?orderid=" + key)
+            detail = _jd_page_result(page, _VERIFIED_DETAIL.replace("__ORDER__", key), 15)
+        finally:
+            page.discard_jd_context(context)
+        if detail["state"] in {"check", "limited", "login"}:
+            return {"state": detail["state"]}
+        if detail["state"] == "orders":
+            rows.append(detail["row"])
+    return {"state": "orders", "rows": rows} if rows else {"state": "incomplete"}
+
+
 def read_site(page, options):
+    if options.get("site") == "hk_desktop":
+        return read_hk_orders(page, options)
     page.open_jd(options["cookies"], options.get("site", "desktop"))
     return read_orders(page, options["limit"])

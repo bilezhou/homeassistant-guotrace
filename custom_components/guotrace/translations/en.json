@@ -21,14 +21,16 @@
           "phone_numbers": "Xiaomi bound phone numbers (optional)",
           "use_experimental_qr": "Try QR sign-in (experimental)",
           "use_web_login": "Show import examples (optional)",
-          "jd_backup_cookie": "JD alternate session (optional)"
+          "jd_backup_cookie": "JD alternate session (optional)",
+          "jd_hk_request": "JD HK desktop list request (optional experiment)"
         },
         "data_description": {
           "cookie": "Paste a full value or Cookie header. Filled credentials take priority. No switch is required.",
           "use_experimental_qr": "Leave Cookie empty, enable this and submit. Switch back to Cookie if QR fails.",
           "use_web_login": "A single order-page cURL request also works above. For examples, leave the field empty, turn this on and submit.",
           "phone_numbers": "Enter only bound phone numbers, separated by commas.",
-          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate."
+          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate.",
+          "jd_hk_request": "Only if redirected to order.jd.hk. Use a mainland desktop session above, leave backup empty, and paste a single browser request with URL for the same account’s HK list. Leave empty to disable."
         }
       },
       "taobao_qr": {
@@ -62,14 +64,16 @@
           "phone_numbers": "Xiaomi bound phone numbers (optional)",
           "use_experimental_qr": "Try QR sign-in (experimental)",
           "use_web_login": "Show import examples (optional)",
-          "jd_backup_cookie": "JD alternate session (optional)"
+          "jd_backup_cookie": "JD alternate session (optional)",
+          "jd_hk_request": "JD HK desktop list request (optional experiment)"
         },
         "data_description": {
           "cookie": "Paste a full value or Cookie header. Filled credentials take priority. No switch is required.",
           "use_experimental_qr": "Leave Cookie empty, enable this and submit. Switch back to Cookie if QR fails.",
           "use_web_login": "A single order-page cURL request also works above. For examples, leave the field empty, turn this on and submit.",
           "phone_numbers": "Enter only bound phone numbers, separated by commas.",
-          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate."
+          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate.",
+          "jd_hk_request": "Only if redirected to order.jd.hk. Use a mainland desktop session above, leave backup empty, and paste a single browser request with URL for the same account’s HK list. Leave empty to disable."
         }
       },
       "reauth_fengchao": {
@@ -104,10 +108,12 @@
         "description": "**[Quick login · {login_site}]({login_url})**\n\n1. Sign in on a computer. Press F12 → Network and refresh the official page.\n2. {request_hint}\n3. Open Headers → Request Headers. Copy the entire Cookie value, paste it here and submit.\n\nUse only your trusted HA. Never share cookies, screenshots or requests.\n\n**Alternative** Right-click the order request → Copy → Copy as cURL and paste below. Parsed as text only. Never run it in a terminal. Example format is Cookie: name=value.",
         "data": {
           "cookie": "Orders request or Cookie (paste only)",
-          "jd_backup_cookie": "JD alternate session (optional)"
+          "jd_backup_cookie": "JD alternate session (optional)",
+          "jd_hk_request": "JD HK desktop list request (optional experiment)"
         },
         "data_description": {
-          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate."
+          "jd_backup_cookie": "Use desktop and mobile web for the same JD account, one per field. A redirect can use the other domestic session temporarily. Leaving this blank on reconfiguration clears the alternate.",
+          "jd_hk_request": "Only if redirected to order.jd.hk. Use a mainland desktop session above, leave backup empty, and paste a single browser request with URL for the same account’s HK list. Leave empty to disable."
         }
       }
     },
@@ -153,7 +159,10 @@
       "cookie_required": "Paste a Cookie or explicitly select the alternative sign-in method.",
       "pdd_station_unavailable": "The pickup service returned HTTP 424 and no orders could be verified. Check your orders using the link above, copy the complete Cookie or try later. Keep this entry.",
       "jd_backup_kind": "Choose the other type of JD session (one desktop and one mobile web).",
-      "jd_backup_invalid": "The alternate JD login could not be verified. Check it or clear the optional field."
+      "jd_backup_invalid": "The alternate JD login could not be verified. Check it or clear the optional field.",
+      "jd_hk_pair": "Use the mainland desktop login first and leave backup empty. Provide a separate request with its original Hong Kong order list URL.",
+      "jd_hk_unconfirmed": "Could not verify a shipment from the HK list. Check the desktop redirect and a visible order detail link with a waybill number. No changes saved.",
+      "jd_hk_renderer": "HK list access requires working Chromium in the Home Assistant runtime."
     },
     "abort": {
       "already_configured": "Already added. Use Reconfigure to renew it, or switch accounts on the official site before adding another.",

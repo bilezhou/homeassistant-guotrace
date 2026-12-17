@@ -88,6 +88,25 @@ class Page:
         result = self.command("Runtime.evaluate", expression=expression, returnByValue=True, userGesture=True)
         return result["result"].get("value")
 
+    def open_jd_isolated(self, host, cookies):
+        """Fresh context per origin. Host-only cookies never move between sites."""
+        if host not in {"order.jd.hk", "details.jd.com"}:
+            raise ValueError("Unexpected order site")
+        self.session = None
+        context = self.command("Target.createBrowserContext", disposeOnDetach=True)["browserContextId"]
+        target = self.command("Target.createTarget", url="about:blank", browserContextId=context)["targetId"]
+        self.session = self.command("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        self.command("Network.enable")
+        self.command("Network.setCookies", cookies=[
+            {"name": k, "value": v, "url": "https://" + host + "/", "path": "/", "secure": True}
+            for k, v in cookies.items() if v
+        ])
+        return context
+
+    def discard_jd_context(self, context):
+        self.session = None
+        self.command("Target.disposeBrowserContext", browserContextId=context)
+
     def close(self):
         self.session = None
         self.deadline = time.monotonic() + 1

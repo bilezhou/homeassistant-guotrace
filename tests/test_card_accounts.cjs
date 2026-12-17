@@ -1548,6 +1548,18 @@ test("login management shows recovery guidance without putting account data in e
 });
 
 
+test("JD optional list source is visible without leaking pasted request fields",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full"});
+  c._hass={user:{is_admin:true},config:{version:"2026.2.3"}};
+  const login={kind:"desktop",state:"partial",order_state:"hk_incomplete",
+    read_source:"hk_desktop",hk_list:true,jd_hk_request:"private",jd_hk_cookie:"secret"};
+  const report=c._feedbackLog({platform:"jd",login});
+  assert.match(report,/hk_incomplete/);
+  assert.match(report,/hk_desktop/);
+  assert.doesNotMatch(report,/private|secret/);
+});
+
 test("optional feedback is an allowlist for one account without raw strings or counts by default",()=>{
   const c=freshCard();
   c.setConfig({display_mode:"full"});

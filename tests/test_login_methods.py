@@ -1181,3 +1181,62 @@ def test_jd_structured_shipping_metadata_is_waybill_scoped(modules):
     split = {**row, "status":"已发货","codes":["WAYBILL000091","WAYBILL000092"]}
     both = client._rendered_snapshot({"state":"orders","rows":[split]}, "test")
     assert len(both.parcels) == 2 and all(not p.estimated_delivery and not p.timeline for p in both.parcels)
+
+
+def test_jd_hk_desktop_requires_explicit_pair_and_verified_waybill(modules, monkeypatch):
+    p = modules.providers
+    sessions = {"cookie":"pin=example; thor=domestic", "jd_hk_cookie":"thor=listOnly"}
+    site = MockSession(_jd_redirect("/center/list.action?ignored=1"), _jd_redirect())
+    client = p.WebOrderClient(site, "jd", sessions)
+    render = MagicMock(return_value={"state": "orders", "rows": [{
+        "codes":["TESTPKG987654"], "carrier":"申通快递", "title":"示例",
+        "traces":[{"time":"2026-12-16 11:23:00","text":"已签收 本人签收"},
+                  {"time":"2026-12-16 09:05:00","text":"快件正在派送"}],
+    }]})
+    monkeypatch.setattr(p, "_render_orders", render)
+    valid = asyncio.run(client.async_validate())
+    assert valid.credentials == sessions and valid.account_id == p.web_account_id("jd", sessions)
+    snapshot = asyncio.run(client.async_fetch_snapshot("example", detail_limit=20))
+    assert snapshot.partial and snapshot.jd_read_source == "hk_desktop"
+    assert snapshot.parcels[0].signed_time == "2026-12-16 11:23:00"
+    assert len(snapshot.parcels[0].timeline) == 2
+    assert len(site.calls) == 2
+    assert all(opts["headers"]["Cookie"] == sessions["cookie"] and not opts["allow_redirects"]
+               for _,opts in site.calls)
+    for call in render.call_args_list:
+        assert call.args == ("jd", {"cookies":{"pin":"example","thor":"domestic"},
+                                    "hk_list":{"thor":"listOnly"}, "limit":3,"site":"hk_desktop"})
+    assert "listOnly" not in str(snapshot)
+
+
+@pytest.mark.parametrize("state", ["check", "limited", "login", "unsupported", "incomplete", "orders", "empty"])
+def test_jd_hk_never_confirms_empty_or_blocked_page(modules, monkeypatch, state):
+    p = modules.providers
+    client = p.WebOrderClient(MockSession(_jd_redirect(), _jd_redirect()), "jd",
+                              {"cookie":"pin=example; thor=domestic", "jd_hk_cookie":"thor=listOnly"})
+    render = MagicMock(return_value={"state":state,"rows":[{"title":"empty","codes":[]}]})
+    monkeypatch.setattr(p, "_render_orders", render)
+    exc = {"check":p.CainiaoVerificationRequired,"limited":p.CainiaoRateLimitError,
+           "login":p.CainiaoAuthError}.get(state, p.SessionImportError)
+    with pytest.raises(exc):
+        asyncio.run(client.async_validate())
+    if exc == p.SessionImportError:
+        failed = asyncio.run(client.async_fetch_snapshot("example", detail_limit=2))
+        assert failed.partial and not failed.order_summary and not failed.parcels
+        assert failed.jd_order_state in ("renderer_unavailable","hk_incomplete")
+
+
+@pytest.mark.parametrize("target", ["https://o.jd.hk/list", "https://order.jd.hk/other",
+                                   "https://order.jd.hk/center/list.action?verify=true",
+                                   "https://order.jd.hk.attacker.invalid/center/list.action"])
+def test_jd_hk_never_activates_on_other_redirects(modules, monkeypatch, target):
+    p = modules.providers
+    resp = _jd_redirect()
+    resp.headers["Location"] = target
+    client = p.WebOrderClient(MockSession(resp), "jd",
+                              {"cookie":"pin=example; thor=domestic", "jd_hk_cookie":"thor=listOnly"})
+    render = MagicMock()
+    monkeypatch.setattr(p, "_render_orders", render)
+    with pytest.raises((p.JdInternationalRedirect, p.CainiaoVerificationRequired)):
+        asyncio.run(client.async_validate())
+    render.assert_not_called()

@@ -54,7 +54,10 @@ def _check_origin(platform: str, source: str) -> None:
         url = urlsplit(source)
         if url.scheme == "https" and url.port in {None, 443} and url.username is None:
             host = url.hostname or ""
-            if any(host == d or host.endswith("." + d) for d in _DOMAINS[platform]):
+            if platform == "jd_hk_list":
+                if host == "order.jd.hk" and url.path == "/center/list.action":
+                    return
+            elif any(host == d or host.endswith("." + d) for d in _DOMAINS[platform]):
                 return
     except ValueError:
         pass
@@ -90,10 +93,10 @@ def _browser_headers(platform: str, value: str) -> dict[str, str]:
     return headers
 
 
-def import_session(platform: str, value: str) -> dict[str, str]:
+def _request_fields(platform: str, value: str) -> dict[str, str]:
     """Discard the URL, unrelated headers, and body. Never contact a pasted URL."""
     value = value.strip()
-    if not value or len(value) > 65536 or platform not in _DOMAINS:
+    if not value or len(value) > 65536 or platform not in (*_DOMAINS, "jd_hk_list"):
         raise SessionImportError("web_missing_session")
     headers: dict[str, str] = {}
     if re.match(r"(?i)^curl(?:\.exe)?\s", value):
@@ -120,6 +123,39 @@ def import_session(platform: str, value: str) -> dict[str, str]:
     raw_cookie = headers.get("cookie", "")
     if any(ord(c) < 32 and c != "\t" for c in raw_cookie):
         raise SessionImportError("web_no_cookie")
+    return headers
+
+
+def validate_jd_hk_pair(primary: str, listing: str) -> None:
+    """Keep identity anchored to the existing desktop login, never invent a pin."""
+    desktop, hk = parse_cookie_header(primary), parse_cookie_header(listing)
+    if (not desktop.get("pin") or not desktop.get("thor") or not hk.get("thor")
+            or desktop.get("pt_key") or hk.get("pt_key") or primary == listing):
+        raise SessionImportError("jd_hk_pair")
+    for key in ("pin", "pt_pin"):
+        if hk.get(key) and unquote(hk[key]) != unquote(desktop["pin"]):
+            raise SessionImportError("web_mixed_accounts")
+
+
+def import_jd_hk_list(value: str, primary: str) -> str:
+    """An unlabelled Cookie must never turn on a different site's reader."""
+    if (len(re.findall(r"(?im)^\s*curl(?:\.exe)?\s+", value)) > 1
+            or len(re.findall(r"(?im)^\s*(?:request url|请求网址|请求 url)\s*[:：]", value)) > 1
+            or len(re.findall(r"""(?i)(?:^|\s)(?:(?:-b|--cookie)(?:\s+|=)|['"]?cookie\s*[:：])""", value)) > 1):
+        raise SessionImportError("jd_hk_pair")
+    fields = _request_fields("jd_hk_list", value)
+    if fields.get("origin_host") != "order.jd.hk":
+        raise SessionImportError("jd_hk_pair")
+    listing = fields.get("cookie", "")
+    validate_jd_hk_pair(primary, listing)
+    return listing
+
+
+def import_session(platform: str, value: str) -> dict[str, str]:
+    if platform not in _DOMAINS:
+        raise SessionImportError("web_wrong_site")
+    headers = _request_fields(platform, value)
+    raw_cookie = headers.get("cookie", "")
     cookies = parse_cookie_header(raw_cookie)
     if not cookies and not (platform == PLATFORM_PDD and headers.get("accesstoken")):
         raise SessionImportError("web_no_cookie")

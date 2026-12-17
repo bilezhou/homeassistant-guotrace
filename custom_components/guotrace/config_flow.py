@@ -79,7 +79,7 @@ from .providers import (
     web_account_id,
 )
 from .qr_login import QrState, TaobaoQrLogin, TaobaoQrRepeated, TaobaoQrUnavailable
-from .web_login import LOGIN_PAGES, SessionImportError, import_session, manual_cookie
+from .web_login import LOGIN_PAGES, SessionImportError, import_jd_hk_list, import_session, manual_cookie
 from .xiaomi_qr import XiaomiQrLogin
 
 _LOGGER = logging.getLogger(__name__)
@@ -111,9 +111,9 @@ def _platform_schema(
 def _backup_field(platform: str) -> dict:
     if platform != PLATFORM_JD:
         return {}
-    return {vol.Optional("jd_backup_cookie"): TextSelector(
+    return {vol.Optional(field): TextSelector(
         TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=True)
-    )}
+    ) for field in ("jd_backup_cookie", "jd_hk_request")}
 
 
 def _cookie_schema(platform: str, phones: str = "") -> vol.Schema:
@@ -177,6 +177,11 @@ def _import_error(platform: str, error: Exception) -> str:
 def _web_credentials(platform: str, fields: dict[str, Any]) -> dict[str, Any]:
     primary = import_session(platform, str(fields.get(CONF_COOKIE, "")))
     second = str(fields.get("jd_backup_cookie") or "").strip()
+    hk = str(fields.get("jd_hk_request") or "").strip()
+    if platform == PLATFORM_JD and hk:
+        if second:
+            raise SessionImportError("jd_hk_pair")
+        primary["jd_hk_cookie"] = import_jd_hk_list(hk, primary[CONF_COOKIE])
     if platform == PLATFORM_JD and second:
         other = import_session(platform, second)
         if web_account_id(platform, primary) != web_account_id(platform, other):
@@ -559,7 +564,9 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors["base"] = _import_error(self._platform, err) if parsed else _flow_error(err)
                     if errors["base"] == "unknown":
                         _LOGGER.warning("GuoTrace validation failed (%s)", type(err).__name__)
-            elif self._platform == PLATFORM_JD and str(user_input.get("jd_backup_cookie") or "").strip():
+            elif self._platform == PLATFORM_JD and any(
+                str(user_input.get(k) or "").strip() for k in ("jd_backup_cookie", "jd_hk_request")
+            ):
                 errors[CONF_COOKIE] = "cookie_required"
             elif self._platform in _QR_PLATFORMS and user_input.get("use_experimental_qr"):
                 self._discard_qr()
@@ -691,7 +698,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 **validation.credentials,
                 **({"jd_last_rotation": None, "jd_last_switch": None,
                     "jd_paused": None, "jd_retry_after": 0,
-                    "jd_backup_cookie": validation.credentials.get("jd_backup_cookie", "")}
+                    "jd_backup_cookie": validation.credentials.get("jd_backup_cookie", ""),
+                    "jd_hk_cookie": validation.credentials.get("jd_hk_cookie", "")}
                    if self._platform == PLATFORM_JD else {}),
             },
             reason="reauth_successful",

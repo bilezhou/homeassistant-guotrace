@@ -408,3 +408,21 @@ def test_jd_standby_sessions_are_opt_in_and_not_mixed(flow_module):
             unpack("jd", dict(user,jd_backup_cookie=value))
         assert exc.value.code == code
     assert "jd_backup_cookie" not in unpack("pdd",dict(user,cookie="demo"))
+
+
+def test_hk_origin_is_required_and_missing_pin_is_not_fabricated(flow_module):
+    unpack = flow_module._credential_data
+    primary = "pin=example; thor=domestic"
+    request = "curl 'https://order.jd.hk/center/list.action?ignore=1' -b 'thor=listing' -H 'extra: omit'"
+    fields = {"cookie":primary,"jd_hk_request":request}
+    assert unpack("jd", fields) == {"cookie":primary,"jd_hk_cookie":"thor=listing"}
+    for bad in ("thor=listing", request.replace("order.jd.hk","order.jd.com"),
+                request.replace("https:", "http:"), request.replace("order.jd.hk","order.jd.hk.evil.invalid"),
+                request.replace("list.action","other"), request.replace("thor=listing","pin=wrong; thor=listing"),
+                request.replace("order.jd.hk","other@order.jd.hk")):
+        with pytest.raises(flow_module.SessionImportError):
+            unpack("jd", dict(fields,jd_hk_request=bad))
+    for updated in ({"cookie":"pt_pin=example; pt_key=mobile"},
+                    {"jd_backup_cookie":"pt_pin=example; pt_key=mobile"}):
+        with pytest.raises(flow_module.SessionImportError):
+            unpack("jd", dict(fields, **updated))
