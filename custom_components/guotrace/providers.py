@@ -1815,6 +1815,9 @@ class WebOrderClient(BaseProvider):
         self.account_hint = "京东账号"
         self._backup = data.get("jd_backup_cookie") or ""
         self._hk_list = data.get("jd_hk_cookie") or ""
+        self._details_only = data.get("jd_details_only") is True
+        if self._details_only and not self._hk_list:
+            raise SessionImportError("jd_hk_pair")
         if self._hk_list:
             if self._backup:
                 raise SessionImportError("jd_hk_pair")
@@ -2142,6 +2145,8 @@ class WebOrderClient(BaseProvider):
             if checked.jd_read_source != "hk_desktop" or not checked.parcels:
                 raise SessionImportError("jd_hk_unconfirmed")
             credentials["jd_hk_cookie"] = self._hk_list
+            if self._details_only:
+                credentials["jd_details_only"] = True
         if self._backup:
             credentials["jd_backup_cookie"] = self._backup
         if self._backup and not self._read_backup:
@@ -2242,6 +2247,9 @@ class WebOrderClient(BaseProvider):
         self, account_name: str, detail_limit: int, *, validating: bool = False, activating: bool = False
     ) -> ParcelSnapshot:
         """An empty desktop shell may require the normal JavaScript page."""
+        if self._details_only:
+            # The independently supplied details request is valid for details.jd.com only.
+            return await self._read_hk_details(account_name, detail_limit, validating)
         failure = None
         candidate = self._cookie
         state = ""

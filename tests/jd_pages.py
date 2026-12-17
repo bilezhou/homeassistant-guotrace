@@ -25,6 +25,22 @@ def check(page, reader):
         "state":"links","ids":["567890", "123456"]}
     assert evaluate(reader["_HK_LIST"])["state"] == "unavailable"
     page.set_content("""
+        <div class="order-item">订单编号：123456 等待收货<button>订单详情</button></div>
+        <div class="order-card">订单号：234567 <div role="button">订单详情</div></div>
+        <div class="order-item">订单号：345678 <button>确认收货</button></div>
+        <div class="order-item">订单号：456789 订单号：567890 <button>订单详情</button></div>
+        <div class="order-item">订单号：678901 <button hidden>订单详情</button></div>
+        <div class="order-item">订单号：789012 <button disabled>订单详情</button></div>
+        <div class="order-item">订单号：890123*** <button>订单详情</button></div>
+        <div class="order-item">订单号：901234 <a href="https://invalid.example/">订单详情</a></div>
+        <div class="orderItem_hash">订单号：912345 复制<div class="orderItem_controls"><span>订单详情</span></div></div>
+        <div class="orderItem_hash">订单号：923456 <div style="visibility:hidden">订单详情</div></div>
+        <div class="orderItem_hash">订单号：934567 已取消<button>订单详情</button></div>
+        <div class="orderItem_hash"><button>订单详情</button></div>
+    """)
+    assert evaluate(reader["_HK_LIST"],"order.jd.hk","/center/list.action") == {
+        "state":"links","ids":["123456","234567","912345"]}
+    page.set_content("""
         订单详情 订单编号：123456<br>承运人：申通快递<br>货运单号：DEMO123456
         <ul class="track-list">
         <li><span class="date">2026-01-09</span><span class="time">10:10</span>

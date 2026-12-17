@@ -232,6 +232,12 @@ _HK_LIST = r"""(() => {
     if(location.origin!=="https://order.jd.hk" || location.pathname!=="/center/list.action")
         return {state:"unavailable"};
     const ids=new Map();
+    const card="tbody[id],.order-item,.order-card,[class*='orderItem'],[class*='order-card'],[class*='orderCard'],[class*='order-item']";
+    const add=(id,hint)=>{
+        if(/交易关闭|已取消|待付款/.test(hint)) return;
+        const priority=/待收货|等待收货|已发货|运输中|派送中/.test(hint)?0:1;
+        ids.set(id,Math.min(priority,ids.get(id)??1));
+    };
     for(const a of document.querySelectorAll("a[href], [data-href]")) {
         if(!a.getClientRects().length) continue;
         let u;
@@ -244,11 +250,29 @@ _HK_LIST = r"""(() => {
         const label=(a.innerText||"").replace(/\s+/g,"");
         if(!/^(?:订单详情|查看订单|查看详情|查看物流|物流详情|訂單詳情|訂單詳細)$/.test(label)
            && label.replace(/^(订单编号|订单号|訂單編號|訂單號)[:：]?/,"")!==id) continue;
-        const row=a.closest("tbody[id],.order-item,.order-card,[class*='orderItem'],[class*='order-card']");
-        const hint=row?.innerText||"";
-        if(/交易关闭|已取消|待付款/.test(hint)) continue;
-        if(!ids.has(id)) ids.set(id,/待收货|等待收货|已发货|运输中|派送中/.test(hint)?0:1);
+        add(id,a.closest(card)?.innerText||"");
         if(ids.size===40) break;
+    }
+    // Some listings display a button instead of a details URL. Require one
+    // complete, labelled ID in that same visible card. Never click an action,
+    // inspect private framework state, or read an adjacent order.
+    const buttons="button,[role='button'],a:not([href]),[class*='detail'],[class*='Detail'],[class*='btn'],span,div";
+    for(const el of document.querySelectorAll(buttons)) {
+        if(ids.size>=40) break;
+        if(el.childElementCount && el.matches("div,span") && !el.matches("[role='button']")) continue;
+        if(!/^(?:订单详情|查看订单详情|訂單詳情)$/.test((el.textContent||"").replace(/\s+/g,""))
+           || !el.getClientRects().length || getComputedStyle(el).visibility!=="visible"
+           || el.closest("a[href],[data-href],[disabled],[aria-disabled=true],[hidden],[aria-hidden=true],form")) continue;
+        for(let row=el.closest(card);row;row=row.parentElement?.closest(card)) {
+            const hint=row.innerText||"";
+            const labels=[...hint.matchAll(/(?:订单编号|订单号码?|訂單編號|訂單號)\s*[:：]?\s*/g)];
+            if(!labels.length) continue;
+            if(labels.length>1) break;
+            const text=hint.slice(labels[0].index+labels[0][0].length);
+            const id=text.match(/^([0-9]{6,24})(?=$|\s|复制|複製)/);
+            if(id) add(id[1],hint);
+            break;
+        }
     }
     return ids.size ? {state:"links", ids:[...ids].sort((a,b)=>a[1]-b[1]).map(a=>a[0])}
                     : {state:"loading"};

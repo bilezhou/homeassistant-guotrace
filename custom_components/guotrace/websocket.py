@@ -187,6 +187,8 @@ def _attach_logins(hass, rows, restrict, revision_parts):
         order_state = getattr(getattr(coordinator, "data", None), "jd_order_state", None)
         if platform == "jd" and entry.data.get("jd_hk_cookie"):
             info["hk_list"] = True
+            if entry.data.get("jd_details_only") is True:
+                info["details_only"] = True
         if platform == "jd" and order_state in (
             "international_redirect", "list_incomplete", "renderer_unavailable", "page_unreadable", "mobile_no_waybill",
             "no_waybill", "orders", "empty", "partial", "verification", "hk_incomplete",

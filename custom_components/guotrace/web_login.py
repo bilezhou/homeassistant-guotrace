@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from urllib.parse import unquote, urlsplit
 
 from .api import CainiaoAuthError, format_cookie_header, parse_cookie_header
@@ -90,6 +91,7 @@ def _browser_headers(platform: str, value: str) -> dict[str, str]:
         else:
             _check_origin(platform, content)
             headers["origin_host"] = urlsplit(content).hostname or ""
+            headers["origin_path"] = urlsplit(content).path
     return headers
 
 
@@ -104,11 +106,25 @@ def _request_fields(platform: str, value: str) -> dict[str, str]:
         if '^"' in value:
             value = re.sub(r'\^(["&%|<>()^])', r'\1', value)
         value = re.sub(r"[\\^]\r?\n", " ", value)
-        url = re.match(r"""(?i)^curl(?:\.exe)?\s+['"]?(https://[^'"\s]+)""", value)
-        if not url:
+        try:
+            args = shlex.split(value)
+        except ValueError:
+            raise SessionImportError("web_wrong_site") from None
+        # Edge may use --url or --url=. Only one request target is allowed.
+        args = args[1:]
+        if args[:1] == ["--url"]:
+            args = args[1:]
+        if not args:
             raise SessionImportError("web_wrong_site")
-        _check_origin(platform, url[1])
-        headers["origin_host"] = urlsplit(url[1]).hostname or ""
+        target = args[0].removeprefix("--url=")
+        if not target.lower().startswith("https://") or any(
+            arg.lower().startswith(("http://", "https://", "--url="))
+            or arg.lower() in {"curl", "curl.exe", "--url", "--next"} for arg in args[1:]
+        ):
+            raise SessionImportError("web_wrong_site")
+        _check_origin(platform, target)
+        headers["origin_host"] = urlsplit(target).hostname or ""
+        headers["origin_path"] = urlsplit(target).path
         for match in re.finditer(
             r"""(?:^|\s)(-b|--cookie|-H|--header)(?:\s+|=)(['"])([^\r\n]*?)\2""", value
         ):
@@ -137,18 +153,51 @@ def validate_jd_hk_pair(primary: str, listing: str) -> None:
             raise SessionImportError("web_mixed_accounts")
 
 
-def import_jd_hk_list(value: str, primary: str) -> str:
-    """An unlabelled Cookie must never turn on a different site's reader."""
+def _single_desktop_request(platform: str, value: str) -> dict[str, str]:
+    """Reject combined requests before interpreting their login fields."""
     if (len(re.findall(r"(?im)^\s*curl(?:\.exe)?\s+", value)) > 1
             or len(re.findall(r"(?im)^\s*(?:request url|请求网址|请求 url)\s*[:：]", value)) > 1
             or len(re.findall(r"""(?i)(?:^|\s)(?:(?:-b|--cookie)(?:\s+|=)|['"]?cookie\s*[:：])""", value)) > 1):
         raise SessionImportError("jd_hk_pair")
-    fields = _request_fields("jd_hk_list", value)
+    return _request_fields(platform, value)
+
+
+def _desktop_fields(raw: str, pin: str) -> str:
+    """Reject conflicting identities before discarding unrelated mobile fields."""
+    items = parse_cookie_header(raw)
+    for key in ("pin", "pt_pin"):
+        if items.get(key) and unquote(items[key]) != unquote(pin):
+            raise SessionImportError("web_mixed_accounts")
+    return format_cookie_header({k:v for k,v in items.items() if not k.lower().startswith("pt_")})
+
+
+def import_jd_hk_pair(main: str, value: str) -> dict[str, str | bool]:
+    """Bind list and detail requests to their own origins. Discard URLs and order IDs."""
+    fields = _single_desktop_request("jd_hk_list", value)
     if fields.get("origin_host") != "order.jd.hk":
         raise SessionImportError("jd_hk_pair")
-    listing = fields.get("cookie", "")
+    if not main.strip():
+        raise SessionImportError("jd_hk_details_required")
+    first = _single_desktop_request(PLATFORM_JD, main)
+    source = first.get("origin_host")
+    if source == "details.jd.com":
+        if first.get("origin_path") != "/normal/item.action":
+            raise SessionImportError("web_wrong_site")
+    elif source not in (None, "order.jd.com"):
+        raise SessionImportError("web_wrong_site")
+    raw = first.get("cookie", "")
+    identity = parse_cookie_header(raw)
+    if not identity.get("pin") or not identity.get("thor"):
+        raise SessionImportError("jd_hk_pair")
+    primary = _desktop_fields(raw, identity["pin"])
+    listing = _desktop_fields(fields.get("cookie", ""), identity["pin"])
     validate_jd_hk_pair(primary, listing)
-    return listing
+    if parse_cookie_header(listing).get("thor") == identity["thor"]:
+        raise SessionImportError("jd_hk_pair")
+    result: dict[str, str | bool] = {CONF_COOKIE:primary, "jd_hk_cookie":listing}
+    if source == "details.jd.com":
+        result["jd_details_only"] = True
+    return result
 
 
 def import_session(platform: str, value: str) -> dict[str, str]:
@@ -167,6 +216,9 @@ def import_session(platform: str, value: str) -> dict[str, str]:
             raise SessionImportError("web_taobao_incomplete")
         return {CONF_COOKIE: raw_cookie}
     if platform == PLATFORM_JD:
+        if headers.get("origin_host") == "details.jd.com":
+            # A details-only session must not be sent to the order-list host.
+            raise SessionImportError("jd_hk_pair")
         if all(cookies.get(k) for k in ("pt_key", "pt_pin", "thor", "pin")):
             if unquote(cookies["pin"]) != unquote(cookies["pt_pin"]):
                 raise SessionImportError("web_mixed_accounts")

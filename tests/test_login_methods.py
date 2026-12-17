@@ -397,6 +397,36 @@ def test_windows_curl_escaping(modules):
     assert modules.web_login.import_session("jd", copied) == {"cookie":"pin=%E4; thor=sample=="}
 
 
+def test_explicit_url_form_keeps_platform_origin_checks(modules):
+    login = modules.web_login
+    text = "curl --url 'https://order.jd.com/center/list.action' --cookie 'pin=test; thor=demo'"
+    assert login.import_session("jd", text) == {"cookie":"pin=test; thor=demo"}
+    for invalid in (text.replace("jd.com","jd.com.invalid"), text + " --url 'https://order.jd.com/'",
+                    text + " 'https://invalid.example/'", text + "\ncurl 'https://order.jd.com/'"):
+        with pytest.raises(login.SessionImportError):
+            login.import_session("jd", invalid)
+
+
+def test_jd_hk_detail_session_never_sent_to_preflight_and_survives_reload(modules, monkeypatch):
+    p = modules.providers
+    pair = {"cookie":"pin=test; thor=detail", "jd_hk_cookie":"thor=listing", "jd_details_only":True}
+    render = MagicMock(return_value={"state":"orders","rows":[{"codes":["DEMO123456"]}]})
+    monkeypatch.setattr(p, "_render_orders", render)
+    session = MockSession()
+    client = p.WebOrderClient(session, "jd", pair)
+    valid = asyncio.run(client.async_validate())
+    assert valid.credentials == pair
+    restored = p.WebOrderClient(session, "jd", valid.credentials)
+    result = asyncio.run(restored.async_fetch_snapshot("example", detail_limit=2))
+    assert not session.calls and result.jd_read_source=="hk_desktop" and result.partial
+    assert render.call_count==2
+    for call in render.call_args_list:
+        assert call.args[1]["hk_list"]=={"thor":"listing"}
+        assert call.args[1]["cookies"]=={"pin":"test","thor":"detail"}
+    with pytest.raises(p.SessionImportError):
+        p.WebOrderClient(session, "jd", {**pair, "jd_hk_cookie":""})
+
+
 @pytest.mark.parametrize(("platform", "source", "expected"), [
     ("jd", "Request URL:\r\nhttps://order.jd.com/center/list.action\r\nCookie:\r\n"
      "pin=demo;\r\n  thor=sample==\r\nOther: discard", {"cookie": "pin=demo; thor=sample=="}),

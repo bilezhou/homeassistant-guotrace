@@ -432,3 +432,37 @@ def test_hk_origin_is_required_and_missing_pin_is_not_fabricated(flow_module):
 def test_jd_page_login_error_reaches_configuration_form(flow_module, stage):
     error = flow_module.JdPageLoginRequired(stage)
     assert flow_module._import_error("jd", error) == f"jd_hk_{stage}_login"
+
+
+@pytest.mark.parametrize("prefix", ["curl --url ", "curl.exe --url=", "curl ", "curl --url \\\n "])
+def test_hk_desktop_pair_keeps_only_desktop_fields_and_fixed_sources(flow_module, prefix):
+    pair = {
+        "cookie": prefix + "'https://details.jd.com/normal/item.action?orderid=987654' "
+                  "-H 'Cookie: pin=example; thor=details; pt_key=omit; pt_pin=example; pt_st=omit'",
+        "jd_hk_request": prefix + "'https://order.jd.hk/center/list.action' "
+                         "-b 'thor=listing; pt_key=omit; pt_pin=example; pt_token=omit; pt_st=omit'",
+    }
+    assert flow_module._credential_data("jd", pair) == {
+        "cookie":"pin=example; thor=details", "jd_hk_cookie":"thor=listing", "jd_details_only":True,
+    }
+    for changed in (
+        {"cookie":pair["cookie"].replace("item.action", "other")},
+        {"cookie":pair["cookie"].replace("pt_pin=example","pt_pin=second")},
+        {"jd_hk_request":pair["jd_hk_request"].replace("pt_pin=example","pt_pin=second")},
+        {"jd_hk_request":pair["jd_hk_request"] + " --url 'https://invalid.example/'"},
+        {"jd_hk_request":pair["jd_hk_request"].replace("order.jd.hk","order.jd.hk.example")},
+        {"jd_hk_request":""},
+    ):
+        with pytest.raises(flow_module.SessionImportError):
+            flow_module._credential_data("jd", {**pair, **changed})
+
+
+def test_hk_list_cannot_replace_a_detail_login_or_override_the_primary(flow_module):
+    listing = "curl --url 'https://order.jd.hk/center/list.action' -b 'thor=listed; pt_key=omit; pt_pin=demo'"
+    unpack = flow_module._credential_data
+    assert unpack("jd", {"cookie":"pin=demo; thor=domestic", "jd_hk_request":listing}) == {
+        "cookie":"pin=demo; thor=domestic", "jd_hk_cookie":"thor=listed"}
+    with pytest.raises(flow_module.SessionImportError):
+        unpack("jd", {"cookie":listing, "jd_hk_request":listing})
+    with pytest.raises(flow_module.SessionImportError):
+        unpack("jd", {"cookie":"pin=demo; thor=listed", "jd_hk_request":listing})

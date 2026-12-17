@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.8";
+const CARD_VERSION = "0.11.9";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1834,7 +1834,7 @@ class GuoTraceCard extends HTMLElement {
       const sources={mobile:"手机网页版",desktop:"电脑版",mobile_backup:"手机网页版（备用）",desktop_backup:"电脑版（备用）",hk_desktop:"香港站列表 · 国内详情（实验）"};
       const modeText=jd && info.kind ? '<p class="gt-jd-session">主登录 · '+(info.kind==="mobile"?"手机网页版":"电脑版")+
         (Object.prototype.hasOwnProperty.call(sources,info.read_source)?'<br>上次读取 · '+sources[info.read_source]:"")+
-        ' · '+(info.hk_list?"已启用香港站实验读取":info.standby?"已配置备用，使用时复核":"未设备用")+
+        ' · '+(info.details_only?"香港站列表 + 独立详情（实验）":info.hk_list?"已启用香港站实验读取":info.standby?"已配置备用，使用时复核":"未设备用")+
         (info.jd_last_switch?'<br>最近切换备用 · '+escapeHTML(formatDateTime(info.jd_last_switch)):"")+
         (info.jd_last_rotation?'<br>最近收到登录更新 · '+escapeHTML(formatDateTime(info.jd_last_rotation)):"")+'</p>' : "";
       return '<details '+(rows.length===1||a.reauth?"open":"")+'><summary>'+title+' · '+label+when+'</summary>'+
