@@ -212,9 +212,9 @@ def _attach_logins(hass, rows, restrict, revision_parts):
             )
             row["reauth"] = state in ("auth", "verify")
             if page_reason == "hk_list_login":
-                row["warning"] = "香港站订单列表仍停在登录页，尚未读取国内详情。同步已暂停，请在官网核对列表。"
+                row["warning"] = "香港站列表仍停在登录页，尚未读取国内详情。同步已暂停。官网正常时请勿反复登录，可在「我的运单」补录。"
             elif page_reason == "hk_detail_login":
-                row["warning"] = "香港站已读到订单链接，国内详情页仍要求登录。同步已暂停，请在官网核对详情。"
+                row["warning"] = "香港站列表已识别订单，国内详情仍要求登录。同步已暂停，请在官网核对详情。"
 
 
 @websocket_api.websocket_command(

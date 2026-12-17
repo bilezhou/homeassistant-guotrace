@@ -407,9 +407,10 @@ def test_explicit_url_form_keeps_platform_origin_checks(modules):
             login.import_session("jd", invalid)
 
 
-def test_jd_hk_detail_session_never_sent_to_preflight_and_survives_reload(modules, monkeypatch):
+@pytest.mark.parametrize("list_value", ["listing", "detail"])
+def test_jd_hk_detail_session_never_sent_to_preflight_and_survives_reload(modules, monkeypatch, list_value):
     p = modules.providers
-    pair = {"cookie":"pin=test; thor=detail", "jd_hk_cookie":"thor=listing", "jd_details_only":True}
+    pair = {"cookie":"pin=test; thor=detail", "jd_hk_cookie":"thor=" + list_value, "jd_details_only":True}
     render = MagicMock(return_value={"state":"orders","rows":[{"codes":["DEMO123456"]}]})
     monkeypatch.setattr(p, "_render_orders", render)
     session = MockSession()
@@ -421,10 +422,13 @@ def test_jd_hk_detail_session_never_sent_to_preflight_and_survives_reload(module
     assert not session.calls and result.jd_read_source=="hk_desktop" and result.partial
     assert render.call_count==2
     for call in render.call_args_list:
-        assert call.args[1]["hk_list"]=={"thor":"listing"}
+        assert call.args[1]["hk_list"]=={"thor":list_value}
         assert call.args[1]["cookies"]=={"pin":"test","thor":"detail"}
     with pytest.raises(p.SessionImportError):
         p.WebOrderClient(session, "jd", {**pair, "jd_hk_cookie":""})
+    if list_value == "detail":
+        with pytest.raises(p.SessionImportError):
+            p.WebOrderClient(session, "jd", {**pair, "jd_details_only":False})
 
 
 @pytest.mark.parametrize(("platform", "source", "expected"), [

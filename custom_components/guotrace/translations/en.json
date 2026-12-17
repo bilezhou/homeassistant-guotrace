@@ -160,11 +160,11 @@
       "pdd_station_unavailable": "The pickup service returned HTTP 424 and no orders could be verified. Check your orders using the link above, copy the complete Cookie or try later. Keep this entry.",
       "jd_backup_kind": "Choose the other type of JD session (one desktop and one mobile web).",
       "jd_backup_invalid": "The alternate JD login could not be verified. Check it or clear the optional field.",
-      "jd_hk_pair": "Use independent desktop sessions for mainland order details and the HK list. Leave backup empty. Never reuse the same session for both sites.",
+      "jd_hk_pair": "Copy the mainland details request and the HK list request separately, with their URLs. Leave backup empty. Do not edit or duplicate either request.",
       "jd_hk_unconfirmed": "No verified waybill. Check the visible order number or link in the HK list and the matching waybill on the details page. Changes were not saved.",
       "jd_hk_renderer": "HK list access requires working Chromium in the Home Assistant runtime.",
-      "jd_hk_list_login": "The Hong Kong list is still showing sign-in. No domestic details were opened. Check that your orders are visible on the Hong Kong site.",
-      "jd_hk_detail_login": "Found links on the Hong Kong list, but mainland details still require sign-in. Open an order in the same browser and check its details.",
+      "jd_hk_list_login": "The HK list still shows sign-in. No mainland details were opened. If you see your orders on the website, avoid repeated sign-ins. You can add waybills manually in GuoTrace.",
+      "jd_hk_detail_login": "Orders were found on the HK list, but mainland details require sign-in. Check for the order and waybill numbers in the same browser.",
       "jd_hk_details_required": "The HK list does not authorize mainland order details. Open a shipped order and use the corresponding details.jd.com request in the first field."
     },
     "abort": {

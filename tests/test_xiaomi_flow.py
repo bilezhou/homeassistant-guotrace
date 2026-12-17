@@ -466,3 +466,33 @@ def test_hk_list_cannot_replace_a_detail_login_or_override_the_primary(flow_modu
         unpack("jd", {"cookie":listing, "jd_hk_request":listing})
     with pytest.raises(flow_module.SessionImportError):
         unpack("jd", {"cookie":"pin=demo; thor=listed", "jd_hk_request":listing})
+
+
+def test_jd_shared_field_requires_separately_scoped_requests(flow_module):
+    unpack = flow_module._credential_data
+    detail = "curl --url 'https://details.jd.com/normal/item.action' -b 'pin=demo; thor=sample; scope=detail'"
+    listing = "curl --url 'https://order.jd.hk/center/list.action' -b 'thor=sample; scope=list'"
+    expected = {"cookie":"pin=demo; thor=sample; scope=detail", "jd_hk_cookie":"thor=sample; scope=list",
+                "jd_details_only":True}
+    assert unpack("jd", {"cookie":detail, "jd_hk_request":listing}) == expected
+    for primary, other in (
+        (expected["cookie"], listing),
+        (listing, listing),
+        (detail.replace("/normal/item.action", "/normal/other"), listing),
+        (detail.replace("details.jd.com", "unrelated.jd.com"), listing),
+        (detail, listing.replace("scope=list", "scope=detail; pin=demo")),
+        (detail, listing.replace("scope=list", "pin=other")),
+        (detail, listing.replace("scope=list", "pt_pin=other")),
+        (detail, listing.replace("scope=list", "pin=other; pin=demo")),
+        (detail, listing.replace("scope=list", "thor=other")),
+    ):
+        with pytest.raises(flow_module.SessionImportError):
+            unpack("jd", {"cookie":primary, "jd_hk_request":other})
+
+
+@pytest.mark.parametrize("extra", ["pin=other; pin=demo", "pt_pin=other; pt_pin=demo", "thor=other"])
+def test_jd_shared_identity_cannot_be_shadowed_by_a_duplicate(flow_module, extra):
+    listing = "curl --url 'https://order.jd.hk/center/list.action' -b 'thor=example; " + extra + "'"
+    with pytest.raises(flow_module.SessionImportError) as err:
+        flow_module._credential_data("jd", {"cookie":"pin=demo; thor=desktop", "jd_hk_request":listing})
+    assert err.value.code == "jd_hk_pair"

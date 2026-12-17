@@ -142,11 +142,27 @@ def _request_fields(platform: str, value: str) -> dict[str, str]:
     return headers
 
 
-def validate_jd_hk_pair(primary: str, listing: str) -> None:
-    """Keep identity anchored to the existing desktop login, never invent a pin."""
-    desktop, hk = parse_cookie_header(primary), parse_cookie_header(listing)
+def _jd_desktop_items(raw: str) -> dict[str, str]:
+    """Do not pick one of several possible account or session values."""
+    seen = set()
+    for part in raw.split(";"):
+        name, sep, _ = part.strip().partition("=")
+        if sep and name in {"pin", "pt_pin", "thor"}:
+            if name in seen:
+                raise SessionImportError("jd_hk_pair")
+            seen.add(name)
+    return parse_cookie_header(raw)
+
+
+def validate_jd_hk_pair(primary: str, listing: str, *, details_only: bool = False) -> None:
+    """Require separate sessions, even if one field matches in two site-specific requests."""
+    desktop, hk = _jd_desktop_items(primary), _jd_desktop_items(listing)
     if (not desktop.get("pin") or not desktop.get("thor") or not hk.get("thor")
-            or desktop.get("pt_key") or hk.get("pt_key") or primary == listing):
+            or desktop.get("pt_key") or hk.get("pt_key") or desktop == hk):
+        raise SessionImportError("jd_hk_pair")
+    # Only the explicitly scoped detail + list path has two independently
+    # checked origins and no domestic list preflight. Never infer a domain.
+    if desktop["thor"] == hk["thor"] and not details_only:
         raise SessionImportError("jd_hk_pair")
     for key in ("pin", "pt_pin"):
         if hk.get(key) and unquote(hk[key]) != unquote(desktop["pin"]):
@@ -164,7 +180,7 @@ def _single_desktop_request(platform: str, value: str) -> dict[str, str]:
 
 def _desktop_fields(raw: str, pin: str) -> str:
     """Reject conflicting identities before discarding unrelated mobile fields."""
-    items = parse_cookie_header(raw)
+    items = _jd_desktop_items(raw)
     for key in ("pin", "pt_pin"):
         if items.get(key) and unquote(items[key]) != unquote(pin):
             raise SessionImportError("web_mixed_accounts")
@@ -186,14 +202,12 @@ def import_jd_hk_pair(main: str, value: str) -> dict[str, str | bool]:
     elif source not in (None, "order.jd.com"):
         raise SessionImportError("web_wrong_site")
     raw = first.get("cookie", "")
-    identity = parse_cookie_header(raw)
+    identity = _jd_desktop_items(raw)
     if not identity.get("pin") or not identity.get("thor"):
         raise SessionImportError("jd_hk_pair")
     primary = _desktop_fields(raw, identity["pin"])
     listing = _desktop_fields(fields.get("cookie", ""), identity["pin"])
-    validate_jd_hk_pair(primary, listing)
-    if parse_cookie_header(listing).get("thor") == identity["thor"]:
-        raise SessionImportError("jd_hk_pair")
+    validate_jd_hk_pair(primary, listing, details_only=source == "details.jd.com")
     result: dict[str, str | bool] = {CONF_COOKIE:primary, "jd_hk_cookie":listing}
     if source == "details.jd.com":
         result["jd_details_only"] = True

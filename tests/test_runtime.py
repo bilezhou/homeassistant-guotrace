@@ -2238,6 +2238,7 @@ async def test_hk_login_pause_retains_only_the_failed_page_after_reload(runtime,
     assert row["login"]["order_state"] == f"hk_{stage}_login" and row["reauth"]
     assert "private-list" not in str(row)
     assert ("尚未读取" in row["warning"]) == (stage == "list")
+    assert ("我的运单" in row["warning"]) == (stage == "list")
 
 
 @pytest.mark.asyncio

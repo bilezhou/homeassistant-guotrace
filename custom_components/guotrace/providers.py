@@ -1821,7 +1821,7 @@ class WebOrderClient(BaseProvider):
         if self._hk_list:
             if self._backup:
                 raise SessionImportError("jd_hk_pair")
-            validate_jd_hk_pair(self._cookie, self._hk_list)
+            validate_jd_hk_pair(self._cookie, self._hk_list, details_only=self._details_only)
         self._backup_changed = False
         self._read_backup = False
         self.switched = False
