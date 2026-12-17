@@ -2224,3 +2224,83 @@ async def test_jd_standby_refresh_never_marks_primary_as_switched(runtime):
     data=c.hass.config_entries.async_update_entry.call_args.kwargs["data"]
     assert not data.get("jd_last_switch") and data["cookie"]==c.entry.data["cookie"]
     assert data["jd_backup_cookie"]==c.client._backup
+
+
+@pytest.mark.asyncio
+async def test_private_waybill_save_without_ticket_add_later_and_no_duplicates(runtime):
+    desk = runtime.Organizer(None)
+    desk._store.async_save = AsyncMock()
+    desk._store.async_load = AsyncMock(side_effect=lambda: desk._store.async_save.call_args.args[0])
+    for invalid in ("", "1234567", "TRACK****1234", "NAMEONLY", "https://example.invalid"):
+        with pytest.raises(ValueError):
+            await desk.async_change("a", {"action": "save", "tracking": invalid})
+    data = {"action": "save", "tracking": "001234567890", "label": "示例"}
+    state = await desk.async_change("a", data)
+    row, = state["items"]
+    assert row["tracking"] == data["tracking"] and not row["ticket"] and not desk.personal("b")["items"]
+    with pytest.raises(ValueError):
+        await desk.async_change("a", dict(data, revision=state["revision"], station="different"))
+    edited = await desk.async_change("a", dict(data, revision=state["revision"], key=row["key"], ticket="1-2-3"))
+    assert len(edited["items"]) == 1 and edited["items"][0]["ticket"] == "1-2-3"
+    await desk.async_load()
+    assert desk.personal("a") == edited
+
+
+@pytest.mark.asyncio
+async def test_personal_lookup_only_saved_admin_confirmed_and_not_shared(runtime, monkeypatch):
+    ws = runtime.websocket
+    domain = {runtime.DATA_COORDINATORS: {}}
+    hass = SimpleNamespace(data={runtime.DOMAIN: domain}, bus=MagicMock())
+    courier = domain[ws.DATA_COURIER] = runtime.courier.CourierFallback(hass)
+    desk = domain[ws.DATA_ORGANIZER] = runtime.Organizer(hass)
+    desk._store.async_save = AsyncMock()
+    desk._store.async_load = AsyncMock(side_effect=lambda: desk._store.async_save.call_args.args[0])
+    courier.settings = dict(service="kuaidi100", customer="demo", api_key="private-key", automatic=True)
+    call = AsyncMock(return_value=[dict(time="2026-01-01", text="已揽件")])
+    monkeypatch.setattr(runtime.courier, "query", call)
+    conn = MagicMock()
+    conn.user.id, conn.user.is_admin = "a", True
+
+    async def send(**msg):
+        conn.reset_mock()
+        await ws.websocket_organizer(hass, conn, {"id": 1, **msg})
+        if conn.send_error.called:
+            return conn.send_error.call_args.args[1]
+        return conn.send_result.call_args.args[1]
+
+    row = await send(action="save", tracking="DEMO123456")
+    assert row["courier"]["provider"] == "kuaidi100" and "private-key" not in json.dumps(row)
+    msg = dict(action="lookup", key=row["items"][0]["key"], revision=row["revision"],
+               carrier="zhongtong", provider="kuaidi100")
+    conn.user.id = "other"
+    assert await send(**msg) == "conflict"
+    conn.user.id, conn.user.is_admin = "a", False
+    assert "courier" not in await send(action="get")
+    assert await send(**msg) == "not_allowed"
+    conn.user.is_admin = True
+    for args in (dict(provider="kdniao"), dict(carrier="fake"), dict(provider="")):
+        assert (await send(**{**msg, **args}))["state"] == "unavailable"
+    assert await send(**dict(msg, revision="invalid")) == "conflict"
+    existing = snapshot(runtime, "acct")
+    existing.parcels[0].tracking_number = "DEMO123456"
+    domain[runtime.DATA_COORDINATORS]["acct"] = SimpleNamespace(data=existing)
+    assert (await send(**msg))["state"] == "not_eligible"
+    domain[runtime.DATA_COORDINATORS].clear()
+    domain[ws.DATA_VISIBILITY] = SimpleNamespace(hidden={ws.shipment_key(existing.parcels[0])})
+    assert (await send(**msg))["state"] == "not_eligible"
+    domain.pop(ws.DATA_VISIBILITY)
+    call.assert_not_awaited()
+    assert (await send(**msg, tracking="SPOOF000123"))["state"] == "ready"
+    call.assert_awaited_once_with("kuaidi100", "demo", "private-key", "zhongtong", "DEMO123456")
+    assert (await send(**msg))["state"] == "busy"
+    assert not courier.cache and not hass.bus.async_fire.called
+    assert "已揽件" not in str(desk.personal("a"))
+
+    async def deleted(*args):
+        await desk.async_change("a", dict(action="delete", key=msg["key"], revision=msg["revision"]))
+        return [{"text": "private"}]
+
+    courier.next_request = 0
+    call.side_effect = deleted
+    assert await send(**msg) == {"state": "not_eligible"}
+    assert not desk.personal("a")["items"]

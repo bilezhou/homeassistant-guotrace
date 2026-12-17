@@ -637,7 +637,8 @@ async def websocket_follow(
 
 @websocket_api.websocket_command({
     vol.Required("type"): "guotrace/organizer",
-    vol.Required("action"): vol.In(["get", "save", "delete", "done", "undo", "alias", "unalias"]),
+    vol.Required("action"): vol.In(["get", "save", "delete", "done", "undo", "alias", "unalias", "lookup"]),
+    vol.Optional("provider"): str, vol.Optional("carrier"): str,
     vol.Optional("revision"): str, vol.Optional("key"): str, vol.Optional("ticket"): str,
     vol.Optional("station"): str, vol.Optional("tracking"): str, vol.Optional("keyword"): str,
     vol.Optional("label"): str,
@@ -646,6 +647,29 @@ async def websocket_follow(
 async def websocket_organizer(hass, connection, msg):
     """Personal items are requested explicitly and never become HA entity data."""
     desk = hass.data[DOMAIN][DATA_ORGANIZER]
+    courier = hass.data[DOMAIN].get(DATA_COURIER)
+    if msg["action"] == "lookup":
+        if not connection.user.is_admin or not courier or courier.service == "off":
+            connection.send_error(msg["id"], "not_allowed", "仅管理员可使用已配置的查询服务")
+            return
+        user_id = connection.user.id
+
+        def saved_number():
+            state = desk.personal(user_id)
+            if state["revision"] != msg.get("revision"):
+                return None
+            return next((x["tracking"] for x in state["items"]
+                         if x["key"] == msg.get("key") and not x["done"]), None)
+
+        number = saved_number()
+        if not number:
+            connection.send_error(msg["id"], "conflict", "运单已变更，请重新打开我的补录")
+            return
+        reply = await courier.personal_lookup(
+            number, msg.get("provider"), msg.get("carrier"), lambda: saved_number() == number
+        )
+        connection.send_result(msg["id"], reply)
+        return
     try:
         if msg["action"] == "get":
             result = desk.personal(connection.user.id)
@@ -660,6 +684,8 @@ async def websocket_organizer(hass, connection, msg):
     if result is None:
         connection.send_error(msg["id"], "conflict", "其他设备已修改，请重新打开取件工具")
         return
+    if connection.user.is_admin and courier and courier.service in SERVICES:
+        result["courier"] = {"provider": courier.service, "carriers": {k: v[0] for k, v in CARRIERS.items()}}
     connection.send_result(msg["id"], result)
 
 

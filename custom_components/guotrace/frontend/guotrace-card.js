@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.5";
+const CARD_VERSION = "0.11.6";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -2421,18 +2421,31 @@ class GuoTraceCard extends HTMLElement {
 
   _personalPanel(state, editing) {
     const e=editing || {};
+    const provider=state.courier?.provider;
+    const canQuery=this._hass?.user?.is_admin && this._config.show_timeline && Object.hasOwn(COURIER_APIS,provider);
     const cards=state.items.slice().sort((a,b)=>Number(a.done)-Number(b.done)).map((x)=>{
-      const title=x.label||"补录包裹", station=this._stationName({pickup_station:x.station});
-      return `<div class="gt-personal"><div class="gt-line"><span><b>${escapeHTML(title)}</b><small>${escapeHTML(station||"未填写驿站")}${x.tracking?" · "+escapeHTML(maskTracking(x.tracking)):""}</small></span>
-        ${x.done?"已取":`<button type="button" class="copy-pickup" title="复制取件码"><strong>${escapeHTML(x.ticket)}</strong></button>`}</div>
-        <div class="gt-buttons" data-item="${escapeHTML(x.key)}"><button data-op="${x.done?'undo':'done'}">${x.done?"恢复待取":"标为已取"}</button>${x.done?"":'<button data-op="edit">编辑</button>'}<button data-op="delete">删除</button></div></div>`;
+      const title=x.label||(x.ticket?"补录包裹":"个人运单"), station=this._stationName({pickup_station:x.station});
+      const info=[station,this._config.show_tracking && x.tracking && maskTracking(x.tracking)].filter(Boolean).join(" · ");
+      const ticket=x.ticket?`<button type="button" class="copy-pickup" title="复制取件码"><strong>${escapeHTML(x.ticket)}</strong></button>`:"未填取件码";
+      const query=canQuery && !x.done && x.tracking && x.tracking.length<=40
+        ? `<details class="gt-lookup"><summary>查询物流</summary>
+           <p>仅查这一次。确认后将运单号和快递公司发送给${COURIER_APIS[provider]}，可能消耗查询额度。</p>
+           <div class="gt-buttons"><select aria-label="快递公司"><option value="">选择快递公司</option>${Object.entries(state.courier.carriers||{}).map(([id,name])=>
+             `<option value="${escapeHTML(id)}">${escapeHTML(name)}</option>`).join("")}</select>
+           <button type="button" data-op="lookup" class="gt-main">确认查询</button></div>
+           <section class="timeline" aria-live="polite"></section></details>` : "";
+      return `<div class="gt-personal" data-item="${escapeHTML(x.key)}"><div class="gt-line"><span><b>${escapeHTML(title)}</b><small>${escapeHTML(info||"未填写驿站")}</small></span>
+        ${x.done?"已取":ticket}</div>
+        <div class="gt-buttons"><button data-op="${x.done?'undo':'done'}">${x.done?"恢复":"标为已取"}</button>${x.done?"":'<button data-op="edit">编辑</button>'}<button data-op="delete">删除</button></div>${query}</div>`;
     }).join("");
-    return `<p>仅当前 HA 用户可见，单独保存 90 天，不计入平台统计或自动化。只会保存下方确认的字段。</p>
-      <details class="gt-entry" ${editing||!cards?"open":""}><summary>${editing?"编辑补录":"＋ 补录取件码"}</summary>
-      <label>粘贴一条取件短信（可选）<textarea maxlength="1500" rows="2" class="gt-sms" placeholder="只在本机识别，不会上传原文"></textarea></label>
-      <button type="button" data-op="parse">识别并预填</button>
-      <div class="gt-fields">${[["ticket","取件码（必填）",24],["station","驿站",60],["label","包裹名称",48],["tracking","字母开头的运单号（可选）",48]].map(([k,t,l])=>`<label>${t}<input autocomplete="off" name="${k}" maxlength="${l}" value="${escapeHTML(e[k]||"")}"></label>`).join("")}</div>
-      <div class="gt-buttons"><button data-op="save" class="gt-main">确认保存</button>${editing?'<button data-op="cancel">取消编辑</button>':""}</div></details>${cards}`;
+    const hint=this._hass?.user?.is_admin && !canQuery && state.items.some(x=>x.tracking&&!x.done)
+      ? "<p>需要查询物流时，请在裹迹账号配置中开启第三方物流查询，并在卡片启用物流弹窗。</p>" : "";
+    return `<p>运单号和取件码至少填一项。仅你可见，保存 90 天，不自动查询，不计入平台统计或自动化。</p>
+      <details class="gt-entry" ${editing||!cards?"open":""}><summary>${editing?"编辑补录":"＋ 添加运单或取件码"}</summary>
+      <div class="gt-fields">${[["tracking","运单号（支持纯数字）",48],["label","包裹名称",48],["ticket","取件码",24],["station","驿站",60]].map(([k,t,l])=>`<label>${t}<input autocomplete="off" name="${k}" maxlength="${l}" value="${escapeHTML(e[k]||"")}"></label>`).join("")}</div>
+      <div class="gt-buttons"><button data-op="save" class="gt-main">确认保存</button>${editing?'<button data-op="cancel">取消编辑</button>':""}</div>
+      <details><summary>从取件短信识别</summary><label>粘贴一条取件短信<textarea maxlength="1500" rows="2" class="gt-sms" placeholder="只在本机识别，不会上传原文"></textarea></label>
+      <button type="button" data-op="parse">识别并预填</button></details></details>${hint}${cards}`;
   }
 
   _aliasPanel(state) {
@@ -2447,14 +2460,14 @@ class GuoTraceCard extends HTMLElement {
     return parsePickupMessage(text);
   }
 
-  async _openTools() {
+  async _openTools(personalFirst = false) {
     if (this._dialog || !this._payload.organizer || !this._hass?.user?.id) return;
     const user=this._hass.user.id;
     const personal=this._config.show_pickup && this._config.show_pickup_list;
     const tabs=[["stats","取件统计"],...(personal?[["items","我的补录"],["alias","驿站别名"]]:[]),...(this._hass.user.is_admin?[["log","同步记录"]]:[])];
     const dlg=this._showDialog("取件工具",`<div class="gt-desk"><nav>${tabs.map(([id,label])=>`<button type="button" data-tab="${id}">${label}</button>`).join("")}</nav><div class="gt-pane"></div><div class="gt-message" role="status"></div></div>`);
     const pane=dlg.querySelector(".gt-pane"), message=dlg.querySelector(".gt-message");
-    let tab="stats", state=null, edit=null, busy=false, dirty=false;
+    let tab=personalFirst && personal ? "items" : "stats", state=null, edit=null, busy=false, dirty=false;
     const alive=()=>this._dialog===dlg && dlg.open && this._hass?.user?.id===user;
     const paint=()=>{
       if(!alive()) return;
@@ -2475,12 +2488,12 @@ class GuoTraceCard extends HTMLElement {
         if(tab==="items"||tab==="alias")paint();
       }catch(e) {
         if(alive())message.textContent=e?.code==="conflict"?"内容已在其他设备上修改，请重新打开。":
-          e?.code==="invalid_item"?"请检查取件码格式、重复条目或输入长度。":"操作失败，请检查连接或更新集成。";
+          e?.code==="invalid_item"?"请检查运单号、取件码格式或是否重复添加。":"操作失败，请检查连接或更新集成。";
       }finally{busy=false;}
     };
     const discard=()=>!dirty || window.confirm("放弃还没保存的编辑？");
     dlg.addEventListener("cancel",event=>{if(busy||!discard())event.preventDefault();});
-    pane.addEventListener("input",()=>{dirty=true;});
+    pane.addEventListener("input",event=>{if(!event.target.closest(".gt-lookup"))dirty=true;});
     dlg.querySelector(".gt-desk").addEventListener("click",async(event)=>{
       const button=event.target.closest("button");
       if (!button || busy || !alive())return;
@@ -2500,6 +2513,23 @@ class GuoTraceCard extends HTMLElement {
       const field=name=>pane.querySelector('[name="'+name+'"]');
       const key=button.closest("[data-item]")?.dataset.item;
       message.textContent="";
+      if(action==="lookup"){
+        const block=button.closest(".gt-lookup"), select=block.querySelector("select"), box=block.querySelector(".timeline");
+        if(!select.value){message.textContent="请先选择快递公司";return;}
+        busy=true;button.disabled=select.disabled=true;box.textContent="正在查询…";
+        try{
+          const res=await this._hass.callWS({type:"guotrace/organizer",action,key,revision:state.revision,
+            provider:state.courier.provider,carrier:select.value});
+          if(!alive())return;
+          if(res.state==="not_eligible")box.textContent="该单号已有平台记录、已隐藏或发生变化，请核对后再查。";
+          else if(res.state==="busy")box.textContent="请在 "+Number(res.retry_after)+" 秒后再查询。";
+          else if(res.state==="unavailable")box.textContent="查询服务已变更，请重新打开我的补录。";
+          else box.innerHTML=this._timelineHTML(res.timeline||[],res.state,0,res.timeline_source,res.carrier);
+        }catch{
+          if(alive())box.textContent="查询未完成，请重新打开我的补录并检查服务配置。";
+        }finally{busy=false;button.disabled=select.disabled=false;}
+        return;
+      }
       if(action==="parse"){
         const values=this._parsePickupMessage(pane.querySelector(".gt-sms").value);
         if(!values){message.textContent="没有识别到唯一取件码，请粘贴一条取件短信或手动填写。";return;}
@@ -2510,6 +2540,7 @@ class GuoTraceCard extends HTMLElement {
       if(action==="save"){
         const request={action,key:edit?.key||""};
         for(const k of ["label","ticket","station","tracking"])request[k]=field(k).value.trim();
+        if(!request.ticket&&!request.tracking){message.textContent="请填写运单号或取件码";return;}
         await change(request);return;
       }
       if(action==="alias"){await change({action,keyword:field("keyword").value,label:field("label").value});return;}
@@ -2519,6 +2550,7 @@ class GuoTraceCard extends HTMLElement {
       await change({action,key:action==="unalias"?state.aliases[Number(button.dataset.index)].keyword:key});
     });
     paint();
+    if(tab==="items")await change({action:"get"});
   }
 
   async _changeCollection(parcel,dialog,button) {
@@ -2542,7 +2574,9 @@ class GuoTraceCard extends HTMLElement {
     const map = this._canMap ? `<button type="button" class="gt-map-switch" aria-pressed="${this._mapMode}">${this._mapMode ? "返回列表" : "包裹地图"}</button>` : "";
     const tools = this._payload.organizer && this._config.show_tools && !this._overview
       ? '<button class="gt-tools-open" type="button" aria-haspopup="dialog">取件工具</button>' : "";
-    const list = map + tools + (!this._overview && this._config.show_tools && this._accounts().some(a=>a.login) ? this._loginButton() : "") + (count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "");
+    const personal = tools && this._config.show_pickup && this._config.show_pickup_list
+      ? '<button class="gt-personal-open" type="button" aria-haspopup="dialog">我的运单</button>' : "";
+    const list = map + tools + personal + (!this._overview && this._config.show_tools && this._accounts().some(a=>a.login) ? this._loginButton() : "") + (count ? `<button type="button" class="pickup-list-open" aria-haspopup="dialog">取件清单 · ${count} 件</button>` : "");
     if (!this._hass?.user?.is_admin || this._overview)
       return list ? `<div class="manage-bar">${list}</div>` : "";
     const hidden = this._payload.hidden_items?.length || 0;
@@ -3252,6 +3286,7 @@ class GuoTraceCard extends HTMLElement {
       if (html) this._showDialog("登录管理",html);
     }));
     root.querySelector(".gt-tools-open")?.addEventListener("click", () => this._openTools());
+    root.querySelector(".gt-personal-open")?.addEventListener("click", () => this._openTools(true));
     root.querySelector(".pickup-list-open")?.addEventListener("click", () => this._openPickupSheet());
     this._bindPickupCopy(root);
     root.querySelector(".filter-followed")?.addEventListener("click", () => {
@@ -3479,6 +3514,8 @@ class GuoTraceCard extends HTMLElement {
       .gt-desk nav button { padding:7px 1px; font-size:13px; }
       .gt-desk button[aria-pressed=true],.gt-desk .gt-main,.collect-toggle { background:var(--gt-accent-soft); font-weight:650; }
       .gt-desk details,.gt-personal { padding:12px; margin-block:10px; background:var(--gt-surface); border:1px solid var(--gt-border); border-radius:14px; }
+      .gt-lookup select { background:var(--gt-surface); color:inherit; border:1px solid var(--gt-border); border-radius:9px; padding:8px; min-height:40px; }
+      .gt-personal .timeline:not(:empty) { margin-top:12px; overflow-wrap:anywhere; }
       .gt-desk details.gt-feedback { padding:10px; background:var(--card-background-color); }
       .gt-desk .gt-feedback textarea { font:13px/1.6 monospace; resize:vertical; margin:10px 0; }
       .gt-feedback small { margin-top:8px; }

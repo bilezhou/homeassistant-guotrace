@@ -1642,3 +1642,28 @@ test("feedback only toggles the preview and offers manual copy on insecure conne
   assert.ok(selected);
   assert.match(tip.textContent,/手动复制/);
 });
+
+
+test("private waybills work without a pickup code and require explicit carrier confirmation",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full",show_tools:true,show_timeline:true});
+  c._hass={user:{id:"a",is_admin:true}};
+  c._payload={organizer:true,accounts:[],packages:[]};
+  const state={items:[{key:"demo",label:"<sample>",ticket:"",station:"",tracking:"001234567890",done:false}],
+    courier:{provider:"kuaidi100",carriers:{zhongtong:"中通快递"}}};
+  const html=c._personalPanel(state,null);
+  assert.match(html,/未填取件码/);
+  assert.match(html,/确认查询/);
+  assert.match(html,/消耗查询额度/);
+  assert.match(html,/&lt;sample&gt;/);
+  assert.doesNotMatch(html,/001234567890|copy-pickup|<sample>/);
+  assert.match(c._personalPanel(state,state.items[0]),/001234567890/);
+  assert.match(c._managementBar([]),/我的运单/);
+  c._hass.user.is_admin=false;
+  assert.doesNotMatch(c._personalPanel(state,null),/确认查询/);
+  c._hass.user.is_admin=true;
+  state.items[0].done=true;
+  assert.doesNotMatch(c._personalPanel(state,null),/确认查询/);
+  c.setConfig({display_mode:"summary"});
+  assert.doesNotMatch(c._managementBar([]),/我的运单/);
+});

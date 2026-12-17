@@ -105,17 +105,21 @@ class Organizer:
                 label = _clean(msg.get("label", ""), 48)
                 station = _clean(msg.get("station", ""), 60)
                 number = _clean(msg.get("tracking", ""), 48).upper()
-                if number and not re.fullmatch(r"(?=[A-Z0-9-]*[0-9])[A-Z][A-Z0-9-]{7,47}", number):
+                if number and not re.fullmatch(r"(?:[0-9]{8,40}|(?=[A-Z0-9-]*[0-9])[A-Z][A-Z0-9-]{7,47})", number):
                     raise ValueError
                 plain = code.replace("-", "")
-                if (not re.fullmatch(r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+){0,3}", code)
-                        or not 3 <= len(plain) <= 12 or not re.search("[0-9]", code)
-                        or (plain.isdigit() and len(plain) > 8) or plain.upper() == number.replace("-", "")):
+                if not code and not number:
+                    raise ValueError
+                if code and (not re.fullmatch(r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+){0,3}", code)
+                             or not 3 <= len(plain) <= 12 or not re.search("[0-9]", code)
+                             or (plain.isdigit() and len(plain) > 8) or plain.upper() == number.replace("-", "")):
                     raise ValueError
                 if (item and not any(x["key"] == item for x in rows)) or (not item and len(rows) >= 100):
                     raise ValueError
-                if any(x["key"] != item and not x["done"] and (x["ticket"],x["station"],x["tracking"]) ==
-                       (code,station,number) for x in rows):
+                if any(x["key"] != item and not x["done"] and (
+                    (number and x["tracking"] == number)
+                    or (not number and not x["tracking"] and (x["ticket"], x["station"]) == (code, station))
+                ) for x in rows):
                     raise ValueError
                 rows = [{"key": item or uuid4().hex, "ticket": code, "station": station,
                          "tracking": number, "label": label, "updated": now, "done": False},

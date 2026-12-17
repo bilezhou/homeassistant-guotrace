@@ -14,7 +14,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import CONF_DETAIL_LIMIT, DATA_COORDINATORS, DEFAULT_DETAIL_LIMIT, DOMAIN
 from .const import COURIER_SERVICES as SERVICES
-from .models import COMPLETED_STATUSES, ParcelStatus
+from .models import COMPLETED_STATUSES, Parcel, ParcelStatus
 from .visibility import DATA_VISIBILITY, EVENT_VISIBILITY, shipment_key
 
 
@@ -201,6 +201,43 @@ class CourierFallback:
             return cached[1]
         self.cache.pop(key, None)
         return None
+
+    async def personal_lookup(self, number, provider, carrier, still_current):
+        """User-confirmed single lookup. Never store private results in the shared cache."""
+        settings = self.settings
+        if (self.service == "off" or provider != self.service or carrier not in CARRIERS
+                or not re.fullmatch(r"(?=[A-Z0-9-]*[0-9])[A-Z0-9-]{8,40}", number)):
+            return {"state": "unavailable"}
+        key = shipment_key(Parcel("", "", number))
+
+        def eligible():
+            domain = self.hass.data[DOMAIN]
+            visibility = domain.get(DATA_VISIBILITY)
+            if settings is not self.settings or not still_current() or (visibility and key in visibility.hidden):
+                return False
+            # If an account already has this number, use the normal account lookup instead.
+            return not any(
+                shipment_key(row) == key for coord in domain.get(DATA_COORDINATORS, {}).values()
+                if coord.data for row in coord.data.parcels
+            )
+
+        async with self.lock:
+            if not eligible():
+                return {"state": "not_eligible"}
+            if self.next_request > monotonic():
+                return {"state": "busy", "retry_after": max(1, int(self.next_request - monotonic()) + 1)}
+            self.next_request = monotonic() + 2
+            try:
+                events = await query(provider, settings["customer"], settings["api_key"], carrier, number)
+            except Exception:
+                events = None
+            if not eligible():
+                return {"state": "not_eligible"}
+            if events is None:
+                self.next_request = monotonic() + 60
+                return {"state": "api_failed"}
+            return {"state": "ready" if events else "api_empty", "timeline": events,
+                    "timeline_source": provider, "carrier": CARRIERS[carrier][0]}
 
     async def resolve(self, parcel, provider="", carrier="", *, automatic=False):
         """Exhaust local and paired sources before offering a paid query."""

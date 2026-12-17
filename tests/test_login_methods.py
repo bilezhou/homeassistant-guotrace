@@ -1124,3 +1124,60 @@ def test_jd_region_never_falls_back_on_verification(modules,monkeypatch):
         asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
     assert len(session.calls)==1
     login.assert_not_awaited()
+
+
+@pytest.mark.parametrize("state", ["login", "unavailable", "incomplete", "unsupported"])
+def test_jd_authenticated_mobile_without_orders_uses_same_account_desktop_once(modules, monkeypatch, state):
+    p = modules.providers
+    session = MockSession(_jd_response("pt_key=fresh; Path=/; Domain=jd.com", html="我的订单"), _jd_response())
+    client = p.WebOrderClient(session, "jd", {"cookie": "pt_pin=demo; pt_key=phone",
+                                              "jd_backup_cookie": "pin=demo; thor=pc"})
+    client._request_json = AsyncMock(return_value=({"islogin": 1, "pin": "demo"}, {}))
+    render = MagicMock(return_value={"state": state})
+    monkeypatch.setattr(p, "_render_jd", render)
+    result = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=2))
+    assert result.jd_read_source == "desktop_backup"
+    assert [row.tracking_number for row in result.parcels] == ["SAMPLE123456"]
+    assert client.site == "mobile" and not client.switched
+    assert "pt_key=fresh" in client.credential_updates["cookie"]
+    assert len(session.calls) == 2 and "pt_key" not in session.calls[1][1]["headers"]["Cookie"]
+    render.assert_called_once()
+
+
+@pytest.mark.parametrize("state", ["check", "limited", "empty", "orders"])
+def test_jd_mobile_read_stops_before_backup_on_challenge_limit_or_known_result(modules, monkeypatch, state):
+    p = modules.providers
+    session = MockSession(_jd_response(html="我的订单"))
+    client = p.WebOrderClient(session, "jd", {"cookie": "pt_pin=demo; pt_key=phone",
+                                              "jd_backup_cookie": "pin=demo; thor=pc"})
+    client._request_json = AsyncMock(return_value=({"islogin": 1, "pin": "demo"}, {}))
+    rows = [{"status": "待发货", "title": "sample"}] if state == "orders" else []
+    monkeypatch.setattr(p, "_render_jd", lambda *args: {"state": state, "rows": rows})
+    if state in ("check", "limited"):
+        error = modules.api.CainiaoVerificationRequired if state == "check" else modules.api.CainiaoRateLimitError
+        with pytest.raises(error):
+            asyncio.run(client.async_fetch_snapshot("demo", detail_limit=1))
+    else:
+        result = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=1))
+        assert result.jd_order_state == state
+    assert len(session.calls) == 1
+
+
+def test_jd_structured_shipping_metadata_is_waybill_scoped(modules):
+    client = modules.providers.WebOrderClient(None, "jd", {"cookie": "pin=demo; thor=pc"})
+    row = {"waybillNo": "WAYBILL000091", "senderCity": "杭州市", "receiverCity": "武汉市",
+           "estimatedDeliveryDesc": "预计明天送达", "nextStationEta": "预计今天到达",
+           "orderTime": "2026-12-14 14:00:00", "companyName": "京东物流", "goodsName": "样品"}
+    row["tracePointVOList"] = [
+        {"carriageId":"WAYBILL000092","msgTime":"2026-12-16 09:00:00","message":"其他快递"},
+        {"carriageId":"WAYBILL000091","msgTime":"2026-12-15 09:00:00","message":"运输中","cityName":"杭州"},
+        {"message":"缺少时间"},
+    ]
+    result, = client._walk_rows([row], "test")
+    assert [(e.text, e.location) for e in result.timeline] == [("运输中", "杭州")]
+    assert result.origin_city.startswith("杭州") and result.destination_city.startswith("武汉")
+    assert "明天" in result.estimated_delivery and "今天" in result.next_station_eta
+    assert result.order_time == row["orderTime"] and result.carrier == "京东物流"
+    split = {**row, "status":"已发货","codes":["WAYBILL000091","WAYBILL000092"]}
+    both = client._rendered_snapshot({"state":"orders","rows":[split]}, "test")
+    assert len(both.parcels) == 2 and all(not p.estimated_delivery and not p.timeline for p in both.parcels)

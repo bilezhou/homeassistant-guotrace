@@ -1874,6 +1874,25 @@ class WebOrderClient(BaseProvider):
                     position = candidate.find(marker, position + len(marker))
         return values
 
+    @staticmethod
+    def _jd_events(row: dict[str, Any], tracking: str) -> list[TrackingEvent]:
+        """Keep dated events from the same shipment, including JD's point list."""
+        result = _embedded_timeline(row)
+        if result:
+            return result
+        for point in _list(row.get("tracePointVOList"))[:100]:
+            if not isinstance(point, dict):
+                continue
+            ref = _first(point, _TRACKING_KEYS)
+            if ref and ref.upper() != tracking.upper():
+                continue
+            stamp = _first(point, ("msgTime", "operateTime", "time", "traceTime"))
+            text = _first(point, ("message", "msg", "content", "description", "traceInfo", "trackInfo", "info"))
+            if stamp and text:
+                result.append(TrackingEvent(time=stamp[:40], text=text[:1000],
+                                            location=_first(point, ("cityName", "city"))[:60]))
+        return result
+
     def _walk_rows(self, roots: list[Any], account_name: str) -> list[Parcel]:
         parcels: dict[str, Parcel] = {}
         stack: list[Any] = roots[:]
@@ -1899,19 +1918,24 @@ class WebOrderClient(BaseProvider):
                     raw_status=_first(value, ("statusDesc", "stateDesc", "logisticsStatus", "latest", "trackInfo")),
                     latest_event=_first(value, ("latestTrace", "trackInfo", "statusDesc")),
                     latest_time=_first(value, ("updateTime", "statusTime", "time")),
+                    order_time=_first(value, ("orderTime", "orderCreateTime")),
+                    **_shipment_hints(value),
                     pickup_code=_station_fields(value, tracking)[0],
                     pickup_withheld=_pickup_withheld(value),
                     pickup_station=_station_fields(value, tracking)[1] or _first(value, ("stationName", "pickupStation")),
                     last_seen_at=_now(),
                 )
-                parcel.timeline = _embedded_timeline(value)
+                parcel.timeline = self._jd_events(value, tracking)
                 parcel.refresh_status()
                 existing = parcels.get(tracking.upper())
                 if existing is None or sum(bool(item) for item in parcel.as_dict().values()) > sum(
                     bool(item) for item in existing.as_dict().values()
                 ):
                     parcels[tracking.upper()] = parcel
-            stack.extend(list(value.values())[:150])
+            # Nested tracking events describe a parcel, never a separate order.
+            stack.extend(v for k, v in list(value.items())[:150]
+                         if k not in {"tracePointVOList", "traces", "traceList", "trackList", "logisticsTraceList",
+                                      "trackingEvents", "trace_list", "track_list", "logistics_trace_list", "tracking_events"})
         return list(parcels.values())
 
     async def _fetch(self, account_name: str) -> tuple[list[Parcel], str]:
@@ -2066,7 +2090,10 @@ class WebOrderClient(BaseProvider):
                 )
                 parcel.order_time = date
                 if len(numbers) == 1:
-                    parcel.timeline = _embedded_timeline(row)
+                    for key, value in _shipment_hints(row).items():
+                        if value:
+                            setattr(parcel, key, value)
+                    parcel.timeline = self._jd_events(row, number)
                     parcel.pickup_code, parcel.pickup_station = _station_fields(row, number)
                     parcel.pickup_withheld = _pickup_withheld(row)
                 parcel.refresh_status()
@@ -2208,10 +2235,16 @@ class WebOrderClient(BaseProvider):
                 return snapshot
             if failure is not None:
                 raise CainiaoResponseError("京东订单页暂未加载，请稍后重试") from failure
-            if (not activating and not validating and self._backup and self.site == "desktop"
-                    and state in {"unsupported", "incomplete"}):
+            # A verified mobile account can still receive an unreadable order shell.
+            # Try the separately configured domestic session once, without promoting it.
+            can_retry = state in {"unsupported", "incomplete"} or (
+                self._mobile and state in {"mobile_no_waybill", "unavailable"}
+            )
+            if can_retry and self._backup and not activating and not validating:
                 recovered = await self._standby_orders(account_name, detail_limit)
                 if recovered is not None:
+                    if self._mobile:
+                        self._cookie = candidate
                     return recovered
         if parcels or self._mobile:
             self._cookie = candidate
@@ -2219,10 +2252,10 @@ class WebOrderClient(BaseProvider):
             reason, message = "partial", "仅显示京东网页中可读取的运单，可能有遗漏。"
         elif state == "incomplete":
             reason, message = "list_incomplete", "京东未显示可核实的订单或明确的空列表，数量暂时未知。请对照官网「全部订单」，无需反复登录。"
-        elif self._mobile:
-            reason, message = "mobile_no_waybill", "京东手机网页版未读到运单，数量未知。请对照官网订单，暂时无需重新登录。"
         elif state == "unsupported":
-            reason, message = "renderer_unavailable", "京东订单页需动态加载，当前 HA 环境缺少可用的 Chromium 或 Python 渲染环境，数量未知。可在原账号尝试手机网页版登录。"
+            reason, message = "renderer_unavailable", "京东订单页需动态加载，当前 HA 环境缺少可用的 Chromium 或 Python 渲染环境，数量未知。"
+        elif self._mobile:
+            reason, message = "mobile_no_waybill", "京东手机网页已通过账号检查，但未读到运单，数量未知。请先核对国内订单页，无需反复登录。"
         else:
             reason, message = "page_unreadable", "京东网页未提供可读取的运单，数量暂时未知。请确认官网能看到订单，稍后刷新。"
         snapshot = _snapshot(self.platform, self.account_id, account_name, parcels, partial=True, warning=message)
