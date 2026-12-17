@@ -1226,6 +1226,21 @@ def test_jd_hk_never_confirms_empty_or_blocked_page(modules, monkeypatch, state)
         assert failed.jd_order_state in ("renderer_unavailable","hk_incomplete")
 
 
+@pytest.mark.parametrize("stage", ["list", "detail"])
+@pytest.mark.parametrize("validate", [True, False])
+def test_jd_hk_distinguishes_stable_login_pages(modules, monkeypatch, stage, validate):
+    p = modules.providers
+    client = p.WebOrderClient(MockSession(_jd_redirect()), "jd",
+                              {"cookie":"pin=example; thor=domestic", "jd_hk_cookie":"thor=listOnly"})
+    render = MagicMock(return_value={"state":"login","stage":stage})
+    monkeypatch.setattr(p, "_render_orders", render)
+    with pytest.raises(p.JdPageLoginRequired) as error:
+        asyncio.run(client.async_validate() if validate else client.async_fetch_snapshot("example", detail_limit=1))
+    assert error.value.reason == f"hk_{stage}_login"
+    assert "listOnly" not in str(error.value) and "domestic" not in str(error.value)
+    render.assert_called_once()
+
+
 @pytest.mark.parametrize("target", ["https://o.jd.hk/list", "https://order.jd.hk/other",
                                    "https://order.jd.hk/center/list.action?verify=true",
                                    "https://order.jd.hk.attacker.invalid/center/list.action"])

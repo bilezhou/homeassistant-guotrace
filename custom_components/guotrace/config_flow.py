@@ -73,6 +73,7 @@ from .providers import (
     FengchaoChallenge,
     FengchaoClient,
     JdInternationalRedirect,
+    JdPageLoginRequired,
     StationServiceUnavailable,
     XiaomiSessionRejected,
     async_validate_provider,
@@ -143,6 +144,8 @@ def _flow_error(error: Exception) -> str:
         return "pdd_station_unavailable"
     if isinstance(error, JdInternationalRedirect):
         return "jd_international_redirect"
+    if isinstance(error, JdPageLoginRequired):
+        return "jd_" + error.reason
     if isinstance(error, CainiaoVerificationRequired):
         return "verification_required"
     if isinstance(error, SessionImportError):
@@ -697,7 +700,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_PLATFORM: self._platform,
                 **validation.credentials,
                 **({"jd_last_rotation": None, "jd_last_switch": None,
-                    "jd_paused": None, "jd_retry_after": 0,
+                    "jd_paused": None, "jd_pause_page": None, "jd_retry_after": 0,
                     "jd_backup_cookie": validation.credentials.get("jd_backup_cookie", ""),
                     "jd_hk_cookie": validation.credentials.get("jd_hk_cookie", "")}
                    if self._platform == PLATFORM_JD else {}),

@@ -198,6 +198,9 @@ def _attach_logins(hass, rows, restrict, revision_parts):
         paused = entry.data.get("jd_paused") if platform == "jd" else None
         if paused in ("verify", "auth"):
             info["state"] = paused
+        page_reason = entry.data.get("jd_pause_page") if paused == "auth" and info.get("hk_list") else None
+        if page_reason in ("hk_list_login", "hk_detail_login"):
+            info["order_state"] = page_reason
         row["login"] = info
         state = info["state"]
         if state in _LOGIN_HELP:
@@ -206,6 +209,10 @@ def _attach_logins(hass, rows, restrict, revision_parts):
                 if paused in ("verify", "auth") else _LOGIN_HELP[state]
             )
             row["reauth"] = state in ("auth", "verify")
+            if page_reason == "hk_list_login":
+                row["warning"] = "香港站订单列表仍停在登录页，尚未读取国内详情。同步已暂停，请在官网核对列表。"
+            elif page_reason == "hk_detail_login":
+                row["warning"] = "香港站已读到订单链接，国内详情页仍要求登录。同步已暂停，请在官网核对详情。"
 
 
 @websocket_api.websocket_command(

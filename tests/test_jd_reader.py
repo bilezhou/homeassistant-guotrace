@@ -53,9 +53,48 @@ def test_jd_hk_bounded_read_and_separate_contexts(reader, limit, expected):
 def test_jd_hk_stops_at_first_challenge(reader, state):
     page = MagicMock(deadline=45)
     listing = {"state":"links","ids":["123456","234567"]}
-    page.view.side_effect = [listing, listing, {"state":state}]
-    assert reader.read_hk_orders(page, {"limit":3, "hk_list":{"demo":"a"}, "cookies":{"demo":"b"}}) == {"state":state}
+    page.view.side_effect = [listing, listing] + [{"state":state}]*15
+    expected = {"state":state}
+    if state=="login":
+        expected["stage"]="detail"
+    assert reader.read_hk_orders(page, {"limit":3, "hk_list":{"demo":"a"}, "cookies":{"demo":"b"}}) == expected
     assert page.command.call_count == 2 and page.discard_jd_context.call_count == 2
+    if state != "login":
+        assert page.view.call_count == 3
+
+
+def test_transient_login_during_normal_navigation_does_not_pause_the_account(reader):
+    page = MagicMock(deadline=45)
+    links = {"state":"links", "ids":["123456"]}
+    order = {"state":"orders","row":{"codes":["DEMO123456"]}}
+    transient = [{"state":"login"}]*4 + [{"state":"loading"}]
+    page.view.side_effect = transient + [links,links] + transient + [order,order]
+    result = reader.read_hk_orders(page, {"limit":3,"hk_list":{"demo":"a"},"cookies":{"demo":"b"}})
+    assert result == {"state":"orders","rows":[order["row"]]}
+    assert page.command.call_count == page.discard_jd_context.call_count == 2
+
+
+def test_stable_list_login_is_distinct_from_detail_login(reader):
+    page = MagicMock(deadline=45)
+    page.view.return_value = {"state":"login"}
+    result = reader.read_hk_orders(page, {"limit":3,"hk_list":{"demo":"a"},"cookies":{"demo":"b"}})
+    assert result == {"state":"login","stage":"list"}
+    assert page.command.call_count == page.discard_jd_context.call_count == 1
+
+
+def test_last_single_login_frame_is_not_evidence_of_expiry(reader):
+    page = MagicMock(deadline=45)
+    page.view.side_effect = [{"state":"loading"},{"state":"login"}]
+    assert reader._jd_page_result(page, "local", 2)=={"state":"incomplete"}
+
+
+@pytest.mark.parametrize("state", ["check","limited"])
+def test_challenge_during_passive_wait_stops_without_a_second_navigation(reader, state):
+    page = MagicMock(deadline=45)
+    page.view.side_effect = [{"state":"login"},{"state":state}]
+    result = reader.read_hk_orders(page, {"limit":3,"hk_list":{"demo":"a"},"cookies":{"demo":"b"}})
+    assert result == {"state":state}
+    assert page.command.call_count == page.discard_jd_context.call_count == 1
 
 
 def test_jd_hidden_or_incomplete_list_is_not_a_confirmed_empty_account(reader):

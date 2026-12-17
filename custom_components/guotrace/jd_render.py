@@ -285,17 +285,27 @@ _VERIFIED_DETAIL = r"""(() => {
 def _jd_page_result(page, script, attempts):
     """Wait for a stable rendered row, including delayed logistics blocks."""
     previous = None
+    login_frames = 0
     for _ in range(attempts):
         if page.deadline - time.monotonic() < 2:
             break
         time.sleep(.5)
         view = page.view(script)
+        # A browser redirect can briefly display a sign-in page. Observe the
+        # original navigation only. A challenge or rate limit still stops now.
+        if view and view.get("state") == "login":
+            previous = None
+            login_frames += 1
+            continue
+        login_frames = 0
         if not view or view.get("state") == "loading":
             previous = None
             continue
         if view.get("state") not in {"links", "orders"} or view == previous:
             return view
         previous = view
+    if login_frames >= 2:
+        return {"state": "login"}
     return {"state": "incomplete"}
 
 
@@ -310,6 +320,8 @@ def read_hk_orders(page, options):
         listing = _jd_page_result(page, _HK_LIST, 20)
     finally:
         page.discard_jd_context(context)
+    if listing.get("state") == "login":
+        return {"state": "login", "stage": "list"}
     if listing.get("state") != "links":
         return {"state": listing.get("state", "incomplete")}
     ids = list(dict.fromkeys(k for k in listing["ids"] if isinstance(k, str) and re.fullmatch(r"[0-9]{6,24}", k)))
@@ -323,7 +335,9 @@ def read_hk_orders(page, options):
             detail = _jd_page_result(page, _VERIFIED_DETAIL.replace("__ORDER__", key), 15)
         finally:
             page.discard_jd_context(context)
-        if detail["state"] in {"check", "limited", "login"}:
+        if detail["state"] == "login":
+            return {"state": "login", "stage": "detail"}
+        if detail["state"] in {"check", "limited"}:
             return {"state": detail["state"]}
         if detail["state"] == "orders":
             rows.append(detail["row"])

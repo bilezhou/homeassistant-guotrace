@@ -48,7 +48,7 @@ from .const import (
 )
 from .follows import DATA_FOLLOWS, can_follow
 from .models import ParcelSnapshot, ParcelStatus
-from .providers import ParcelProvider, PinduoduoClient, create_provider_client
+from .providers import JdPageLoginRequired, ParcelProvider, PinduoduoClient, create_provider_client
 from .supplement import PddSupplement, station_arrival
 from .organizer import DATA_ORGANIZER
 from .visibility import DATA_VISIBILITY, shipment_key, sync_hidden_links
@@ -387,7 +387,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             warning="京东订单页暂未加载，保留上次成功同步的记录，最长一小时。请留意更新时间。",
         )
 
-    def _pause_jd(self, reason: str) -> None:
+    def _pause_jd(self, reason: str, page_reason: str | None = None) -> None:
         """Do not replay a rejected session on automatic refresh, reload or restart."""
         if self.platform != PLATFORM_JD or self._unloaded or self.entry.data != self._saved_entry_data:
             return
@@ -400,6 +400,9 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             data["jd_retry_after"] = int(datetime.now(timezone.utc).timestamp()) + 3600
         else:
             data["jd_paused"] = reason
+            data.pop("jd_pause_page", None)
+            if reason == "auth" and page_reason in ("hk_list_login", "hk_detail_login"):
+                data["jd_pause_page"] = page_reason
         manager.async_update_entry(self.entry, data=data)
         self._saved_entry_data = dict(self.entry.data)
 
@@ -419,7 +422,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             )
         except (CainiaoVerificationRequired, CainiaoAuthError) as err:
             self._jd_valid_until = 0.0
-            self._pause_jd("verify" if isinstance(err, CainiaoVerificationRequired) else "auth")
+            self._pause_jd("verify" if isinstance(err, CainiaoVerificationRequired) else "auth",
+                           err.reason if isinstance(err, JdPageLoginRequired) else None)
             raise ConfigEntryAuthFailed(str(err)) from err
         except CainiaoRateLimitError as err:
             self._pause_jd("limited")

@@ -1780,6 +1780,18 @@ class JdInternationalRedirect(CainiaoError):
     hk_list_redirect = False
 
 
+class JdPageLoginRequired(CainiaoAuthError):
+    """A stable login page during the optional two-site desktop read."""
+
+    def __init__(self, stage: str) -> None:
+        self.reason = "hk_list_login" if stage == "list" else "hk_detail_login"
+        super().__init__(
+            "京东香港站订单列表仍停留在登录页，尚未读取国内详情。请先在官网核对列表。"
+            if stage == "list" else
+            "京东香港站已读到订单链接，国内详情页仍要求登录。请先在官网核对订单详情。"
+        )
+
+
 class _JdExpired(CainiaoAuthError):
     """An explicit logged-out response, never a challenge or a transport failure."""
 
@@ -2186,6 +2198,8 @@ class WebOrderClient(BaseProvider):
         if state == "limited":
             raise CainiaoRateLimitError("京东访问频繁，请稍后再试")
         if state == "login":
+            if result.get("stage") in ("list", "detail"):
+                raise JdPageLoginRequired(result["stage"])
             raise CainiaoAuthError("请检查京东香港站订单列表和国内详情页的登录状态")
         snapshot = self._rendered_snapshot(result, name) if state == "orders" else None
         if not snapshot or not snapshot.parcels:

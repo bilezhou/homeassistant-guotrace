@@ -162,7 +162,9 @@
       "jd_backup_invalid": "The alternate JD login could not be verified. Check it or clear the optional field.",
       "jd_hk_pair": "Use the mainland desktop login first and leave backup empty. Provide a separate request with its original Hong Kong order list URL.",
       "jd_hk_unconfirmed": "Could not verify a shipment from the HK list. Check the desktop redirect and a visible order detail link with a waybill number. No changes saved.",
-      "jd_hk_renderer": "HK list access requires working Chromium in the Home Assistant runtime."
+      "jd_hk_renderer": "HK list access requires working Chromium in the Home Assistant runtime.",
+      "jd_hk_list_login": "The Hong Kong list is still showing sign-in. No domestic details were opened. Check that your orders are visible on the Hong Kong site.",
+      "jd_hk_detail_login": "Found links on the Hong Kong list, but mainland details still require sign-in. Open an order in the same browser and check its details."
     },
     "abort": {
       "already_configured": "Already added. Use Reconfigure to renew it, or switch accounts on the official site before adding another.",

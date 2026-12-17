@@ -2213,6 +2213,34 @@ async def test_jd_login_pause_survives_reload_without_provider_requests(runtime,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["list", "detail"])
+async def test_hk_login_pause_retains_only_the_failed_page_after_reload(runtime, stage):
+    coord = order_coord(runtime, "jd")
+    coord.entry.data["jd_hk_cookie"] = "private-list"
+    coord._saved_entry_data = dict(coord.entry.data)
+    coord.hass.data[runtime.DOMAIN] = {runtime.DATA_COORDINATORS:{},
+        runtime.visibility.DATA_VISIBILITY:SimpleNamespace(hidden=set())}
+    coord.hass.config_entries = SimpleNamespace(
+        async_update_entry=lambda entry, data: setattr(entry, "data", data),
+        async_entries=lambda domain: [coord.entry],
+    )
+    failure = runtime.providers.JdPageLoginRequired(stage)
+    coord.client.async_fetch_snapshot = AsyncMock(side_effect=failure)
+    for _ in range(2):
+        with pytest.raises(PermissionError):
+            await coord._async_update_data()
+    coord.client.async_fetch_snapshot.assert_awaited_once()
+    assert coord.entry.data["jd_pause_page"] == f"hk_{stage}_login"
+    conn = MagicMock()
+    conn.user.is_admin = True
+    await runtime.websocket.websocket_packages(coord.hass, conn, {"id":1})
+    row = conn.send_result.call_args.args[1]["accounts"][0]
+    assert row["login"]["order_state"] == f"hk_{stage}_login" and row["reauth"]
+    assert "private-list" not in str(row)
+    assert ("尚未读取" in row["warning"]) == (stage == "list")
+
+
+@pytest.mark.asyncio
 async def test_jd_standby_refresh_never_marks_primary_as_switched(runtime):
     c=order_coord(runtime,"jd")
     c.entry.data["jd_backup_cookie"]="pt_pin=demo; pt_key=before"

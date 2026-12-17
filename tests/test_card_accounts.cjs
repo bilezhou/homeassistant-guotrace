@@ -1558,6 +1558,11 @@ test("JD optional list source is visible without leaking pasted request fields",
   assert.match(report,/hk_incomplete/);
   assert.match(report,/hk_desktop/);
   assert.doesNotMatch(report,/private|secret/);
+  for (const state of ["hk_list_login","hk_detail_login"]) {
+    const logged=c._feedbackLog({platform:"jd",login:{...login,state:"auth",order_state:state}});
+    assert.ok(logged.includes(state));
+    assert.doesNotMatch(logged,/private|secret/);
+  }
 });
 
 test("optional feedback is an allowlist for one account without raw strings or counts by default",()=>{

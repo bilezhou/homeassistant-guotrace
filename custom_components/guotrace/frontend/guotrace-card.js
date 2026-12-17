@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.7";
+const CARD_VERSION = "0.11.8";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -2341,7 +2341,8 @@ class GuoTraceCard extends HTMLElement {
     if (platform === "pdd") lines.push(pddSyncText(account));
     if (platform === "jd") {
       const reason = code(login.order_state, ["international_redirect","list_incomplete","renderer_unavailable","page_unreadable",
-        "mobile_no_waybill","no_waybill","orders","empty","partial","verification","hk_incomplete"]);
+        "mobile_no_waybill","no_waybill","orders","empty","partial","verification","hk_incomplete",
+        "hk_list_login","hk_detail_login"]);
       const source = code(login.read_source, ["desktop","mobile","mobile_backup","desktop_backup","hk_desktop"]);
       lines.push(`京东网页 ${code(login.kind, ["mobile","desktop"])} · 订单状态 ${reason} · 读取来源 ${source}`);
     }

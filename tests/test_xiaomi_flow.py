@@ -426,3 +426,9 @@ def test_hk_origin_is_required_and_missing_pin_is_not_fabricated(flow_module):
                     {"jd_backup_cookie":"pt_pin=example; pt_key=mobile"}):
         with pytest.raises(flow_module.SessionImportError):
             unpack("jd", dict(fields, **updated))
+
+
+@pytest.mark.parametrize("stage", ["list", "detail"])
+def test_jd_page_login_error_reaches_configuration_form(flow_module, stage):
+    error = flow_module.JdPageLoginRequired(stage)
+    assert flow_module._import_error("jd", error) == f"jd_hk_{stage}_login"
