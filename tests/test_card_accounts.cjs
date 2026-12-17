@@ -1363,6 +1363,20 @@ test("map keeps a scanned transfer stop between provider anchors and ignores pre
   assert.deepEqual(r.plan.map(x=>x.name),["宁波"]);
 });
 
+test("dialogs get their own opaque base while the card keeps following the HA theme",()=>{
+  const view=freshCard(), props=new Map();
+  view.style={setProperty:(k,v)=>props.set(k,v),removeProperty:k=>props.delete(k)};
+  view.setConfig({theme_preset:"auto",theme_mode:"auto"});
+  for(const darkMode of [false,true,false]){
+    view._hass={themes:{darkMode}};
+    Card.prototype._applyVisualConfig.call(view);
+    assert.equal(props.get("--gt-dialog-base"),darkMode?"#1c1c1e":"#fff");
+    assert.equal(props.has("--gt-surface"),false);
+    assert.equal(props.has("--ha-card-background"),false);
+    assert.equal(props.has("--card-background-color"),false);
+  }
+});
+
 test("themes track HA appearance and clear custom values when returning to automatic mode",()=>{
   const view = freshCard(), props = new Map();
   view.style={setProperty:(key,val)=>props.set(key,val),removeProperty:key=>props.delete(key)};

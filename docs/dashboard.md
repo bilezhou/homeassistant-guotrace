@@ -42,6 +42,8 @@ theme_mode: auto
 
 在卡片编辑器选「卡片与地图主题」和「明暗模式」。每张卡可以分别设置，切换主题不会改账号、保留天数、列数或取件码开关。
 
+使用半透明主题时，卡片可以继续「跟随 Home Assistant」。弹窗和固定操作栏会自动遮住后方文字，仪表盘保持原来的透明效果。
+
 | 主题 | 配置值 | 风格 |
 | --- | --- | --- |
 | 跟随 Home Assistant | `auto` | 默认，沿用 HA 界面与原有颜色 |
@@ -357,7 +359,7 @@ title: 我家的包裹
 2. 查找 `/guotrace/guotrace-card.js`。如果缺少，点击 **添加资源**，类型选择 **JavaScript 模块**，网址填入下方地址。如果同一路径已有旧版本，编辑原记录即可，避免重复加载。
 
    ```text
-   /guotrace/guotrace-card.js?v=0.11.4
+   /guotrace/guotrace-card.js?v=0.11.5
    ```
 
 3. 保存后强制刷新页面，重新打开卡片。升级集成后，手动维护的地址请把 `v=` 后的版本号改为已安装的版本。
@@ -368,7 +370,7 @@ title: 我家的包裹
 如果已用 YAML 管理前端资源，将以下条目合并到现有的 `lovelace.resources` 列表，保留其他资源。保存后从仪表盘右上角菜单选择「重新加载资源」，再刷新页面。
 
 ```yaml
-- url: /guotrace/guotrace-card.js?v=0.11.4
+- url: /guotrace/guotrace-card.js?v=0.11.5
   type: module
 ```
 

@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.4";
+const CARD_VERSION = "0.11.5";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1406,6 +1406,7 @@ class GuoTraceCard extends HTMLElement {
     const colors={
       "--primary-text-color":visual.ink, "--secondary-text-color":visual.muted,
       "--gt-surface":cardBackground,"--gt-plan":visual.map.planned,
+      "--gt-dialog-base":dark ? "#1c1c1e" : "#fff",
       "--gt-trace":visual.map.route,"--gt-ink":visual.ink,
       "--gt-color-scheme":visual.ink?(dark?"dark":"light"):"",
     };
@@ -3491,7 +3492,7 @@ class GuoTraceCard extends HTMLElement {
       .gt-line + .gt-line { border-top:1px solid var(--gt-border); }
       .gt-line span { min-width:0; flex:1; }
       .gt-personal .copy-pickup { font-size:19px; background:var(--gt-accent-soft); }
-      .gt-message:not(:empty) { position:sticky; bottom:0; background:var(--card-background-color); padding:10px; font-weight:600; }
+      .gt-message:not(:empty) { position:sticky; bottom:0; padding:10px; font-weight:600; }
       .gt-metrics,.gt-chart { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; text-align:center; margin:16px 0; font-size:12px; }
       .gt-metrics div { padding:12px 2px; border-radius:12px; background:var(--gt-accent-soft); }
       .gt-metrics b { display:block; color:var(--gt-accent); font-size:22px; }
@@ -3635,7 +3636,7 @@ class GuoTraceCard extends HTMLElement {
       .health li span { color:var(--gt-muted); }
       .health .pdd-sync { flex-basis:100%; line-height:1.5; }
       .reason, .muted { margin:5px 0; font-size:13px; }
-      .parcel-detail { width:min(640px,94vw); max-width:94vw; max-height:86dvh; overflow:auto; overscroll-behavior:contain; padding:0 16px 16px; background:var(--gt-surface); color:var(--primary-text-color); border:1px solid var(--gt-border); border-radius:20px; --gt-title-lines:20; --gt-event-lines:50; --gt-font-scale:1; --gt-image-size:76px; }
+      .parcel-detail { width:min(640px,94vw); max-width:94vw; max-height:86dvh; overflow:auto; overscroll-behavior:contain; padding:0 16px 16px; color:var(--primary-text-color); border:1px solid var(--gt-border); border-radius:20px; --gt-title-lines:20; --gt-event-lines:50; --gt-font-scale:1; --gt-image-size:76px; }
       .manage-bar { display:flex; flex-wrap:wrap; gap:6px; padding:0 var(--gt-card-padding) 8px; }
       .manage-bar button, .hide-one, .manage-body button, .note-box button { background:transparent; color:var(--gt-accent); border:1px solid var(--gt-border);
         border-radius:10px; padding:7px 12px; font:inherit; font-size:13px; cursor:pointer; min-height:36px; }
@@ -3688,12 +3689,17 @@ class GuoTraceCard extends HTMLElement {
       .manage-body label { display:flex; gap:10px; align-items:center; padding:12px 0; border-bottom:1px solid var(--gt-border); cursor:pointer; }
       .manage-body input { width:18px; height:18px; flex:none; accent-color:var(--gt-accent); }
       .manage-body small { display:block; margin-top:4px; color:var(--gt-muted); }
-      .manage-body footer { position:sticky; bottom:-16px; padding:12px 0; background:var(--gt-surface); display:flex; justify-content:flex-end; gap:10px; }
+      .manage-body footer { position:sticky; bottom:-16px; padding:12px 0; display:flex; justify-content:flex-end; gap:10px; }
       .manage-body .apply { background:var(--gt-accent-soft); font-weight:600; }
       .manage-body .apply:disabled { opacity:.5; cursor:default; }
       .manage-body .manage-error { color:var(--error-color,#d64c48); }
       .parcel-detail::backdrop { background:rgba(0,0,0,.5); }
-      .detail-bar { position:sticky; top:0; z-index:3; background:var(--gt-surface); padding:6px 0; }
+      /* Preserve the theme tint over an opaque base, including bars above scrolling text. */
+      .parcel-detail, .parcel-detail .detail-bar, .parcel-detail .manage-body footer, .parcel-detail .gt-message:not(:empty) {
+        background-color:var(--gt-dialog-base, #fff);
+        background-image:linear-gradient(var(--gt-surface), var(--gt-surface));
+      }
+      .detail-bar { position:sticky; top:0; z-index:3; padding:6px 0; }
       .detail-bar button { font-size:26px; width:38px; justify-content:center; }
       .parcel-detail .parcel { display:flex; align-items:flex-start; gap:14px; background:none; border:none; padding:0; }
       .parcel-detail .parcel-content { flex:1; min-width:0; overflow-wrap:anywhere; }

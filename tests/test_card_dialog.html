@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GuoTrace dialog regression test</title>
+<style>
+  body { font: 16px system-ui; --primary-text-color: #222; --secondary-text-color: #444;
+    --ha-card-background: rgba(255,255,255,.45); --card-background-color: transparent; }
+</style>
+<body>
+<output id="result">PENDING</output>
+<guotrace-card></guotrace-card>
+<script src="../custom_components/guotrace/frontend/guotrace-card.js"></script>
+<script>
+  // Open this page locally. The only account and records used here are synthetic.
+  const card = document.querySelector("guotrace-card");
+  const result = document.getElementById("result");
+  const canvas = document.createElement("canvas").getContext("2d");
+  function checkSurface(element) {
+    const style = getComputedStyle(element);
+    canvas.clearRect(0,0,1,1);
+    canvas.fillStyle = style.backgroundColor;
+    canvas.fillRect(0,0,1,1);
+    if (canvas.getImageData(0,0,1,1).data[3] !== 255)
+      throw Error(element.className + " is translucent");
+  }
+  async function verify() {
+    card._scheduleLoad = () => {};
+    card.setConfig({display_mode:"full",show_tools:true,show_logo:false});
+    card._loaded = true;
+    card._hass = {user:{id:"example",is_admin:true},themes:{darkMode:false},states:{}};
+    card._payload = {organizer:true,packages:[],accounts:[{
+      entry_id:"demo",platform:"pdd",account_name:"示例",
+      sync_log:Array(16).fill({outcome:"success",duration_ms:250,interval:15})
+    }],hidden_items:Array.from({length:40},(_,i)=>({visibility_id:String(i)}))};
+    card._render(true);
+    for (const dark of [false,true]) {
+      document.body.style.setProperty("--ha-card-background",dark ? "rgba(0,0,0,.35)" : "rgba(255,255,255,.45)");
+      card._hass.themes.darkMode = dark;
+      card._applyVisualConfig();
+      await card._openTools();
+      const dialog = card.shadowRoot.querySelector("dialog");
+      dialog.querySelector('[data-tab="log"]').click();
+      dialog.querySelector(".gt-pane details").open = true;
+      const message = dialog.querySelector(".gt-message");
+      message.textContent = "测试提示";
+      dialog.scrollTop = 180;
+      checkSurface(dialog);
+      checkSurface(dialog.querySelector(".detail-bar"));
+      checkSurface(message);
+      card._closeDetails();
+      card._manage("restore");
+      checkSurface(card.shadowRoot.querySelector(".manage-body footer"));
+      card._closeDetails();
+    }
+  }
+  verify().then(() => { result.textContent = "PASS"; }).catch(err => { result.textContent = "FAIL " + err.message; });
+</script>
+</body>
+</html>
