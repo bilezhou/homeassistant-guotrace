@@ -589,6 +589,8 @@ class CainiaoClient:
         self._account_id, self._account_hint = cookie_identity(cookie)
         self._detail_cache: dict[str, dict[str, Any]] = {}
         self._detail_cursor = 0
+        self.sync_stage = "sync"
+        self.sync_issue = ""
 
     @property
     def cookie_header(self) -> str:
@@ -693,6 +695,8 @@ class CainiaoClient:
                     raw = await response.read()
                     if len(raw) > 8 * 1024 * 1024:
                         raise CainiaoResponseError("响应超过大小限制")
+                    if response.status == 429:
+                        raise CainiaoRateLimitError("菜鸟接口暂时限流")
                     if response.status in (401, 403):
                         raise CainiaoAuthError("会话失效或需要官方验证")
                     if response.status != 200:
@@ -737,8 +741,8 @@ class CainiaoClient:
                 raise CainiaoTokenError("菜鸟包裹服务未能完成令牌更新")
             if "API_NOT" in last_code or "API_UNAUTHORIZED" in last_code:
                 raise CainiaoResponseError("菜鸟接口不存在或当前账号无权访问")
-            raise CainiaoResponseError(f"菜鸟接口业务失败：{last_code[:80] or '未知错误'}")
-        raise CainiaoResponseError(f"菜鸟接口重试失败：{last_code[:80]}")
+            raise CainiaoResponseError("菜鸟接口未返回可用数据")
+        raise CainiaoResponseError("菜鸟接口重试失败")
 
     async def async_validate(self) -> AccountValidation:
         """Validate credentials with a real signed list call."""
@@ -1143,7 +1147,10 @@ class CainiaoClient:
         shipped: set[str] = set()
         partial = False
         warning = ""
+        skip_details = False
+        self.sync_issue = ""
         for page in range(1, 11):
+            self.sync_stage = "list" if page == 1 else "page"
             try:
                 root = await self._async_call(
                     MTOP_LIST_API,
@@ -1154,6 +1161,23 @@ class CainiaoClient:
                         "needDynInfo": "{'needFindTemporality':true,'needAppointment':true}",
                     },
                 )
+            except CainiaoTokenError:
+                if page == 1:
+                    raise
+                partial = skip_details = True
+                self.sync_issue = "token_refresh"
+                warning = "后续分页的临时令牌更新未完成，已保留本次读到的包裹。请等待下次同步。"
+                break
+            except CainiaoAuthError:
+                # Explicit sign-out, identity changes and verification must stop all requests.
+                raise
+            except CainiaoRateLimitError:
+                if page == 1:
+                    raise
+                partial = skip_details = True
+                self.sync_issue = "limited"
+                warning = "后续分页被限流，已保留本次读到的包裹。请等待下次同步。"
+                break
             except CainiaoError:
                 if page == 1:
                     raise
@@ -1232,21 +1256,28 @@ class CainiaoClient:
             for parcel in parcels
             if parcel.canonical_status not in COMPLETED_STATUSES
         ] or parcels
-        if candidates and limit:
+        if candidates and limit and not skip_details:
+            self.sync_stage = "detail"
             cursor = self._detail_cursor % len(candidates)
             rotated = candidates[cursor:] + candidates[:cursor]
             attempted = 0
             for parcel in rotated[:limit]:
                 try:
                     detail = await self._async_detail(parcel.tracking_number)
+                except CainiaoTokenError:
+                    partial = True
+                    self.sync_issue = "token_refresh"
+                    warning = "轨迹详情的临时令牌更新未完成，已保留包裹列表。请等待下次同步。"
+                    break
                 except CainiaoRateLimitError:
                     partial = True
+                    self.sync_issue = "limited"
                     warning = warning or "轨迹详情被限流，包裹列表仍可用"
                     break
                 except (CainiaoAuthError, CainiaoVerificationRequired):
                     raise
                 except CainiaoError as err:
-                    _LOGGER.debug("Unable to enrich parcel %s: %s", parcel.parcel_id, err)
+                    _LOGGER.debug("Unable to enrich parcel (%s)", type(err).__name__)
                     attempted += 1
                     continue
                 self._detail_cache[parcel.tracking_number.upper()] = detail

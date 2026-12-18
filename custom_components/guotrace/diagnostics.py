@@ -10,6 +10,7 @@ from .api import (
     CainiaoAuthError,
     CainiaoConnectionError,
     CainiaoRateLimitError,
+    CainiaoTokenError,
     CainiaoVerificationRequired,
 )
 from .const import (
@@ -36,6 +37,8 @@ def _error_category(error: BaseException | None) -> str | None:
     cause = error.__cause__ or error
     if isinstance(cause, CainiaoVerificationRequired):
         return "verification"
+    if isinstance(cause, CainiaoTokenError):
+        return "token_refresh"
     if isinstance(cause, CainiaoRateLimitError):
         return "rate_limit"
     if isinstance(cause, (CainiaoConnectionError, TimeoutError)):

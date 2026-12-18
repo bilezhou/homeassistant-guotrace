@@ -25,7 +25,10 @@ from .api import (
     CainiaoError,
     CainiaoRateLimitError,
     CainiaoResponseError,
+    CainiaoSessionExpired,
+    CainiaoTokenError,
     CainiaoVerificationRequired,
+    parse_cookie_header,
 )
 from .changes import ParcelChanges
 from .const import (
@@ -47,6 +50,7 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .follows import DATA_FOLLOWS, can_follow
+from .login_history import record as record_login
 from .models import ParcelSnapshot, ParcelStatus
 from .providers import JdPageLoginRequired, ParcelProvider, PinduoduoClient, create_provider_client
 from .supplement import PddSupplement, station_arrival
@@ -218,10 +222,16 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                     else:
                         events = await self.client.async_timeline(parcel.tracking_number)
             except CainiaoVerificationRequired:
+                self._record_login("lookup", "verify")
                 return {"state": "verification"}
-            except CainiaoAuthError:
+            except CainiaoTokenError:
+                self._record_login("lookup", "token_refresh")
+                return {"state": "token_refresh"}
+            except CainiaoAuthError as err:
+                self._record_login("lookup", "session_expired" if isinstance(err, CainiaoSessionExpired) else "auth")
                 return {"state": "authentication"}
             except CainiaoRateLimitError:
+                self._record_login("lookup", "limited")
                 self._next_lookup = monotonic() + 60
                 return {"state": "busy", "retry_after": 60}
             except (CainiaoError, TimeoutError) as err:
@@ -302,17 +312,24 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 self._timeline_cache.clear()
                 self.async_set_updated_data(replace(copy, revision=self._revision))
 
+    def _record_login(self, stage: str, result: str) -> None:
+        if not self._unloaded and self.entry.data == self._saved_entry_data:
+            record_login(self.hass, self.entry, stage, result)
+
     async def _async_update_data(self) -> ParcelSnapshot:
         # Provider requests can rotate credentials. Serialize them per account.
         async with self._provider_lock:
             start = monotonic()
             outcome, total, tickets = "failed", None, None
+            reason, stage = "", "sync"
             try:
                 snapshot = await self._fetch_snapshot()
                 total = len(snapshot.parcels)
                 tickets = sum(bool(p.pickup_code) and not p.pickup_withheld
                               for p in snapshot.parcels if p.canonical_status == ParcelStatus.READY_FOR_PICKUP)
                 outcome = "stale" if snapshot.stale else "partial" if snapshot.partial else "success"
+                if snapshot.partial and getattr(self.client, "sync_issue", "") in ("limited", "token_refresh"):
+                    reason = self.client.sync_issue
                 if self.entry.options.get("adaptive_refresh") is True:
                     idle = (outcome == "success"
                             and not any(o.get("kind") == "pending_shipment" for o in snapshot.untracked_orders)
@@ -323,9 +340,15 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 return snapshot
             except ConfigEntryAuthFailed as err:
                 outcome = "verify" if isinstance(err.__cause__, CainiaoVerificationRequired) else "auth"
+                if isinstance(err.__cause__, CainiaoSessionExpired):
+                    reason = "session_expired"
+                if isinstance(err.__cause__, JdPageLoginRequired):
+                    stage = "list" if err.__cause__.reason == "hk_list_login" else "detail"
                 raise
             except UpdateFailed as err:
-                if isinstance(err.__cause__, CainiaoRateLimitError):
+                if isinstance(err.__cause__, CainiaoTokenError):
+                    outcome = "token_refresh"
+                elif isinstance(err.__cause__, CainiaoRateLimitError):
                     outcome = "limited"
                 elif isinstance(err.__cause__, (CainiaoConnectionError, TimeoutError)):
                     outcome = "network"
@@ -335,6 +358,9 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 domain = self.hass.data.get(DOMAIN)
                 if domain is not None and not self._unloaded and getattr(self.entry, "entry_id", None):
                     domain.setdefault("login_health", {})[self.entry.entry_id] = (outcome, checked)
+                    if reason or outcome not in ("success", "partial", "stale"):
+                        stage = getattr(self.client, "sync_stage", stage)
+                    self._record_login(stage, reason or outcome)
                 self.sync_log.appendleft({
                     "at": checked, "outcome": outcome,
                     "total": total, "tickets": tickets, "duration_ms": round(1000 * (monotonic() - start)),
@@ -420,6 +446,10 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 self.account_name,
                 detail_limit=int(self.entry.options.get(CONF_DETAIL_LIMIT, DEFAULT_DETAIL_LIMIT)),
             )
+        except CainiaoTokenError as err:
+            # A failed short-lived token rotation is not an explicit session rejection.
+            # Let HA keep the ordinary refresh schedule without another request here.
+            raise UpdateFailed("临时令牌更新未完成，请等待下次自动同步。") from err
         except (CainiaoVerificationRequired, CainiaoAuthError) as err:
             self._jd_valid_until = 0.0
             self._pause_jd("verify" if isinstance(err, CainiaoVerificationRequired) else "auth",
@@ -472,8 +502,18 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             if value is not None and value != self.entry.data.get(key)
         }
         if credential_updates:
+            saved_kind = "fields_saved"
+            if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO):
+                before = parse_cookie_header(self.entry.data.get(CONF_COOKIE, ""))
+                after = parse_cookie_header(credential_updates.get(CONF_COOKIE, ""))
+                changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+                if before and not changed:
+                    return
+                if changed and changed <= {"_m_h5_tk", "_m_h5_tk_enc"}:
+                    saved_kind = "temporary_saved"
             if self.platform == PLATFORM_JD and CONF_COOKIE in credential_updates:
                 if credential_updates.get("jd_backup_cookie") == "":
+                    saved_kind = "switch"
                     credential_updates["jd_last_switch"] = datetime.now(timezone.utc).isoformat()
                     credential_updates["jd_last_rotation"] = None
                 else:
@@ -483,3 +523,5 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 data={**self.entry.data, **credential_updates},
             )
             self._saved_entry_data = dict(self.entry.data)
+            if all(self.entry.data.get(k) == v for k, v in credential_updates.items()):
+                self._record_login("save", saved_kind)

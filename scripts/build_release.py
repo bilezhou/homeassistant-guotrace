@@ -25,6 +25,7 @@ MODULES = (
     "frontend",
     "browser",
     "jd_render",
+    "login_history",
     "pdd_render",
     "models",
     "notes",

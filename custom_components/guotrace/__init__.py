@@ -25,6 +25,7 @@ from .coordinator import GuoTraceCoordinator
 from .courier import CourierFallback
 from .follows import DATA_FOLLOWS, ParcelFollows
 from .frontend import async_register_frontend
+from .login_history import DATA_LOGIN_HISTORY, LoginHistory
 from .notes import DATA_NOTES, ParcelNotes
 from .organizer import DATA_ORGANIZER, Organizer
 from .visibility import DATA_VISIBILITY, Visibility, sync_hidden_links
@@ -36,6 +37,14 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
     domain_data = hass.data.setdefault(DOMAIN, {})
     domain_data.setdefault(DATA_COORDINATORS, {})
+    if DATA_LOGIN_HISTORY not in domain_data:
+        from datetime import timedelta
+        from homeassistant.helpers.event import async_track_time_interval
+
+        history = LoginHistory(hass)
+        await history.async_load()
+        domain_data[DATA_LOGIN_HISTORY] = history
+        async_track_time_interval(hass, history.prune, timedelta(hours=1))
     if DATA_FOLLOWS not in domain_data:
         follows = ParcelFollows(hass)
         await follows.async_load()
@@ -113,3 +122,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data.get(DOMAIN, {}).get(DATA_COORDINATORS, {}).pop(entry.entry_id, None)
         sync_hidden_links(hass)
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete this account's local history only on removal, not on reload."""
+    domain = hass.data.get(DOMAIN, {})
+    domain.get("login_health", {}).pop(entry.entry_id, None)
+    if history := domain.get(DATA_LOGIN_HISTORY):
+        history.remove(entry.entry_id)

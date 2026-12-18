@@ -142,6 +142,7 @@
       "web_no_cookie": "No login data found. Check that you can see your orders and copy Cookie from Request Headers on the orders document.",
       "web_taobao_incomplete": "No Taobao session fields found. Sign in to Taobao, reload your own logistics page and copy the full request Cookie.",
       "web_mixed_accounts": "Multiple JD accounts found. Sign in with a single account and copy a fresh order request.",
+      "web_token_refresh": "The parcel service could not refresh its temporary token. No changes were saved. Try again later without signing in repeatedly.",
       "web_taobao_rejected": "Cookie recognized, but Cainiao rejected the session. Verify your parcels on Taobao and import a fresh Cookie.",
       "web_jd_rejected": "JD session fields recognized, but the session was rejected. Verify your order page and import a fresh Cookie from desktop or mobile.",
       "web_jd_incomplete": "Incomplete JD login. Copy the full Cookie from the orders page. This integration requires thor and pin on desktop, or pt_key and pt_pin on mobile.",

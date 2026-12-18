@@ -16,6 +16,7 @@ from .api import ROUTE_FIELDS, parse_cookie_header
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
 from .follows import DATA_FOLLOWS, EVENT_FOLLOWS, can_follow
+from .login_history import DATA_LOGIN_HISTORY
 from .organizer import DATA_ORGANIZER, projected
 from .models import ParcelStatus, PROBLEM_STATUSES, _parse_event_time, count_statuses, mask_tracking_number
 from .notes import DATA_NOTES, NOTE_LIMIT, NOTE_MODES
@@ -113,6 +114,7 @@ def _deduplicate(packages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 _LOGIN_HELP = {
+    "token_refresh": "临时令牌更新未完成，请等待下次自动同步。无需立即更换登录信息。",
     "auth": "登录已失效，请在原账号重新认证。",
     "verify": "平台要求安全验证，请先在官方应用或网页完成验证。",
     "network": "连接失败，稍后重试。暂时不需要更换登录。",
@@ -168,6 +170,10 @@ def _attach_logins(hass, rows, restrict, revision_parts):
         if platform not in PROVIDERS:
             continue
         info = _login_status(key, entry, hass.data[DOMAIN])
+        history = hass.data[DOMAIN].get(DATA_LOGIN_HISTORY)
+        if history is not None and (recent := history.summary(key)):
+            info["history"] = recent
+            revision_parts.append(f"{key}:login:{info.get('checked', '')}:{sum(recent['totals'].values())}")
         row = accounts.get(key)
         if row is None:
             options = getattr(entry, "options", {}) or {}

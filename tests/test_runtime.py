@@ -2336,3 +2336,136 @@ async def test_personal_lookup_only_saved_admin_confirmed_and_not_shared(runtime
     call.side_effect = deleted
     assert await send(**msg) == {"state": "not_eligible"}
     assert not desk.personal("a")["items"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "taobao"])
+async def test_token_refresh_waits_for_normal_sync_and_recovers(runtime, platform):
+    c = order_coord(runtime, platform)
+    c.hass.data[runtime.DOMAIN] = {runtime.DATA_COORDINATORS:{},
+        runtime.visibility.DATA_VISIBILITY:SimpleNamespace(hidden=set())}
+    c.hass.config_entries = SimpleNamespace(async_entries=lambda domain:[c.entry])
+    c.client.async_fetch_snapshot = AsyncMock(side_effect=[
+        runtime.api.CainiaoTokenError("private-data"), snapshot(runtime, "test")
+    ])
+    with pytest.raises(RuntimeError) as failed:
+        await c._async_update_data()
+    assert runtime.diagnostics._error_category(failed.value) == "token_refresh"
+    assert "private-data" not in str(failed.value)
+    assert c.sync_log[0]["outcome"] == "token_refresh" and c.sync_log[0]["total"] is None
+    assert c.client.async_fetch_snapshot.await_count == 1
+    c._save_credentials.assert_not_called()
+    conn = MagicMock()
+    conn.user.is_admin = True
+    await runtime.websocket.websocket_packages(c.hass, conn, {"id":1})
+    row = conn.send_result.call_args.args[1]["accounts"][0]
+    assert row["login"]["state"] == "token_refresh" and not row["reauth"]
+    assert "下次" in row["warning"] and "private-data" not in str(row)
+    c.data = await c._async_update_data()
+    assert c.sync_log[0]["outcome"] == "success"
+    assert c.client.async_fetch_snapshot.await_count == 2
+    c._save_credentials.assert_called_once()
+    c.client.async_timeline = AsyncMock(side_effect=runtime.api.CainiaoTokenError("private-data"))
+    assert await c.async_timeline(c.data.parcels[0].parcel_id) == {"state":"token_refresh"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc, outcome", [
+    ("CainiaoSessionExpired", "auth"), ("CainiaoAuthError", "auth"), ("CainiaoVerificationRequired", "verify"),
+])
+async def test_explicit_cainiao_denials_still_stop_sync(runtime, exc, outcome):
+    c = order_coord(runtime, "cainiao")
+    c.client.async_fetch_snapshot = AsyncMock(side_effect=getattr(runtime.api, exc)("rejected"))
+    with pytest.raises(PermissionError):
+        await c._async_update_data()
+    assert c.sync_log[0]["outcome"] == outcome
+    c._save_credentials.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_login_history_persistence_time_limits_and_redaction(runtime, monkeypatch):
+    module = runtime.login_history
+    now = [30000000]
+    monkeypatch.setattr(module, "time", lambda: 60 * now[0])
+    hist = module.LoginHistory(MagicMock())
+    hist.add("private-entry", "reauth", "reauth_ok")
+    now[0] += 5
+    hist.add("private-entry", "list", "token_refresh")
+    hist.add("other", "list", "network")
+    for stage, result in [("list", "raw-error"), ("leak", "auth"), ([], "auth"), ("list", {})]:
+        hist.add("private-entry", stage, result)
+    now[0] += 15
+    hist.add("private-entry", "sync", "success")
+    now[0] += 1420
+    hist.add("private-entry", "list", "session_expired")
+    saved = hist.store.async_delay_save.call_args.args[0]()
+    assert not any(token in json.dumps(saved) for token in ("private-entry", "raw-error", "leak", "other"))
+    next(iter(saved.values())).extend([[now[0], "sync", "raw-error"], [now[0]+1, "list", "success"], None])
+    fresh = module.LoginHistory(MagicMock())
+    fresh.store.async_load = AsyncMock(return_value=saved)
+    await fresh.async_load()
+    log = fresh.summary("private-entry")
+    assert log["recovered"] == 1 and log["last_recovery"] == 15 and log["expiry_after_config"] == 1440
+    assert log["minutes"] == 1440 and log["last"]["token_refresh"] == 1435
+    assert len(log["events"]) == 4 and "raw-error" not in str(fresh.rows)
+    assert not any(s in str(log) for s in ("network", "private-entry", "30000000", *fresh.rows))
+    fresh.remove("other")
+    assert not fresh.summary("other") and len(fresh.rows) == 1
+    now[0] += module.WINDOW
+    assert not fresh.summary("private-entry")
+    await fresh.prune()
+    assert not fresh.rows and not fresh.store.async_delay_save.call_args.args[0]()
+
+
+@pytest.mark.asyncio
+async def test_login_history_bounded_and_memory_only_on_load_failure(runtime):
+    hist = runtime.LoginHistory(MagicMock())
+    hist.store.async_load = AsyncMock(side_effect=OSError("private"))
+    await hist.async_load()
+    for i in range(800):
+        hist.add("a", "sync", "success" if i % 2 else "partial")
+    hist.add("a", "sync", "success")
+    log = hist.summary("a")
+    assert not log["persistent"] and sum(log["totals"].values()) == 768
+    assert len(log["events"]) == 24 and log["events"][0]["count"] == 2
+    hist.store.async_delay_save.assert_not_called()
+    for result in ("reauth_ok", "verify", "auth", "switch", "session_expired"):
+        hist.add("b", "page", "token_refresh")
+        hist.add("b", "sync", result)
+        hist.add("b", "sync", "success")
+    hist.add("b", "lookup", "token_refresh")
+    hist.add("b", "sync", "success")
+    assert hist.summary("b")["recovered"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "taobao"])
+async def test_login_history_admin_only_and_cookie_rotation(runtime, platform):
+    c = order_coord(runtime, platform)
+    hist = runtime.LoginHistory(c.hass)
+    c.hass.data[runtime.DOMAIN] = {runtime.DATA_COORDINATORS: {}, "login_history": hist,
+        runtime.visibility.DATA_VISIBILITY: SimpleNamespace(hidden=set())}
+    c.hass.config_entries = SimpleNamespace(async_entries=lambda domain: [c.entry],
+        async_update_entry=lambda entry, data: setattr(entry, "data", data))
+    c.entry.data["cookie"] = "unb=demo; _m_h5_tk=private_1"
+    c._saved_entry_data = dict(c.entry.data)
+    c.client = SimpleNamespace(credential_updates={}, sync_stage="list",
+        async_fetch_snapshot=AsyncMock(side_effect=runtime.api.CainiaoSessionExpired("private")))
+    with pytest.raises(PermissionError):
+        await c._async_update_data()
+    for cookie in ("_m_h5_tk=private_1; unb=demo", "unb=demo; _m_h5_tk=private_2",
+                   "unb=demo; _m_h5_tk=private_2; other=private"):
+        c.client.credential_updates["cookie"] = cookie
+        runtime.GuoTraceCoordinator._save_credentials(c)
+    conn = MagicMock()
+    conn.user.is_admin = True
+    await runtime.websocket.websocket_packages(c.hass, conn, {"id": 1})
+    log = conn.send_result.call_args.args[1]["accounts"][0]["login"]["history"]
+    assert log["totals"] == {"session_expired": 1, "temporary_saved": 1, "fields_saved": 1}
+    assert log["events"][-1]["stage"] == "list" and "private" not in str(log)
+    conn.user.is_admin = False
+    await runtime.websocket.websocket_packages(c.hass, conn, {"id": 2})
+    assert "session_expired" not in str(conn.send_result.call_args.args[1])
+    conn.user.is_admin = True
+    await runtime.websocket.websocket_packages(c.hass, conn, {"id": 3, "entry_ids": ["other"]})
+    assert "session_expired" not in str(conn.send_result.call_args.args[1])

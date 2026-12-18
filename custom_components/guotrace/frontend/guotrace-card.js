@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.11";
+const CARD_VERSION = "0.11.12";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -231,6 +231,48 @@ const PDD_HISTORY_LABELS = new Map([
 ]);
 
 // Shared by the account list and both report variants. Only fixed labels can enter a report.
+// Never interpolate account names, raw exception messages or request data into this report.
+const LOGIN_RESULTS = {
+  success:"同步成功",partial:"部分同步",stale:"沿用旧数据",token_refresh:"临时令牌更新待重试",
+  session_expired:"平台明确会话过期",auth:"认证未通过",verify:"需官网验证",limited:"平台限流",
+  network:"连接失败",failed:"同步失败",temporary_saved:"已保存临时令牌更新",
+  fields_saved:"已保存会话字段变化",switch:"已切换备用登录",reauth_ok:"重新认证或配置成功",
+};
+const LOGIN_STAGES = {
+  sync:"同步",list:"列表首页",page:"后续分页",detail:"物流详情",
+  lookup:"手动查件",save:"本地保存",reauth:"账号配置",
+};
+
+function loginHistory(account) {
+  const h=account?.login?.history;
+  if(!h || !Array.isArray(h.events))return null;
+  const number=(v,max)=>Number.isInteger(v) && v>=0 && v<=max;
+  if(!number(h.minutes,10080))return null;
+  const events=[];
+  for(const row of h.events.slice(0,24)){
+    if(typeof row?.stage!=="string" || !Object.hasOwn(LOGIN_STAGES,row.stage) ||
+       typeof row.outcome!=="string" || !Object.hasOwn(LOGIN_RESULTS,row.outcome) ||
+       !number(row.ago,h.minutes) || !number(row.count,768) || row.count===0)continue;
+    events.push({ago:row.ago,stage:row.stage,outcome:row.outcome,count:row.count});
+  }
+  if(!events.length)return null;
+  const stats=[];
+  for(const name of Object.keys(LOGIN_RESULTS)){
+    const count=h.totals?.[name], ago=h.last?.[name];
+    if(number(count,768) && count>0 && number(ago,h.minutes))stats.push({name,count,ago});
+  }
+  const recovery=number(h.recovered,768) && h.recovered>0 && number(h.last_recovery,h.minutes)
+    ? {count:h.recovered,minutes:h.last_recovery} : null;
+  const expiry=number(h.expiry_after_config,h.minutes)?h.expiry_after_config:null;
+  return {events,stats,minutes:h.minutes,memory:h.persistent===false,recovery,expiry};
+}
+
+function loginAge(minutes) {
+  if(!minutes)return "最近一次";
+  const day=Math.floor(minutes/1440), hr=Math.floor(minutes%1440/60), min=minutes%60;
+  return (day?day+"天":"")+(hr?hr+"小时":"")+(min?min+"分钟":"")+"前";
+}
+
 function pddSyncText(account) {
   if (account.platform !== "pdd") return "";
   if (account.reauth || account.unavailable || account.stale) {
@@ -1702,7 +1744,7 @@ class GuoTraceCard extends HTMLElement {
     const selected = accounts.filter(a => this._activeAccount === "all" || accountId(a) === this._activeAccount);
     const issues = selected.filter(a => a.warning || a.partial || a.stale).length;
     const health = selected.map(a => {
-      const label = a.login?.state==="verify" ? "需官网验证" : a.reauth ? "需重新登录" : a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
+      const label = a.login?.state==="verify" ? "需官网验证" : a.reauth ? "需重新登录" : a.login?.state==="token_refresh" ? "令牌更新待重试" : a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
       const summary = a.order_summary || {};
       const sync = pddSyncText(a);
       const history = summary.history_loading ? (sync ? "" : " · 正在后台读取历史订单…") :
@@ -1807,7 +1849,7 @@ class GuoTraceCard extends HTMLElement {
     const current = id || this._activeAccount;
     const rows = all.filter(a=>current==="all" || accountId(a)===current)
       .sort((a,b)=>Number(Boolean(b.reauth))-Number(Boolean(a.reauth)));
-    const status = {auth:"需重新登录",verify:"需官网验证",limited:"平台限流",network:"连接失败",failed:"同步失败",
+    const status = {auth:"需重新登录",token_refresh:"令牌更新待重试",verify:"需官网验证",limited:"平台限流",network:"连接失败",failed:"同步失败",
       success:"同步正常",stale:"上次数据",partial:"部分同步",unknown:"等待同步"};
     const taobao = ["https://h5.m.taobao.com/mlapp/olist.html","淘宝订单","Cookie 优先 · 淘宝扫码实验",
       "打开淘宝订单 → 查看物流，选择 h5api.m.taobao.com 中返回包裹列表的请求。也可以留空 Cookie，选择尝试扫码。"];
@@ -1827,6 +1869,8 @@ class GuoTraceCard extends HTMLElement {
       const [url,name,mode,guide]=help[a.platform], info=a.login||{};
       const jd=a.platform==="jd", state=info.state;
       const label=Object.hasOwn(status,state)?status[state]:"等待同步";
+      const pending=state==="token_refresh" && ["taobao","cainiao"].includes(a.platform);
+      const advice=pending ? "请等待下次自动同步。若持续出现，请先在官网确认物流页能否打开，无需删账号或重复导入。" : guide;
       const when=info.checked ? " · "+escapeHTML(formatDateTime(info.checked)) : "";
       const title=escapeHTML(this._accountLabel(a,all));
       const target="/config/integrations/integration/guotrace#config_entry="+encodeURIComponent(accountId(a));
@@ -1839,9 +1883,11 @@ class GuoTraceCard extends HTMLElement {
         (info.jd_last_rotation?'<br>最近收到登录更新 · '+escapeHTML(formatDateTime(info.jd_last_rotation)):"")+'</p>' : "";
       return '<details '+(rows.length===1||a.reauth?"open":"")+'><summary>'+title+' · '+label+when+'</summary>'+
         (a.warning?'<p>'+escapeHTML(a.warning)+'</p>':'')+
+        this._loginHistoryPanel(a)+
         '<strong>'+mode+'</strong>'+modeText+
         '<div class="gt-buttons">'+link(url,name)+(jd?link("https://trade.m.jd.com/order/orderlist_jdm.shtml","京东手机网页版"):"")+'</div>'+
-        '<p>'+guide+'</p><a class="gt-target" href="'+target+'">定位原账号 → 重新认证或重新配置</a></details>';
+        '<p>'+advice+'</p><a class="gt-target" href="'+target+'">'+
+        (pending?"定位原账号":"定位原账号 → 重新认证或重新配置")+'</a></details>';
     }).join("");
     return '<div class="gt-desk gt-logins"><p>状态来自上次同步。切换同平台账号前，请在官网核对当前身份。登录更新由平台决定。</p>'+
       (blocks||'<p>暂无可管理的账号。</p>')+
@@ -2324,13 +2370,29 @@ class GuoTraceCard extends HTMLElement {
       ${top.length?`<h4>常用驿站</h4>${top.map(([name,n])=>`<div class="gt-line"><span>${escapeHTML(name)}</span><b>${n} 件</b></div>`).join("")}`:""}`;
   }
 
+  _loginHistoryPanel(account) {
+    if(!this._hass?.user?.is_admin || this._config.display_mode==="summary")return "";
+    const h=loginHistory(account);
+    if(!h)return "";
+    const stats=h.stats.map(s=>'<div class="gt-line"><span>'+LOGIN_RESULTS[s.name]+
+        '<small>最近发生 · '+loginAge(s.ago)+'</small></span><b>'+s.count+' 次</b></div>').join("");
+    const rows=h.events.map(e=>'<div class="gt-line"><span>'+LOGIN_STAGES[e.stage]+' · '+LOGIN_RESULTS[e.outcome]+
+        '<small>'+loginAge(e.ago)+'</small></span>'+(e.count>1?'<b>连续 '+e.count+' 次</b>':"")+'</div>').join("");
+    return '<details class="gt-login-history"><summary>登录记录 · 最近 7 天</summary>'+
+        (h.memory?'<p role="status">本次仅在内存记录，重启后可能丢失。</p>':"")+
+        '<p>以最新记录为起点倒推。保存字段变化只表明本地数据更新，不能推断登录有效期。</p>'+
+        (h.recovery?'<p>临时更新失败后，有 '+h.recovery.count+' 次未重新认证就恢复同步。最近一次间隔约 '+h.recovery.minutes+' 分钟。</p>':"")+
+        (h.expiry!==null?'<p>最近一次从重新配置成功到平台报告会话过期，间隔约 '+h.expiry+' 分钟。</p>':"")+
+        stats+'<h4>最近变化</h4>'+rows+'</details>';
+  }
+
   _feedbackLog(account, includeCounts = false) {
     if (!this._hass?.user?.is_admin || this._config.display_mode === "summary" || !account) return "";
     // Build a fresh report from a closed list of fields. Never serialize the account or raw errors.
     const code = (value, allowed) => allowed.includes(value) ? value : "unknown";
     const version = value => typeof value === "string" && /^\d{1,4}\.\d{1,2}\.\d{1,3}$/.test(value) ? value : "unknown";
     const number = (value, max) => Number.isInteger(value) && value >= 0 && value <= max ? value : "-";
-    const outcomes = ["auth","verify","limited","network","stale","success","partial","failed"];
+    const outcomes = ["auth","token_refresh","verify","limited","network","stale","success","partial","failed"];
     const login = account.login || {};
     const platform = code(account.platform, ["jd","taobao","cainiao","pdd","fengchao","xiaomi"]);
     const lines = [
@@ -2345,6 +2407,18 @@ class GuoTraceCard extends HTMLElement {
         "hk_list_login","hk_detail_login","hk_detail_redirect","hk_no_waybill"]);
       const source = code(login.read_source, ["desktop","mobile","mobile_backup","desktop_backup","hk_desktop"]);
       lines.push(`京东网页 ${code(login.kind, ["mobile","desktop"])} · 订单状态 ${reason} · 读取来源 ${source}`);
+    }
+    const history=loginHistory(account);
+    if(history){
+      lines.push("登录记录 · 最长 7 天 · 相对最近一条的分钟数",
+        "覆盖 "+history.minutes+" 分钟"+(history.memory?" · 仅内存":""));
+      if(history.recovery)lines.push("未重新认证即恢复 "+history.recovery.count+" 次，最近间隔 "+history.recovery.minutes+" 分钟");
+      if(history.expiry!==null)lines.push("重新配置到报告过期 "+history.expiry+" 分钟");
+      lines.push(
+        "类别 / 次数 / 距最近一条(min)");
+      for(const item of history.stats)lines.push([item.name,item.count,item.ago].join(" / "));
+      lines.push("距最近一条(min) / 环节 / 结果 / 连续次数");
+      for(const e of history.events)lines.push([e.ago,e.stage,e.outcome,e.count].join(" / "));
     }
     const records = Array.isArray(account.sync_log) ? account.sync_log.slice(0,16) : [];
     if (!records.length) lines.push("暂无同步记录");
@@ -2400,11 +2474,12 @@ class GuoTraceCard extends HTMLElement {
 
   _syncPanel() {
     if (!this._hass?.user?.is_admin || this._config.display_mode === "summary") return "";
-    const labels={auth:"需重新登录",verify:"需官网验证",limited:"平台限流",network:"连接失败",stale:"保留上次结果",success:"已同步",partial:"部分同步",failed:"同步失败"};
+    const labels={auth:"需重新登录",token_refresh:"令牌更新待重试",verify:"需官网验证",limited:"平台限流",network:"连接失败",stale:"保留上次结果",success:"已同步",partial:"部分同步",failed:"同步失败"};
     const accounts=this._accounts().filter(a=>this._activeAccount==="all"||accountId(a)===this._activeAccount);
     const logs=accounts.map(a=>{
       const items=a.sync_log || [];
-      return `<details><summary>${escapeHTML(this._accountLabel(a,accounts))} · ${labels[items[0]?.outcome] || "暂无记录"}</summary>
+      return `<details><summary>${escapeHTML(this._accountLabel(a,accounts))} · ${labels[items[0]?.outcome] || labels[a.login?.state] || "暂无记录"}</summary>
+      ${this._loginHistoryPanel(a)}
       ${items.map(l=>`<div class="gt-line"><span>${escapeHTML(formatDateTime(l.at))} · ${labels[l.outcome]||"未完成"}<small>${Number(l.duration_ms)} ms · 间隔 ${Number(l.interval)} 分钟</small></span>${l.total==null?"":`<b>${Number(l.total)} 件 · ${Number(l.tickets)} 个码</b>`}</div>`).join("")}
       <details class="gt-feedback"><summary>预览反馈日志（可选）</summary>
         <p>仅此账号，默认不含件数、账号名、单号、取件码和登录信息。请核对下方文字，复制或下载后自行决定是否分享。</p>
@@ -2416,7 +2491,7 @@ class GuoTraceCard extends HTMLElement {
       </details>
       </details>`;
     }).join("");
-    return `<p>按账号保留本次加载后最近 16 次同步的汇总，不含登录资料和单号。后台分页前的件数与最终列表可能不同。</p>${logs||"暂无同步记录"}
+    return `<p>登录记录按账号保留最多 7 天。本次加载后另显示最近 16 次同步汇总，不含登录资料和单号。后台分页前的件数与最终列表可能不同。</p>${logs||"暂无同步记录"}
     <p>卡片 v${CARD_VERSION} · <a target="_blank" rel="noopener noreferrer" href="https://github.com/bilezhou/homeassistant-guotrace/blob/main/CHANGELOG.md">查看更新日志</a></p>`;
   }
 
@@ -2849,6 +2924,7 @@ class GuoTraceCard extends HTMLElement {
       loading: "正在查询物流轨迹…",
       missing: "当前账号中找不到这件包裹，请关闭后刷新账号。",
       busy: `查询较频繁，请在 ${Math.max(1, Number(retry) || 1)} 秒后重试。`,
+      token_refresh: "临时令牌更新未完成，请等待下次同步后再查看物流。",
       authentication: "登录已失效，请在设备与服务中重新认证此账号。",
       verification: "平台需要验证，请先打开官方应用确认。",
       unsupported: "此平台仅提供已同步的信息，暂无更多轨迹。",

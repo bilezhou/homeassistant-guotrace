@@ -589,3 +589,72 @@ def test_locker_final_scan_follows_a_distinct_deposit(client, variant):
         assert "18:30" in result.signed_time
         parcel.refresh_status()
         assert parcel.canonical_status.value=="delivered"
+
+
+@pytest.mark.parametrize("stage", ["page", "detail"])
+def test_token_failure_keeps_readable_list_without_more_detail_calls(client, stage):
+    api = importlib.import_module(client.__class__.__module__)
+    page = {"data":{"packages":[{"mailNo":"TEST1000001"},{"mailNo":"TEST1000002"}],
+                    "totalPage":2 if stage=="page" else 1}}
+    client._async_call = AsyncMock(side_effect=[page,api.CainiaoTokenError("private-data")])
+    client._async_detail = AsyncMock(side_effect=api.CainiaoTokenError("private-data"))
+    result = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=5))
+    assert result.partial and len(result.parcels)==2
+    assert "令牌" in result.warning and "private-data" not in result.warning
+    assert client._async_detail.await_count == (0 if stage=="page" else 1)
+
+
+@pytest.mark.parametrize("exc", ["CainiaoSessionExpired", "CainiaoVerificationRequired", "CainiaoAuthError"])
+def test_second_page_explicit_denial_stops_before_details(client, exc):
+    api = importlib.import_module(client.__class__.__module__)
+    error = getattr(api, exc)
+    client._async_call = AsyncMock(side_effect=[
+        {"data":{"packages":[{"mailNo":"TEST1000001"}],"totalPage":2}},error("denied")
+    ])
+    client._async_detail = AsyncMock(return_value={})
+    with pytest.raises(error):
+        asyncio.run(client.async_fetch_snapshot("demo",detail_limit=1))
+    client._async_detail.assert_not_called()
+
+
+def test_temporary_failure_then_successful_scheduled_refresh(qr_login):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    session = MagicMock()
+    session.get.side_effect = [
+        _list_response("FAIL_SYS_TOKEN_EXPIRED"),
+        _list_response("SUCCESS", "_m_h5_tk=sample_200; Path=/; Secure"),
+    ]
+    original = "unb=demo; _m_h5_tk=sample_100"
+    client = api.CainiaoClient(session, original)
+    with pytest.raises(api.CainiaoTokenError):
+        asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0))
+    assert session.get.call_count == 1 and client.cookie_header == original
+    result = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0))
+    assert not result.partial and session.get.call_count == 2
+    assert client.credential_updates == {"cookie":"unb=demo; _m_h5_tk=sample_200"}
+
+
+def test_second_page_rate_limit_does_not_trigger_more_requests(client):
+    api = importlib.import_module(client.__class__.__module__)
+    client._async_call = AsyncMock(side_effect=[
+        {"data":{"packages":[{"mailNo":"TEST1000001"}],"totalPage":2}},api.CainiaoRateLimitError("limited")
+    ])
+    client._async_detail = AsyncMock(return_value={})
+    result = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=5))
+    assert result.partial and len(result.parcels)==1 and "限流" in result.warning
+    client._async_detail.assert_not_called()
+    assert client.sync_stage == "page" and client.sync_issue == "limited"
+
+
+@pytest.mark.parametrize("status, failure", [(429, "CainiaoRateLimitError"), (200, "CainiaoResponseError")])
+def test_first_page_failure_is_classified_without_provider_text(qr_login, status, failure):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    session = MagicMock()
+    response = _list_response("PRIVATE_UNKNOWN_ERROR")
+    response.__aenter__.return_value.status = status
+    session.get.return_value = response
+    client = api.CainiaoClient(session, "unb=demo; _m_h5_tk=sample_100")
+    with pytest.raises(getattr(api, failure)) as exc:
+        asyncio.run(client.async_fetch_snapshot("demo", detail_limit=0))
+    assert "PRIVATE" not in str(exc.value) and session.get.call_count == 1
+    assert client.sync_stage == "list"

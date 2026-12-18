@@ -1684,6 +1684,14 @@ class TaobaoClient(BaseProvider):
     def credential_updates(self) -> dict[str, str]:
         return {CONF_COOKIE: self._cainiao.cookie_header}
 
+    @property
+    def sync_stage(self) -> str:
+        return self._cainiao.sync_stage
+
+    @property
+    def sync_issue(self) -> str:
+        return self._cainiao.sync_issue
+
     async def async_timeline(self, tracking: str) -> list[TrackingEvent]:
         return await self._cainiao.async_timeline(tracking)
 

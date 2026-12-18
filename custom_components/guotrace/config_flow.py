@@ -69,6 +69,7 @@ from .const import (
     PROVIDERS,
 )
 from .const import COURIER_SERVICES as SERVICES, DATA_COURIER
+from .login_history import record as record_login
 from .providers import (
     FengchaoChallenge,
     FengchaoClient,
@@ -168,6 +169,8 @@ def _flow_error(error: Exception) -> str:
 
 
 def _import_error(platform: str, error: Exception) -> str:
+    if platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) and isinstance(error, CainiaoTokenError):
+        return "web_token_refresh"
     key = _flow_error(error)
     if key == "invalid_auth" and isinstance(error, CainiaoAuthError):
         if platform == PLATFORM_JD:
@@ -694,7 +697,7 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             original_id = web_account_id(self._platform, entry.data) or original_id
         if validation.account_id != original_id:
             raise ValueError("wrong_account")
-        return self.async_update_reload_and_abort(
+        result = self.async_update_reload_and_abort(
             entry,
             data_updates={
                 CONF_PLATFORM: self._platform,
@@ -708,6 +711,8 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             },
             reason="reauth_successful",
         )
+        record_login(self.hass, entry, "reauth", "reauth_ok")
+        return result
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None

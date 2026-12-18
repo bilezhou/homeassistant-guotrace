@@ -1684,3 +1684,48 @@ test("private waybills work without a pickup code and require explicit carrier c
   c.setConfig({display_mode:"summary"});
   assert.doesNotMatch(c._managementBar([]),/我的运单/);
 });
+
+test("temporary Cainiao token refresh has its own safe account and feedback state",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full",show_account:true});
+  c._hass={user:{is_admin:true},config:{version:"2026.2.3"}};
+  for(const platform of ["cainiao","taobao"]){
+    const a={entry_id:"e",platform,stale:true,login:{state:"token_refresh"},
+      sync_log:[{outcome:"token_refresh",duration_ms:15,interval:15}]};
+    c._payload={accounts:[a],packages:[]};
+    assert.match(c._loginPanel("e"),/令牌更新待重试/);
+    assert.match(c._loginPanel("e"),/等待下次自动同步/);
+    assert.doesNotMatch(c._loginPanel("e"),/定位原账号 → 重新认证/);
+    assert.match(c._tools([a]),/令牌更新待重试/);
+    assert.equal(c._feedbackLog(a).match(/token_refresh/g)?.length,2);
+  }
+});
+
+test("admin login history exports bounded categories and elapsed time only",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full",show_account:true});
+  c._hass={user:{is_admin:true},config:{version:"2026.2.3"}};
+  const history={minutes:1440,totals:{success:2,private:15,auth:99999},last:{success:0,auth:0},
+    recovered:1,last_recovery:15,expiry_after_config:1440,persistent:false,
+    events:[{stage:"sync",outcome:"success",ago:0,count:2,raw:"private"},
+      {stage:"page",outcome:"token_refresh",ago:15,count:1},
+      {stage:"private",outcome:"auth",ago:3,count:1},{stage:"list",outcome:"constructor",ago:0,count:1},
+      {stage:"list",outcome:"verify",ago:99999,count:1}]};
+  const a={platform:"taobao",entry_id:"e",login:{state:"success",history}};
+  c._payload={accounts:[a],packages:[]};
+  for(const panel of [c._loginPanel("e"),c._syncPanel()]){
+    assert.match(panel,/登录记录 · 最近 7 天/);
+    assert.match(panel,/最近一次间隔约 15 分钟/);
+    assert.match(panel,/本次仅在内存记录/);
+    assert.doesNotMatch(panel,/private|99999|constructor/);
+  }
+  const log=c._feedbackLog(a);
+  assert.match(log,/15 \/ page \/ token_refresh \/ 1/);
+  assert.match(log,/重新配置到报告过期 1440 分钟/);
+  assert.doesNotMatch(log,/private|99999|constructor|verify/);
+  c._hass.user.is_admin=false;
+  assert.equal(c._loginHistoryPanel(a)+c._feedbackLog(a),"");
+  c._hass.user.is_admin=true;
+  c.setConfig({display_mode:"summary"});
+  assert.equal(c._loginHistoryPanel(a)+c._feedbackLog(a),"");
+});

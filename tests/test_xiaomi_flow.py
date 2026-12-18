@@ -496,3 +496,9 @@ def test_jd_shared_identity_cannot_be_shadowed_by_a_duplicate(flow_module, extra
     with pytest.raises(flow_module.SessionImportError) as err:
         flow_module._credential_data("jd", {"cookie":"pin=demo; thor=desktop", "jd_hk_request":listing})
     assert err.value.code == "jd_hk_pair"
+
+
+@pytest.mark.parametrize("platform", ["taobao", "cainiao"])
+def test_web_import_token_update_is_not_explicit_session_expiry(flow_module, platform):
+    assert flow_module._import_error(platform,flow_module.CainiaoTokenError("private")) == "web_token_refresh"
+    assert flow_module._import_error(platform,flow_module.CainiaoSessionExpired("private")) == "web_taobao_rejected"
