@@ -2009,8 +2009,9 @@ async def test_login_health_preserves_scope_and_recovers_after_failed_setup(runt
     active = (await result())["accounts"][0]
     assert active["login"]["state"] == "success" and not active.get("reauth")
     assert active["login"]["version"] == runtime.websocket.VERSION
-    coord.data.jd_order_state = "renderer_unavailable"
-    assert (await result())["accounts"][0]["login"]["order_state"] == "renderer_unavailable"
+    for reason in ("renderer_unavailable", "hk_detail_redirect", "hk_no_waybill"):
+        coord.data.jd_order_state = reason
+        assert (await result())["accounts"][0]["login"]["order_state"] == reason
     coord.data.jd_order_state = "private user text"
     assert "order_state" not in (await result())["accounts"][0]["login"]
     conn.user.is_admin = False
@@ -2056,11 +2057,12 @@ async def test_separate_locker_receipt_updates_live_snapshot(runtime, platform):
 
 
 @pytest.mark.asyncio
-async def test_jd_redirect_preserves_previous_time_warning_and_expiry(runtime, monkeypatch):
+@pytest.mark.parametrize("reason", ["international_redirect", "hk_detail_redirect", "hk_no_waybill"])
+async def test_jd_redirect_preserves_previous_time_warning_and_expiry(runtime, monkeypatch, reason):
     coord = order_coord(runtime, "jd")
     success = runtime.providers._snapshot("jd", "test", "sample", [])
-    redirect = runtime.providers._snapshot("jd", "test", "sample", [], partial=True, warning="跳转到国际站")
-    redirect.jd_order_state = "international_redirect"
+    redirect = runtime.providers._snapshot("jd", "test", "sample", [], partial=True, warning="本次未核实")
+    redirect.jd_order_state = reason
     coord.client.async_fetch_snapshot = AsyncMock(side_effect=[success, redirect, redirect])
     now = [1.]
     monkeypatch.setattr(runtime.coordinator, "monotonic", lambda: now[0])
@@ -2068,10 +2070,11 @@ async def test_jd_redirect_preserves_previous_time_warning_and_expiry(runtime, m
     now[0] += 60
     coord.data = await coord._async_update_data()
     assert coord.data.stale and coord.data.updated_at == success.updated_at
-    assert "国际站" in coord.data.warning and "保留" in coord.data.warning
+    assert coord.data.jd_order_state == reason
+    assert "未核实" in coord.data.warning and "保留" in coord.data.warning
     now[0] += 3541
     fresh = await coord._async_update_data()
-    assert not fresh.stale and fresh.partial and fresh.jd_order_state == "international_redirect"
+    assert not fresh.stale and fresh.partial and fresh.jd_order_state == reason
 
 
 @pytest.mark.asyncio

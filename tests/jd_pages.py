@@ -22,8 +22,34 @@ def check(page, reader):
         <div class="order-item">待收货<a href="https://details.jd.com/normal/item.action?orderId=567890">订单详情</a></div>
     """)
     assert evaluate(reader["_HK_LIST"],"order.jd.hk","/center/list.action") == {
-        "state":"links","ids":["567890", "123456"]}
+        "state":"links","ids":["567890", "123456"],"routes":{
+            "567890":"https://details.jd.com/normal/item.action?orderId=567890",
+            "123456":"https://details.jd.com/normal/item.action?orderid=123456"}}
     assert evaluate(reader["_HK_LIST"])["state"] == "unavailable"
+    page.set_content("""
+        <div class="order-item">订单编号：123456 待发货<button>订单详情</button></div>
+        <div class="order-card">订单编号：234567
+          <a href="https://details.jd.com/normal/item.action?orderid=234567">234567</a>
+          <button data-href="https://details.jd.com/normal/item.action?orderid=234567&amp;source=demo">订单详情</button>
+        </div>
+        <div class="order-card">订单编号：345678
+          <a href="https://details.jd.com/normal/item.action?orderid=456789">订单详情</a>
+        </div>
+        <a aria-hidden="true" href="https://details.jd.com/normal/item.action?orderid=567890">订单详情</a>
+        <button disabled data-href="https://details.jd.com/normal/item.action?orderid=678901">订单详情</button>
+    """)
+    candidates=evaluate(reader["_HK_LIST"],"order.jd.hk","/center/list.action")
+    assert candidates["ids"] == ["234567","123456"]
+    target=reader["_hk_detail_target"]("234567", candidates["routes"])
+    assert target=="https://details.jd.com/normal/item.action?orderid=234567&source=demo"
+    page.set_content("订单详情 订单编号：234567")
+    detail=reader["_VERIFIED_DETAIL"].replace("__ORDER__","234567")
+    assert evaluate(detail)=={"state":"no_waybill"}
+    assert evaluate(detail,path="/not-details")=={"state":"detail_redirect"}
+    page.evaluate("document.body.append(' 快递单号：DEMO123456')")
+    assert evaluate(detail)["row"]["codes"]==["DEMO123456"]
+    page.set_content("订单详情 订单编号：234567*** 快递单号：DEMO123456")
+    assert evaluate(detail)=={"state":"loading"}
     page.set_content("""
         <div class="order-item">订单编号：123456 等待收货<button>订单详情</button></div>
         <div class="order-card">订单号：234567 <div role="button">订单详情</div></div>

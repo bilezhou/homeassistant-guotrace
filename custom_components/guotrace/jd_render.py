@@ -220,7 +220,7 @@ def read_orders(page, limit):
 
 
 # Each stage reads only public, visible elements of the user's signed-in page.
-# Never copy page state, execute a link from a row, or expose an order ID to HA.
+# Never inspect private app state or send order IDs or navigation URLs to HA.
 _HK_LIST = r"""(() => {
     if(location.href==="about:blank" || document.readyState==="loading") return {state:"loading"};
     const text=document.body?.innerText||"";
@@ -231,26 +231,35 @@ _HK_LIST = r"""(() => {
        /请(?:先|重新)?登录后查看订单|登录状态已失效/.test(text)) return {state:"login"};
     if(location.origin!=="https://order.jd.hk" || location.pathname!=="/center/list.action")
         return {state:"unavailable"};
-    const ids=new Map();
+    const ids=new Map(), routes=new Map();
     const card="tbody[id],.order-item,.order-card,[class*='orderItem'],[class*='order-card'],[class*='orderCard'],[class*='order-item']";
-    const add=(id,hint)=>{
+    const add=(id,hint,url)=>{
         if(/交易关闭|已取消|待付款/.test(hint)) return;
-        const priority=/待收货|等待收货|已发货|运输中|派送中/.test(hint)?0:1;
+        const priority=/待收货|等待收货|已发货|运输中|派送中/.test(hint)?0:
+                       /待发货|等待发货|待出库|等待出库/.test(hint)?2:1;
         ids.set(id,Math.min(priority,ids.get(id)??1));
+        // A card can have both an order-number link and a richer details link.
+        if(url && (!routes.has(id) || (!routes.get(id).includes("&") && url.includes("&")))){
+            routes.set(id,url);
+        }
     };
     for(const a of document.querySelectorAll("a[href], [data-href]")) {
-        if(!a.getClientRects().length) continue;
+        if(!a.getClientRects().length || getComputedStyle(a).visibility!=="visible" ||
+           a.closest("[disabled],[aria-disabled=true],[hidden],[aria-hidden=true],form")) continue;
         let u;
         try { u=new URL(a.href || a.dataset.href,location.origin); } catch { continue; }
-        if(u.origin!=="https://details.jd.com" || u.username || u.password ||
-           u.pathname!=="/normal/item.action") continue;
+        if(u.origin!=="https://details.jd.com" || u.username || u.password || u.hash ||
+           u.pathname!=="/normal/item.action" || u.href.length>2048) continue;
         const keys=[...u.searchParams].filter(([k])=>k.toLowerCase()==="orderid");
         if(keys.length!==1 || !/^[0-9]{6,24}$/.test(keys[0][1])) continue;
         const id=keys[0][1];
         const label=(a.innerText||"").replace(/\s+/g,"");
-        if(!/^(?:订单详情|查看订单|查看详情|查看物流|物流详情|訂單詳情|訂單詳細)$/.test(label)
+        if(!/^(?:订单详情|查看订单详情|查看订单|查看详情|查看物流|物流详情|訂單詳情|訂單詳細)$/.test(label)
            && label.replace(/^(订单编号|订单号|訂單編號|訂單號)[:：]?/,"")!==id) continue;
-        add(id,a.closest(card)?.innerText||"");
+        const hint=a.closest(card)?.innerText||"";
+        const visible=[...hint.matchAll(/(?:订单编号|订单号码?|訂單編號|訂單號)\s*[:：]?\s*([0-9*＊]+)/g)];
+        if(visible.some(m=>m[1]!==id)) continue;
+        add(id,hint,u.href);
         if(ids.size===40) break;
     }
     // Some listings display a button instead of a details URL. Require one
@@ -274,8 +283,12 @@ _HK_LIST = r"""(() => {
             break;
         }
     }
-    return ids.size ? {state:"links", ids:[...ids].sort((a,b)=>a[1]-b[1]).map(a=>a[0])}
-                    : {state:"loading"};
+    if(!ids.size)return {state:"loading"};
+    const sorted=[...ids].sort((a,b)=>a[1]-b[1]).map(a=>a[0]);
+    const selected=sorted.slice(0,3).filter(id=>routes.has(id));
+    return {state:"links", ids:sorted, ...(selected.length ? {
+        routes:Object.fromEntries(selected.map(id=>[id,routes.get(id)]))
+    } : {})};
 })()"""
 
 
@@ -288,13 +301,13 @@ _VERIFIED_DETAIL = r"""(() => {
     if(/^(?:passport|plogin)\.jd\.(?:com|hk)$/.test(location.hostname) ||
         /请(?:先|重新)?登录后查看订单|登录状态已失效/.test(text))return {state:"login"};
     if(location.origin!=="https://details.jd.com" || location.pathname!=="/normal/item.action")
-        return {state:"unavailable"};
+        return {state:"detail_redirect"};
     const expected="__ORDER__";
-    const visible=new Set(Array.from(text.matchAll(/(?:订单编号|订单号码?|訂單編號|訂單號)\s*[:：]?\s*(\d{6,24})(?!\d)/g),m=>m[1]));
+    const visible=new Set(Array.from(text.matchAll(/(?:订单编号|订单号码?|訂單編號|訂單號)\s*[:：]?\s*([0-9*＊]+)/g),m=>m[1]));
     if(visible.size!==1 || !visible.has(expected)) return {state:"loading"};
     const result=__DETAIL_READER__;
     if(result?.check)return {state:"check"};
-    if(!result?.codes?.length) return {state:"loading"};
+    if(!result?.codes?.length) return {state:result?"no_waybill":"loading"};
     const field=selector=>Array.from(document.querySelectorAll(selector))
                     .find(el=>el.getClientRects().length);
     const title=field(".goods-name,.p-name,.sku-name,.item-name,.product-name")?.innerText||"";
@@ -309,7 +322,7 @@ _VERIFIED_DETAIL = r"""(() => {
 def _jd_page_result(page, script, attempts):
     """Wait for a stable rendered row, including delayed logistics blocks."""
     previous = None
-    login_frames = 0
+    pending, frames = None, 0
     for _ in range(attempts):
         if page.deadline - time.monotonic() < 2:
             break
@@ -317,20 +330,51 @@ def _jd_page_result(page, script, attempts):
         view = page.view(script)
         # A browser redirect can briefly display a sign-in page. Observe the
         # original navigation only. A challenge or rate limit still stops now.
-        if view and view.get("state") == "login":
+        state = view.get("state") if view else None
+        if state in ("login", "detail_redirect", "no_waybill"):
             previous = None
-            login_frames += 1
+            frames = frames + 1 if pending == state else 1
+            pending = state
             continue
-        login_frames = 0
+        pending, frames = None, 0
         if not view or view.get("state") == "loading":
             previous = None
             continue
-        if view.get("state") not in {"links", "orders"} or view == previous:
+        # Link parameters may change while the same rows remain visible.
+        stable = view.get("ids") if state == "links" else view
+        if state not in {"links", "orders"} or (previous is not None and stable == previous):
             return view
-        previous = view
-    if login_frames >= 2:
-        return {"state": "login"}
+        previous = stable
+    if frames >= 2:
+        return {"state": pending}
     return {"state": "incomplete"}
+
+
+def _hk_detail_target(key, routes):
+    """Follow the visible site's original route only on the fixed read-only endpoint."""
+    base = "https://details.jd.com/normal/item.action?"
+    if not re.fullmatch(r"[0-9]{6,24}", key) or not isinstance(routes, dict):
+        return None
+    if key not in routes:
+        # A button may expose only the visible order number.
+        return base + "orderid=" + key
+    url = routes[key]
+    if not isinstance(url, str) or len(url) > 2048 or not url.startswith(base):
+        return None
+    seen = set()
+    for item in url[len(base):].split("&"):
+        name, sep, value = item.partition("=")
+        name = name.lower()
+        if name not in {"orderid", "source", "from", "passkey"} or name in seen or not sep:
+            return None
+        if name == "orderid" and value != key:
+            return None
+        if not re.fullmatch(r"(?:[A-Za-z0-9._~+=/-]|%[0-9A-Fa-f]{2})+", value):
+            return None
+        if re.search(r"%(?:0[0-9A-F]|1[0-9A-F]|7F)", value, re.I):
+            return None
+        seen.add(name)
+    return url if "orderid" in seen else None
 
 
 def read_hk_orders(page, options):
@@ -349,13 +393,16 @@ def read_hk_orders(page, options):
     if listing.get("state") != "links":
         return {"state": listing.get("state", "incomplete")}
     ids = list(dict.fromkeys(k for k in listing["ids"] if isinstance(k, str) and re.fullmatch(r"[0-9]{6,24}", k)))
-    rows = []
+    rows, outcomes = [], set()
     for key in ids[:limit]:
         if page.deadline - time.monotonic() < 6:
             break
+        target = _hk_detail_target(key, listing.get("routes", {}))
+        if not target:
+            continue
         context = page.open_jd_isolated("details.jd.com", options["cookies"])
         try:
-            page.command("Page.navigate", url="https://details.jd.com/normal/item.action?orderid=" + key)
+            page.command("Page.navigate", url=target)
             detail = _jd_page_result(page, _VERIFIED_DETAIL.replace("__ORDER__", key), 15)
         finally:
             page.discard_jd_context(context)
@@ -365,7 +412,13 @@ def read_hk_orders(page, options):
             return {"state": detail["state"]}
         if detail["state"] == "orders":
             rows.append(detail["row"])
-    return {"state": "orders", "rows": rows} if rows else {"state": "incomplete"}
+        outcomes.add(detail["state"])
+    if rows:
+        return {"state":"orders", "rows":rows}
+    for reason in ("detail_redirect", "no_waybill"):
+        if reason in outcomes:
+            return {"state":reason}
+    return {"state":"incomplete"}
 
 
 def read_site(page, options):

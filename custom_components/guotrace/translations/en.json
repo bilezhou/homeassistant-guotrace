@@ -161,6 +161,8 @@
       "jd_backup_kind": "Choose the other type of JD session (one desktop and one mobile web).",
       "jd_backup_invalid": "The alternate JD login could not be verified. Check it or clear the optional field.",
       "jd_hk_pair": "Copy the mainland details request and the HK list request separately, with their URLs. Leave backup empty. Do not edit or duplicate either request.",
+      "jd_hk_detail_redirect": "A JD order opened from the HK list left the details page. No waybill was verified. Check the official site or add the waybill manually. Changes were not saved.",
+      "jd_hk_no_waybill": "An order number matched, but no complete waybill was found on the details page. Try when a shipped order shows its waybill. No need to sign in repeatedly. Changes were not saved.",
       "jd_hk_unconfirmed": "No verified waybill. Check the visible order number or link in the HK list and the matching waybill on the details page. Changes were not saved.",
       "jd_hk_renderer": "HK list access requires working Chromium in the Home Assistant runtime.",
       "jd_hk_list_login": "The HK list still shows sign-in. No mainland details were opened. If you see your orders on the website, avoid repeated sign-ins. You can add waybills manually in GuoTrace.",

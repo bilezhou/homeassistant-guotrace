@@ -1558,7 +1558,7 @@ test("JD optional list source is visible without leaking pasted request fields",
   assert.match(report,/hk_incomplete/);
   assert.match(report,/hk_desktop/);
   assert.doesNotMatch(report,/private|secret/);
-  for (const state of ["hk_list_login","hk_detail_login"]) {
+  for (const state of ["hk_list_login","hk_detail_login","hk_detail_redirect","hk_no_waybill"]) {
     const logged=c._feedbackLog({platform:"jd",login:{...login,state:"auth",order_state:state}});
     assert.ok(logged.includes(state));
     assert.doesNotMatch(logged,/private|secret/);

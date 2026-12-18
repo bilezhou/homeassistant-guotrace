@@ -1289,3 +1289,19 @@ def test_jd_hk_never_activates_on_other_redirects(modules, monkeypatch, target):
     with pytest.raises((p.JdInternationalRedirect, p.CainiaoVerificationRequired)):
         asyncio.run(client.async_validate())
     render.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["detail_redirect", "no_waybill"])
+def test_jd_hk_incomplete_details_cannot_clear_or_accept_account(modules, monkeypatch, reason):
+    p = modules.providers
+    client = p.WebOrderClient(MockSession(), "jd", {
+        "cookie":"pin=example; thor=domestic", "jd_hk_cookie":"thor=listOnly", "jd_details_only":True,
+    })
+    monkeypatch.setattr(p, "_render_orders", MagicMock(return_value={"state":reason}))
+    with pytest.raises(p.SessionImportError) as failed:
+        asyncio.run(client.async_validate())
+    assert failed.value.code == "jd_hk_" + reason
+    snapshot = asyncio.run(client.async_fetch_snapshot("demo", detail_limit=1))
+    assert snapshot.jd_order_state == "hk_" + reason
+    assert snapshot.partial and not snapshot.parcels and not snapshot.order_summary
+    assert "listOnly" not in str(snapshot)

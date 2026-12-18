@@ -2208,13 +2208,22 @@ class WebOrderClient(BaseProvider):
             raise CainiaoAuthError("请检查京东香港站订单列表和国内详情页的登录状态")
         snapshot = self._rendered_snapshot(result, name) if state == "orders" else None
         if not snapshot or not snapshot.parcels:
-            unsupported = state == "unsupported"
+            if state == "unsupported":
+                reason, error = "renderer_unavailable", "jd_hk_renderer"
+                message = "香港站需要可用的 Chromium 渲染环境。"
+            elif state == "detail_redirect":
+                reason, error = "hk_detail_redirect", "jd_hk_detail_redirect"
+                message = "有订单跳离了京东详情页，未核实到运单。请在官网从列表打开详情，查看是否显示物流。"
+            elif state == "no_waybill":
+                reason, error = "hk_no_waybill", "jd_hk_no_waybill"
+                message = "已核对到京东订单编号，详情中未识别到完整运单号。请在官网查看发货进度。"
+            else:
+                reason, error = "hk_incomplete", "jd_hk_unconfirmed"
+                message = "香港站未核实到运单，数量未知。请检查详情读取上限和官网订单详情。"
             if validating:
-                raise SessionImportError("jd_hk_renderer" if unsupported else "jd_hk_unconfirmed")
-            snapshot = _snapshot(self.platform, self.account_id, name, [], partial=True,
-                                 warning="香港站需要可用的 Chromium 渲染环境。" if unsupported else
-                                 "香港站未核实到运单，数量未知。请检查详情读取上限和官网订单详情。")
-            snapshot.jd_order_state = "renderer_unavailable" if unsupported else "hk_incomplete"
+                raise SessionImportError(error)
+            snapshot = _snapshot(self.platform, self.account_id, name, [], partial=True, warning=message)
+            snapshot.jd_order_state = reason
             return snapshot
         # The bounded scan cannot establish full account coverage.
         snapshot.partial = True

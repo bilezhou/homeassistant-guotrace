@@ -191,7 +191,7 @@ def _attach_logins(hass, rows, restrict, revision_parts):
                 info["details_only"] = True
         if platform == "jd" and order_state in (
             "international_redirect", "list_incomplete", "renderer_unavailable", "page_unreadable", "mobile_no_waybill",
-            "no_waybill", "orders", "empty", "partial", "verification", "hk_incomplete",
+            "no_waybill", "orders", "empty", "partial", "verification", "hk_incomplete", "hk_detail_redirect", "hk_no_waybill",
         ):
             info["order_state"] = order_state
         source = getattr(getattr(coordinator, "data", None), "jd_read_source", None)

@@ -9,7 +9,7 @@ from datetime import timedelta
 
 DOMAIN = "guotrace"
 NAME = "裹迹 · GuoTrace"
-VERSION = "0.11.10"
+VERSION = "0.11.11"
 
 PLATFORMS = ["sensor"]
 
