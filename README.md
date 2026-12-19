@@ -1,8 +1,9 @@
 <div align="center">
   <img src="custom_components/guotrace/brand/icon.png" width="76" alt="裹迹图标">
   <h1>裹迹 · GuoTrace</h1>
+  <p><strong>本项目已停止维护。</strong></p>
+  <p>不再发布更新、修复问题或回复反馈。现有版本和使用文档保留供查阅。</p>
   <p>在 Home Assistant 里查全家的快递。</p>
-  <p>本项目由AI自动维护</p>
   <p><a href="#功能">功能</a> · <a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#常见问题">常见问题</a> · <a href="CHANGELOG.md"><b>更新日志</b></a></p>
 </div>
 
@@ -80,7 +81,7 @@
 
 </details>
 
-[更多问题](docs/troubleshooting.md) · [附上反馈日志（可选）](docs/troubleshooting.md#如何提供有用的反馈) · [提交 Issue](https://github.com/bilezhou/homeassistant-guotrace/issues/new/choose) · [隐私与安全](SECURITY.md) · [参与开发](CONTRIBUTING.md)
+[更多问题](docs/troubleshooting.md) · [查看历史问题](https://github.com/bilezhou/homeassistant-guotrace/issues) · [隐私与安全](SECURITY.md) · [开发文档](CONTRIBUTING.md)
 
 反复要求登录时，管理员可在「登录管理」查看[近 7 天登录记录](docs/troubleshooting.md#登录记录怎么看)，在「取件工具 → 同步记录」预览单个账号的反馈日志。请勿公开 Cookie、取件码、HA 原始日志或未打码的截图。
 
