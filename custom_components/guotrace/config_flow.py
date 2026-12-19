@@ -170,6 +170,8 @@ def _flow_error(error: Exception) -> str:
 
 
 def _import_error(platform: str, error: Exception) -> str:
+    if platform == PLATFORM_PDD and isinstance(error, CainiaoSessionExpired):
+        return "pdd_session_expired"
     if platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) and isinstance(error, CainiaoTokenError):
         return "web_token_refresh"
     key = _flow_error(error)
@@ -697,6 +699,10 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._platform in LOGIN_PAGES:
             original_id = web_account_id(self._platform, entry.data) or original_id
         if validation.account_id != original_id:
+            if self._platform == PLATFORM_CAINIAO and not parse_cookie_header(
+                credentials.get(CONF_COOKIE, "")
+            ).get("unb"):
+                raise SessionImportError("cainiao_identity_incomplete")
             raise ValueError("wrong_account")
         if self._platform == PLATFORM_JD and getattr(entry, "options", {}).get("jd_browser_profile"):
             if not await clear_jd_profile(entry.entry_id):

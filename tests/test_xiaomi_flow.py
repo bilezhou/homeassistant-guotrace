@@ -391,6 +391,23 @@ def test_pdd_shortcut_supports_request_or_cookie_without_switch(flow_module):
     assert flow_module._flow_error(flow_module.StationServiceUnavailable("test")) == "pdd_station_unavailable"
 
 
+def test_expired_pdd_and_incomplete_cainiao_reauth(flow_module, monkeypatch):
+    assert flow_module._import_error("pdd", flow_module.CainiaoSessionExpired()) == "pdd_session_expired"
+    flow = flow_module.GuoTraceConfigFlow()
+    flow._platform = "cainiao"
+    flow._reauth_entry = SimpleNamespace(data={"account_id": "original"})
+    flow._provider_session = MagicMock()
+    flow.async_update_reload_and_abort = MagicMock()
+    monkeypatch.setattr(flow_module, "async_validate_provider", AsyncMock(
+        return_value=SimpleNamespace(account_id="other")))
+    with pytest.raises(flow_module.SessionImportError) as exc:
+        asyncio.run(flow._async_finish_reauth({"cookie": "lgc=PRIVATE"}))
+    assert flow_module._import_error("cainiao", exc.value) == "cainiao_identity_incomplete"
+    with pytest.raises(ValueError, match="wrong_account"):
+        asyncio.run(flow._async_finish_reauth({"cookie": "unb=other"}))
+    flow.async_update_reload_and_abort.assert_not_called()
+
+
 def test_jd_redirect_has_distinct_login_message(flow_module):
     error = flow_module.JdInternationalRedirect("test")
     assert flow_module._import_error("jd", error) == "jd_international_redirect"

@@ -39,6 +39,7 @@ from .api import (
     CainiaoError,
     CainiaoRateLimitError,
     CainiaoResponseError,
+    CainiaoSessionExpired,
     CainiaoVerificationRequired,
     _cainiao_time,
     _find_image,
@@ -221,6 +222,15 @@ class StationServiceUnavailable(CainiaoConnectionError):
     """The PDD station feed failed independently of the normal shopping order page."""
 
 
+def _check_pdd_login(payload: dict[str, Any]) -> None:
+    """The station API can carry the same business error on HTTP 424 and 200."""
+    code = str(payload.get("error_code", ""))
+    if code == "54001":
+        raise CainiaoVerificationRequired("请在拼多多完成官方验证")
+    if code == "40001":
+        raise CainiaoSessionExpired("拼多多登录已失效，请在原账号重新认证")
+
+
 class BaseProvider:
     """Small shared base for account-scoped provider clients."""
 
@@ -267,6 +277,12 @@ class BaseProvider:
                     raise CainiaoAuthError(f"{provider_name(self.platform)}会话失效或需要官方验证")
                 if (response.status == 424 and self.platform == PLATFORM_PDD
                         and urlparse(url).path == "/api/express_trackbox/station/package"):
+                    try:
+                        failure = json.loads(raw.decode("utf-8"))
+                    except (ValueError, RecursionError):
+                        failure = None
+                    if isinstance(failure, dict) and failure.get("success") is not True:
+                        _check_pdd_login(failure)
                     raise StationServiceUnavailable("拼多多驿站接口暂不可用（HTTP 424）")
                 if response.status == 429:
                     raise CainiaoRateLimitError(f"{provider_name(self.platform)}访问频繁，请稍后再试")
@@ -409,6 +425,7 @@ class PinduoduoClient(BaseProvider):
         self._token = str(data.get(CONF_ACCESS_TOKEN, "")).strip() or cookies.get("PDDAccessToken", "")
         # The order page and the pickup API live on different registrable domains.
         self._order_token = cookies.get("PDDAccessToken") or self._token
+        self._station_expired = False
         if not self._token:
             raise CainiaoAuthError("未找到拼多多 PDDAccessToken")
         self.account_id = web_account_id(self.platform, data)
@@ -428,6 +445,8 @@ class PinduoduoClient(BaseProvider):
         return {CONF_ACCESS_TOKEN: self._token, CONF_COOKIE: self._cookie}
 
     async def _call(self, path: str, body: dict[str, Any] | None) -> dict[str, Any]:
+        if self._station_expired:
+            raise CainiaoSessionExpired("拼多多驿站登录已失效，请在原账号重新配置")
         headers = {
             "AccessToken": self._token,
             "Referer": self._referer,
@@ -447,11 +466,8 @@ class PinduoduoClient(BaseProvider):
             headers=headers,
             json_body=body,
         )
+        _check_pdd_login(payload)
         code = str(payload.get("error_code", ""))
-        if code == "54001":
-            raise CainiaoVerificationRequired("请在拼多多完成官方验证")
-        if code == "40001":
-            raise CainiaoAuthError("拼多多会话失效")
         if code not in {"", "0", "1000000"}:
             raise CainiaoResponseError(f"拼多多接口业务错误：{code[:30]}")
         if self._uid and self._token == sent_token and payload.get("success") is True:
@@ -1001,8 +1017,16 @@ class PinduoduoClient(BaseProvider):
         detail_limit: int,
     ) -> ParcelSnapshot:
         station_failure = None
+        self.sync_stage = "list"
         try:
             groups = await self._station_groups()
+        except CainiaoSessionExpired as err:
+            # Only a separately rotated order session can still be used.
+            if not self._uid or self._order_token == self._token:
+                raise
+            self._station_expired = True
+            station_failure = err
+            groups = []
         except StationServiceUnavailable as err:
             if not self._uid:
                 raise
@@ -1066,7 +1090,11 @@ class PinduoduoClient(BaseProvider):
             elif not before.pickup_code and parcel.pickup_code:
                 by_number[key] = parcel
         parcels = list(by_number.values())
-        missing = ["驿站取件信息（HTTP 424）"] if station_failure else []
+        missing = []
+        if self._station_expired:
+            missing.append("驿站取件信息（驿站登录已失效，请在原账号重新配置）")
+        elif station_failure:
+            missing.append("驿站取件信息（HTTP 424）")
         pending: dict[str, dict[str, str]] = {}
         recent = []
         awaiting: dict[str, _OrderLookup] = {}
@@ -1074,6 +1102,7 @@ class PinduoduoClient(BaseProvider):
         complete_front = False
         more = False
         if self._uid:
+            self.sync_stage = "page"
             # The recent tab can show a cancellation after the saved pending page.
             # Any real waybill wins even if the tabs disagree.
             for tab, label in ((3, "待收货"), (2, "待发货"), (0, "最近订单")):
@@ -1106,6 +1135,9 @@ class PinduoduoClient(BaseProvider):
             missing.append("购物订单")
         # A failed station feed is never proof of an empty account.
         if station_failure and not (parcels or pending or (complete_front and recent)):
+            if self._station_expired:
+                self.sync_stage = "list"
+                raise station_failure
             raise StationServiceUnavailable(
                 "拼多多驿站暂不可用（HTTP 424），订单页也未返回可核对的列表。"
                 "请先在官方订单页检查登录，必要时在原账号菜单选择重新配置。"
@@ -1122,12 +1154,15 @@ class PinduoduoClient(BaseProvider):
         candidates = [i for i, p in enumerate(parcels) if p.canonical_status not in COMPLETED_STATUSES]
         candidates.sort(key=lambda i: parcels[i].tracking_number.upper() not in priority)
         selected = candidates[:max(0, detail_limit)]
+        self.sync_stage = "detail"
         for index in selected:
             parcel = parcels[index]
             try:
                 ref = awaiting.get(parcel.tracking_number.upper())
                 if ref and (direct := await self.async_order_shipment(parcel, ref)):
                     parcels[index] = direct
+                    continue
+                if self._station_expired:
                     continue
                 events = await self._detail(
                     parcel.tracking_number, lookups.get(parcel.tracking_number.upper()), parcel
@@ -1145,7 +1180,7 @@ class PinduoduoClient(BaseProvider):
             except CainiaoError as err:
                 _LOGGER.debug("Pinduoduo detail unavailable (%s)", type(err).__name__)
         else:
-            if selected and awaiting:
+            if selected and awaiting and not self._station_expired:
                 try:
                     await self._assistant_tickets([parcels[i] for i in selected], awaiting)
                 except CainiaoError as err:

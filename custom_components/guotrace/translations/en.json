@@ -125,6 +125,8 @@
       "rate_limited": "The platform temporarily rate-limited requests",
       "invalid_response": "The provider response format is not recognized",
       "wrong_account": "The new credentials belong to a different account",
+      "cainiao_identity_incomplete": "Unable to confirm the original Cainiao account. Check your Taobao account and use the full Cookie containing unb from your own logistics page. The original account has not changed.",
+      "pdd_session_expired": "Pinduoduo rejected this session. Confirm your orders are visible, then use the full Cookie from the orders page for the same account. Do not submit the expired session again.",
       "qr_not_confirmed": "The sign-in has not been confirmed on the phone yet",
       "taobao_qr_timeout": "GuoTrace stopped checking the previous code after 3 minutes. Scan the new code below and submit promptly after confirmation, or switch to cookie import.",
       "taobao_qr_expired": "Taobao reported that the previous code expired. A new code is shown below. If your phone immediately says it expired, try cookie import.",

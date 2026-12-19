@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.13";
+const CARD_VERSION = "0.11.14";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -1904,7 +1904,7 @@ class GuoTraceCard extends HTMLElement {
       const paired=["taobao","cainiao"].includes(a.platform);
       const pause=paired && ["verify","limited"].includes(info.extra_pause)?info.extra_pause:"";
       const reason=state==="verify"?"verify":pause||state;
-      const pending=(paired || jd) && Object.hasOwn(pauseAdvice,reason);
+      const pending=(paired || jd || a.platform==="pdd") && Object.hasOwn(pauseAdvice,reason);
       const advice=pending ? pauseAdvice[reason] : guide;
       const when=info.checked ? " · "+escapeHTML(formatDateTime(info.checked)) : "";
       const title=escapeHTML(this._accountLabel(a,all));

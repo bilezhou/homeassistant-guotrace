@@ -800,6 +800,52 @@ def test_094_jd_pending_and_current_station_scan(modules):
     assert "kind" not in snap.untracked_orders[1]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 424])
+@pytest.mark.parametrize("code,error", [(40001, "CainiaoSessionExpired"), ("54001", "CainiaoVerificationRequired")])
+async def test_pdd_station_login_rejection_stops_before_more_requests(modules, status, code, error):
+    response = MockResponse({"error_code": code, "error_msg": "PRIVATE"}, status=status)
+    request = MagicMock(return_value=response)
+    client = modules.providers.PinduoduoClient(
+        SimpleNamespace(request=request), {"cookie": "PDDAccessToken=demo; pdd_user_id=1"})
+    client._orders = AsyncMock()
+    with pytest.raises(getattr(modules.api, error)) as exc:
+        await client.async_fetch_snapshot("demo", detail_limit=1)
+    assert "PRIVATE" not in str(exc.value) and client.sync_stage == "list"
+    client._orders.assert_not_awaited()
+    request.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"not json", [], {"error_code": 123}, {"success": True, "error_code": 40001}])
+async def test_pdd_station_unknown_424_keeps_order_fallback(modules, body):
+    client = modules.providers.PinduoduoClient(
+        SimpleNamespace(request=lambda *a, **kw: MockResponse(body, status=424)),
+        {"cookie": "PDDAccessToken=demo; pdd_user_id=1"})
+    client._orders = AsyncMock(return_value=[])
+    with pytest.raises(modules.providers.StationServiceUnavailable):
+        await client.async_fetch_snapshot("demo", detail_limit=0)
+    assert client._orders.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_pdd_separate_order_session_preserved_without_retrying_expired_station(modules):
+    request = MagicMock(return_value=MockResponse({"error_code": "40001"}, status=424))
+    client = modules.providers.PinduoduoClient(SimpleNamespace(request=request),
+        {"cookie": "PDDAccessToken=orders; pdd_user_id=1", "access_token": "pickup"})
+    client._orders = AsyncMock(side_effect=lambda tab: [] if tab else [
+        {"trackingNumber": "DEMO12345888", "orderSn": "demo-22",
+         "orderStatusPrompt": "待收货", "shippingTime": "1700000000"}])
+    for _ in range(2):
+        data = await client.async_fetch_snapshot("demo", detail_limit=1)
+        assert data.partial and "驿站登录已失效" in data.warning
+        assert [p.tracking_number for p in data.parcels] == ["DEMO12345888"]
+    client._orders = AsyncMock(return_value=[])
+    with pytest.raises(modules.api.CainiaoSessionExpired):
+        await client.async_fetch_snapshot("demo", detail_limit=0)
+    request.assert_called_once()
+
+
 def test_pdd_station_dependency_rejects_false_empty_and_auth_bypass(modules):
     pdd = modules.providers.PinduoduoClient(None, {"cookie":"PDDAccessToken=demo; pdd_user_id=1"})
     pdd._session = SimpleNamespace(request=lambda *a, **k:MockResponse({},status=424))

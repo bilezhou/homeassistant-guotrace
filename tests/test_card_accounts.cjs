@@ -1798,6 +1798,18 @@ test("environment-only warnings move into account status while data limitations 
   assert.deepEqual(c._payload.accounts,all);
 });
 
+test("PDD verification and login expiry show different recovery actions",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full",show_account:true});
+  c._hass={user:{is_admin:true}};
+  const a={entry_id:"e",platform:"pdd",login:{state:"verify"}};
+  c._payload={accounts:[a],packages:[]};
+  assert.match(c._loginPanel("e"),/不要反复导入/);
+  a.login.state="auth";
+  assert.match(c._loginPanel("e"),/定位原账号 → 重新认证/);
+  assert.match(c._loginPanel("e"),/orders\.html/);
+});
+
 test("verification and throttling prioritize official checks without repeated imports",()=>{
   const c=freshCard();
   c.setConfig({display_mode:"full",show_account:true});

@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DATA_COORDINATORS, DATA_COURIER, DOMAIN, PROVIDERS, VERSION, WS_TYPE_PACKAGES, WS_TYPE_TIMELINE
-from .api import ROUTE_FIELDS, parse_cookie_header
+from .api import ROUTE_FIELDS, cookie_identity, parse_cookie_header
 from .coordinator import GuoTraceCoordinator
 from .courier import CARRIERS, SERVICES
 from .follows import DATA_FOLLOWS, EVENT_FOLLOWS, can_follow
@@ -231,6 +231,16 @@ def _attach_logins(hass, rows, restrict, revision_parts):
                 if paused in ("verify", "auth") else _LOGIN_HELP[state]
             )
             row["reauth"] = state in ("auth", "verify")
+            if state == "auth" and platform == "pdd":
+                row["warning"] = "拼多多登录未获接受。请先确认本人订单可见，再在原账号重新认证。"
+            if state == "auth" and platform == "cainiao" and entry.data.get("account_id"):
+                cookie = entry.data.get("cookie") or ""
+                fields = parse_cookie_header(cookie)
+                if fields and not fields.get("unb") and cookie_identity(cookie)[0] != entry.data["account_id"]:
+                    row["warning"] = (
+                        "菜鸟登录失效，现有信息也无法核对原账号。请切换到对应的淘宝账号，"
+                        "在原条目重新认证，使用本人物流页含 unb 的完整 Cookie。"
+                    )
             if page_reason == "hk_list_login":
                 row["warning"] = "香港站列表仍停在登录页，尚未读取国内详情。同步已暂停。官网正常时请勿反复登录，可在「我的运单」补录。"
             elif page_reason == "hk_detail_login":

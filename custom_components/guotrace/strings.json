@@ -126,6 +126,8 @@
       "rate_limited": "请求过于频繁，平台暂时限流",
       "invalid_response": "平台返回结构发生变化，暂时无法识别",
       "wrong_account": "新凭据不是原来的账号",
+      "cainiao_identity_incomplete": "无法确认是原菜鸟账号。请核对淘宝账号，再使用本人物流页含 unb 的完整 Cookie。原账号未更改。",
+      "pdd_session_expired": "拼多多登录已失效。请先确认官网能看到本人的订单，再用该账号订单页的完整 Cookie。请勿重复提交失效凭据。",
       "qr_not_confirmed": "尚未在手机上确认登录，请确认后再次提交",
       "taobao_qr_timeout": "上一张码在裹迹中已超过 3 分钟，未再向淘宝查询。请扫下方新码，手机确认后及时提交，或改用 Cookie 登录。",
       "taobao_qr_expired": "淘宝返回上一张码已过期。下方已换新码，若手机刚扫就提示过期，建议改用 Cookie 登录。",

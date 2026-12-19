@@ -2614,6 +2614,33 @@ async def test_login_history_bounded_and_memory_only_on_load_failure(runtime):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "pdd"])
+async def test_expired_login_account_recovery_hints_are_private(runtime, platform):
+    c = order_coord(runtime, platform)
+    history = runtime.LoginHistory(c.hass)
+    c.hass.data[runtime.DOMAIN] = {runtime.DATA_COORDINATORS: {}, "login_history": history,
+        runtime.visibility.DATA_VISIBILITY: SimpleNamespace(hidden=set())}
+    c.hass.config_entries = SimpleNamespace(async_entries=lambda domain: [c.entry])
+    c.entry.data.update(cookie="lgc=PRIVATE", account_id="original")
+    c._saved_entry_data = dict(c.entry.data)
+    c.client = SimpleNamespace(sync_stage="list",
+        async_fetch_snapshot=AsyncMock(side_effect=runtime.api.CainiaoSessionExpired("PRIVATE")))
+    with pytest.raises(PermissionError):
+        await c._async_update_data()
+    conn = MagicMock()
+    conn.user.is_admin = True
+    await runtime.websocket.websocket_packages(c.hass, conn, {"id": 1})
+    row = conn.send_result.call_args.args[1]["accounts"][0]
+    assert row["login"]["state"] == "auth" and row["reauth"]
+    assert row["login"]["history"]["totals"] == {"session_expired": 1}
+    assert ("含 unb" if platform == "cainiao" else "拼多多登录") in row["warning"]
+    assert "PRIVATE" not in str(row)
+    conn.user.is_admin = False
+    await runtime.websocket.websocket_packages(c.hass, conn, {"id": 2})
+    assert not conn.send_result.call_args.args[1]["accounts"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("platform", ["cainiao", "taobao"])
 async def test_login_history_admin_only_and_cookie_rotation(runtime, platform):
     c = order_coord(runtime, platform)
