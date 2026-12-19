@@ -50,7 +50,7 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .follows import DATA_FOLLOWS, can_follow
-from .login_history import record as record_login
+from .login_history import DATA_LOGIN_HISTORY, LoginHistory, record as record_login
 from .models import ParcelSnapshot, ParcelStatus
 from .providers import (
     AccountMismatch,
@@ -110,6 +110,19 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self._next_lookup = 0.0
         self._extra_pause_until = 0.0
         self._extra_pause_reason = ""
+        self._initial_pause_until = 0.0
+        if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO):
+            domain = getattr(hass, "data", {}).get(DOMAIN, {})
+            history = domain.get(DATA_LOGIN_HISTORY)
+            if isinstance(history, LoginHistory) and getattr(entry, "entry_id", None):
+                reason, remaining = history.retry_window(entry.entry_id, initial=False)
+                if remaining:
+                    self._extra_pause_until = monotonic() + remaining
+                    self._extra_pause_reason = reason
+                reason, remaining = history.retry_window(entry.entry_id, initial=True)
+                if remaining:
+                    self._initial_pause_until = monotonic() + remaining
+                    domain.setdefault("login_health", {}).setdefault(entry.entry_id, (reason, ""))
         self._unloaded = False
         self._history_stop = Event()
         self._history_task: asyncio.Task | None = None
@@ -362,6 +375,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             # replace the time of the last real request, including after reload.
             if self.platform == PLATFORM_JD:
                 self._check_jd_pause()
+            if self._initial_pause_until > monotonic():
+                raise UpdateFailed("上次读取列表未完成，暂缓重试。请等待自动同步，无需重复登录。")
             start = monotonic()
             outcome, total, tickets = "failed", None, None
             reason, stage = "", "sync"

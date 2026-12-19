@@ -809,6 +809,98 @@ async def test_cainiao_request_pause_shared_across_optional_paths(runtime, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "taobao"])
+@pytest.mark.parametrize("reason", ["limited", "verify"])
+async def test_optional_pause_survives_account_reload(runtime, monkeypatch, platform, reason):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    original = domain[runtime.DATA_COORDINATORS]["cn"]
+    original.entry.data["platform"] = platform
+    now = [1800000025]
+    monkeypatch.setattr(runtime.login_history, "time", lambda: now[0])
+    monkeypatch.setattr(runtime.coordinator, "monotonic", lambda: now[0])
+    history = runtime.LoginHistory(pdd.hass)
+    history.add("cn", "supplement", reason)
+    history.add("cn", "sync", "success")
+    saved = history.store.async_delay_save.call_args.args[0]()
+    now[0] += 120
+    fresh = runtime.LoginHistory(pdd.hass)
+    fresh.store.async_load = AsyncMock(return_value=saved)
+    await fresh.async_load()
+    domain["login_history"] = fresh
+    monkeypatch.setattr(runtime.coordinator, "create_provider_client", lambda *_: clients["cn"])
+    source = runtime.GuoTraceCoordinator(pdd.hass, original.entry)
+    domain[runtime.DATA_COORDINATORS]["cn"] = source
+    source.data = snapshot(runtime, "cn")
+    source.async_refresh = AsyncMock()
+    assert await pdd.supplement.lookup(pdd.data.parcels[0]) == {}
+    clients["cn"].async_shipping_detail.assert_not_awaited()
+    assert source.extra_pause == reason and pdd.supplement.status() == "paused"
+    assert 780 <= await source.async_refresh_from_card() < 840
+    source.async_refresh.assert_not_awaited()
+    assert (await source.async_timeline(source.data.parcels[0].parcel_id))["state"] == (
+        "verification" if reason == "verify" else "busy")
+    clients["cn"].async_timeline.assert_not_awaited()
+    assert fresh.summary("cn")["totals"] == {reason: 1, "success": 1}
+    now[0] += 840
+    assert source.extra_pause == ""
+    assert pdd.supplement.status() == "ready"
+    assert await source.async_refresh_from_card() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["token_refresh", "limited"])
+async def test_list_startup_retry_observes_prior_failure_without_extending_it(runtime, monkeypatch, reason):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    original = domain[runtime.DATA_COORDINATORS]["cn"]
+    now = [1800000000]
+    monkeypatch.setattr(runtime.login_history, "time", lambda: now[0])
+    monkeypatch.setattr(runtime.coordinator, "monotonic", lambda: now[0])
+    history = domain["login_history"] = runtime.LoginHistory(pdd.hass)
+    history.add("cn", "list", reason)
+    client = clients["cn"]
+    monkeypatch.setattr(runtime.coordinator, "create_provider_client", lambda *_: client)
+    client.async_fetch_snapshot = AsyncMock(return_value=snapshot(runtime, "cn"))
+    for delay in [5, 60, 899]:
+        now[0] = 1800000000 + delay
+        reloaded = runtime.GuoTraceCoordinator(pdd.hass, original.entry)
+        with pytest.raises(RuntimeError, match="暂缓"):
+            await reloaded._async_update_data()
+        client.async_fetch_snapshot.assert_not_awaited()
+        assert not reloaded.sync_log
+        assert history.summary("cn")["totals"] == {reason: 1}
+    now[0] = 1800000960
+    await reloaded._async_update_data()
+    client.async_fetch_snapshot.assert_awaited_once()
+    assert history.summary("cn")["totals"]["success"] == 1
+
+
+@pytest.mark.asyncio
+async def test_restart_backoff_scope_and_reauthentication(runtime, monkeypatch):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    now = [1800000059]
+    monkeypatch.setattr(runtime.login_history, "time", lambda: now[0])
+    history = domain["login_history"] = runtime.LoginHistory(pdd.hass)
+    history.add("cn", "list", "token_refresh")
+    history.add("cn", "save", "temporary_saved")
+    assert history.retry_window("cn", initial=True) == ("token_refresh", 901)
+    assert history.retry_window("unrelated", initial=True) == ("", 0)
+    history.add("cn", "sync", "success")
+    history.add("cn", "lookup", "verify")
+    assert history.retry_window("cn", initial=True) == ("", 0)
+    assert history.retry_window("cn", initial=False) == ("verify", 901)
+    history.add("cn", "list", "limited")
+    history.add("cn", "reauth", "reauth_ok")
+    assert history.retry_window("cn", initial=False) == ("", 0)
+    assert history.retry_window("cn", initial=True) == ("", 0)
+    history.add("cn", "page", "token_refresh")
+    assert history.retry_window("cn", initial=True) == ("", 0)
+    history.add("cn", "list", "limited")
+    now[0] -= 120
+    assert history.retry_window("cn", initial=False) == ("", 0)
+    assert history.retry_window("cn", initial=True) == ("", 0)
+
+
+@pytest.mark.asyncio
 async def test_paired_verification_blocks_already_queued_card_refresh(runtime, monkeypatch):
     wait = import_module(runtime.GuoTraceCoordinator.__module__)._wait_seconds
     assert [wait(t) for t in (900.0000000001, 59.5, 0.0000001)] == [900, 60, 1]

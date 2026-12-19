@@ -6,7 +6,7 @@ from hashlib import sha256
 import logging
 from time import time
 
-from .const import DOMAIN
+from .const import DOMAIN, UPDATE_INTERVAL
 
 DATA_LOGIN_HISTORY = "login_history"
 WINDOW = 7 * 24 * 60
@@ -98,6 +98,29 @@ class LoginHistory:
         values.append(row)
         del values[:-CAP]
         self._save()
+
+    def retry_window(self, entry_id: str, *, initial: bool) -> tuple[str, float]:
+        """Recover only the remaining delay for this account from the saved minutes."""
+        now = time()
+        for minute, stage, result in reversed(self.rows.get(_key(entry_id), ())):
+            # A saved minute has no seconds. Use its end so restart cannot
+            # shorten a restriction. Never move the deadline to restart time.
+            if minute * 60 > now:
+                continue
+            remaining = (minute + 1) * 60 + UPDATE_INTERVAL.total_seconds() - now
+            if remaining <= 0 or result == "reauth_ok":
+                break
+            if initial:
+                # Only a failed first page can block setup. A challenge in
+                # a supplementary request must not block the normal list.
+                if stage in ("supplement", "lookup", "save"):
+                    continue
+                if stage != "list" or result not in ("token_refresh", "limited"):
+                    break
+            elif result not in ("verify", "limited"):
+                continue
+            return result, remaining
+        return "", 0.0
 
     def summary(self, entry_id):
         """Keep the latest transitions and the totals, without exact timestamps."""
