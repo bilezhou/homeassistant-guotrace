@@ -91,6 +91,60 @@ def test_failed_retry_and_changed_owner_cannot_commit_a_rotation(qr_login):
     assert asyncio.run(client.async_validate()).cookie == original
 
 
+@pytest.mark.parametrize("success", [True, False])
+def test_rotation_with_browser_priority_commits_only_after_success(qr_login, success):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    original = "unb=demo; cookie2=old; _m_h5_tk=sample_100; _m_h5_tk_enc=old"
+    session = MagicMock()
+    session.get.side_effect = [
+        _list_response("FAIL_SYS_TOKEN_EXPIRED",
+                       "_m_h5_tk=sample_200; Path=/; Priority=High; Secure",
+                       "cookie2=new; Path=/; Domain=.taobao.com; Secure; HttpOnly; Priority=Medium"),
+        _list_response("SUCCESS" if success else "FAIL_SYS_SESSION_EXPIRED",
+                       "_m_h5_tk_enc=fresh; Path=/; Priority=low; Secure"),
+    ]
+    client = api.CainiaoClient(session, original)
+    if not success:
+        with pytest.raises(api.CainiaoSessionExpired):
+            asyncio.run(client.async_validate())
+        assert client.cookie_header == original
+        return
+    validated = asyncio.run(client.async_validate())
+    assert "cookie2=old" in session.get.call_args.kwargs["headers"]["Cookie"]
+    assert api.parse_cookie_header(validated.cookie) == {
+        "unb": "demo", "cookie2": "new", "_m_h5_tk": "sample_200", "_m_h5_tk_enc": "fresh",
+    }
+    assert api.CainiaoClient(None, validated.cookie).account_id == client.account_id
+
+
+def test_rotation_never_changes_cookie_derived_account(qr_login):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    session = MagicMock()
+    session.get.return_value = _list_response("SUCCESS", "cookie2=other; Path=/; Secure")
+    with pytest.raises(api.CainiaoAuthError):
+        asyncio.run(api.CainiaoClient(session, "cookie2=original").async_validate())
+
+
+def test_login_rotation_rejects_conflicts_and_unsafe_cookie_scope(qr_login):
+    api = importlib.import_module(f"{qr_login.__package__}.api")
+    original = "unb=demo; cookie2=original"
+    session = MagicMock()
+    session.get.side_effect = [
+        _list_response("SUCCESS", "cookie2=a; Path=/", "cookie2=b; Path=/"),
+        _list_response("SUCCESS", "cookie2=new; Path=/; Domain=invalid.example; Priority=low",
+                       "cookie2=hidden; Path=/; Partitioned; Secure", "unrelated=ignore; Path=/"),
+        _list_response("SUCCESS", "cookie2=next; Path=/; Secure; Priority=Low",
+                       "unb=different; Path=/; Priority=High"),
+    ]
+    client = api.CainiaoClient(session, original)
+    with pytest.raises(api.CainiaoResponseError):
+        asyncio.run(client.async_validate())
+    assert asyncio.run(client.async_validate()).cookie == original
+    with pytest.raises(api.CainiaoAuthError):
+        asyncio.run(client.async_validate())
+    assert client.cookie_header == original
+
+
 def test_list_fields_reach_card_without_detail_lookup(client):
     parcel = client._parse_package({
         "mailNo": "TEST1000001",

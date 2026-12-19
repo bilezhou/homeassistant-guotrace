@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from time import time
 from typing import Any
 
 import voluptuous as vol
@@ -126,6 +127,10 @@ def _login_status(entry_id, entry, domain):
     """Return only fixed categories, times and flags. Never return credentials."""
     status, checked = domain.get("login_health", {}).get(entry_id, ("unknown", ""))
     info = {"state": status, "checked": checked, "version": VERSION}
+    if entry.data.get("platform", "cainiao") in ("cainiao", "taobao"):
+        stamp = entry.data.get("cainiao_last_rotation")
+        if isinstance(stamp, str) and (when := _parse_event_time(stamp)):
+            info["cainiao_last_rotation"] = when.isoformat()
     if entry.data.get("platform") == "jd":
         values = parse_cookie_header(entry.data.get("cookie") or "")
         info.update(kind="mobile" if values.get("pt_key") and values.get("pt_pin") else "desktop",
@@ -190,7 +195,14 @@ def _attach_logins(hass, rows, restrict, revision_parts):
             if info["state"] != "verify":
                 info["state"] = "auth"
         coordinator = hass.data[DOMAIN].get(DATA_COORDINATORS, {}).get(key)
+        pause = getattr(coordinator, "extra_pause", "")
+        if platform in ("cainiao", "taobao") and pause in ("verify", "limited"):
+            info["extra_pause"] = pause
+            revision_parts.append(f"{key}:pause:{pause}")
         order_state = getattr(getattr(coordinator, "data", None), "jd_order_state", None)
+        if platform == "jd" and getattr(entry, "options", {}).get("jd_browser_profile"):
+            profile = getattr(getattr(coordinator, "client", None), "profile_state", "off")
+            info["browser_profile"] = profile if profile in ("active", "unavailable") else "off"
         if platform == "jd" and entry.data.get("jd_hk_cookie"):
             info["hk_list"] = True
             if entry.data.get("jd_details_only") is True:
@@ -206,6 +218,8 @@ def _attach_logins(hass, rows, restrict, revision_parts):
         paused = entry.data.get("jd_paused") if platform == "jd" else None
         if paused in ("verify", "auth"):
             info["state"] = paused
+        elif platform == "jd" and (entry.data.get("jd_retry_after") or 0) > time() and key not in pending:
+            info["state"] = "limited"
         page_reason = entry.data.get("jd_pause_page") if paused == "auth" and info.get("hk_list") else None
         if page_reason in ("hk_list_login", "hk_detail_login"):
             info["order_state"] = page_reason

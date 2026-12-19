@@ -181,12 +181,16 @@
     }
   },
   "options": {
+    "abort": {
+      "profile_busy": "独立浏览器正在使用或无法清理，请在同步结束后再试。"
+    },
     "step": {
       "init": {
         "title": "裹迹账号选项",
         "data": {
           "account_name": "账号昵称",
           "detail_limit": "每次补充轨迹的包裹数",
+          "jd_browser_profile": "京东电脑版独立浏览器（实验）",
           "adaptive_refresh": "空闲时降低同步频率",
           "exclude_hidden": "数量传感器排除已隐藏包裹",
           "include_other_scopes": "传感器计入关联号码和待确认包裹",
@@ -195,6 +199,7 @@
           "parcel_attributes": "实体包裹明细"
         },
         "data_description": {
+          "jd_browser_profile": "默认关闭。仅限支持 Chromium 的 Linux 主机和京东国内电脑版。此账号单独保存网页登录和订单缓存，关闭会清理。平台仍可能要求重新验证。",
           "adaptive_refresh": "默认关闭。开启后，没有进行中的包裹或待发货订单时，自动同步从每 15 分钟一次调整为每 30 分钟一次。新件可能较晚出现，仍可手动刷新。",
           "exclude_hidden": "默认关闭。开启后，隐藏或恢复包裹会立即更新此账号的数量，可能触发自动化。平台状态和卡片筛选不变。",
           "include_other_scopes": "默认只统计本账号。开启后统计该账号返回的所有运单，可能触发数量自动化。卡片分组和包裹动态提醒保持不变。",

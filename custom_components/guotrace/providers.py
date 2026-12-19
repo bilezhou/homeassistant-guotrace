@@ -314,6 +314,10 @@ class _OrderLookup:
         return cls(tracking.upper(), sn, source or None)
 
 
+class AccountMismatch(CainiaoAuthError):
+    """A provider reported a different identity for the configured session."""
+
+
 def _session_replacement(
     headers: Any, key: str, identities: dict[str, str], domains: set[str],
     label: str, *, single_host: bool = False,
@@ -328,7 +332,8 @@ def _session_replacement(
     replacement = None
     for line in lines:
         name = line.partition("=")[0].strip()
-        if (name != key and name not in identities) or len(line) > 8192:
+        if ((name != key and name not in identities) or len(line) > 8192
+                or re.search(r";\s*Partitioned\b|[\r\n\x00]", line, re.I)):
             continue
         parsed = SimpleCookie()
         try:
@@ -346,7 +351,7 @@ def _session_replacement(
         value = item.value
         if name != key:
             if value and unquote(value) != unquote(identities[name]):
-                raise CainiaoAuthError(f"{label}返回的账号不一致，请使用原账号重新认证")
+                raise AccountMismatch(f"{label}返回的账号不一致，请使用原账号重新认证")
             continue
         # Never replay host-only cookies on a sibling domain.
         if (not domain and not single_host) or item["path"] != "/":
@@ -1728,18 +1733,41 @@ class TaobaoClient(BaseProvider):
         return snapshot
 
 
+def _profile_parent(uid: int, gid: int) -> str:
+    """Use a durable, non-public path on Core hosts running as root."""
+    if os.geteuid() != 0:
+        return "/var/tmp"
+    import stat
+    parent = Path("/var/lib/guotrace-browser")
+    try:
+        parent.mkdir(mode=0o700)
+        os.chown(parent, uid, gid)
+    except FileExistsError:
+        pass
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+        raise PermissionError("profile")
+    return str(parent)
+
+
 def _render_orders(site: str, options: dict[str, Any], *, stop=None) -> dict[str, Any]:
     """Run a bundled reader as an unprivileged, isolated process on Linux."""
     if site not in {"jd", "pdd"} or not sys.platform.startswith("linux"):
         return {"state": "unsupported"}
     try:
-        if not Path("/usr/bin/chromium").is_file() or not Path("/usr/bin/python3").is_file():
+        if not Path("/usr/bin/python3").is_file() or (
+            not options.get("remove_profile") and not Path("/usr/bin/chromium").is_file()
+        ):
             return {"state": "unsupported"}
         privileges = {}
         if os.geteuid() == 0:
             import pwd
             account = pwd.getpwnam("nobody")
             privileges = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
+        if options.get("profile"):
+            options = {**options, "profile_parent": _profile_parent(
+                privileges.get("user", os.geteuid()), privileges.get("group", os.getegid())
+            )}
         # The integration may live under /root. Only static code goes in argv.
         worker = "\n".join(
             Path(__file__).with_name(name).read_text(encoding="utf-8")
@@ -1777,8 +1805,23 @@ def _render_orders(site: str, options: dict[str, Any], *, stop=None) -> dict[str
     return {"state": "unavailable"}
 
 
-def _render_jd(cookies: dict[str, str], detail_limit: int, site: str = "desktop") -> dict[str, Any]:
-    return _render_orders("jd", {"cookies": cookies, "limit": max(0, detail_limit), "site": site})
+def jd_profile_key(entry_id: str) -> str:
+    return sha256(("guotrace-jd-desktop:" + entry_id).encode()).hexdigest()
+
+
+def _render_jd(cookies: dict[str, str], detail_limit: int, site: str = "desktop",
+               *, profile: str | None = None) -> dict[str, Any]:
+    options = {"cookies": cookies, "limit": max(0, detail_limit), "site": site}
+    if site == "desktop" and profile:
+        options["profile"] = profile
+    return _render_orders("jd", options)
+
+
+async def clear_jd_profile(entry_id: str) -> bool:
+    result = await asyncio.to_thread(_render_orders, "jd", {
+        "profile": jd_profile_key(entry_id), "remove_profile": True,
+    })
+    return result.get("state") in {"removed", "unsupported"}
 
 
 class JdInternationalRedirect(CainiaoError):
@@ -1800,8 +1843,8 @@ class JdPageLoginRequired(CainiaoAuthError):
         )
 
 
-class _JdExpired(CainiaoAuthError):
-    """An explicit logged-out response, never a challenge or a transport failure."""
+class JdLoginRequired(CainiaoAuthError):
+    """JD requires login. The response does not establish a natural expiry time."""
 
 
 class WebOrderClient(BaseProvider):
@@ -1824,6 +1867,8 @@ class WebOrderClient(BaseProvider):
         self._backup = data.get("jd_backup_cookie") or ""
         self._hk_list = data.get("jd_hk_cookie") or ""
         self._details_only = data.get("jd_details_only") is True
+        self.browser_profile: str | None = None
+        self.profile_state = "off"
         if self._details_only and not self._hk_list:
             raise SessionImportError("jd_hk_pair")
         if self._hk_list:
@@ -1871,7 +1916,7 @@ class WebOrderClient(BaseProvider):
         values[key] = replacement
         updated = format_cookie_header(values)
         if web_account_id(self.platform, {CONF_COOKIE: updated}) != self.account_id:
-            raise CainiaoAuthError("京东账号已变更，请使用原账号重新认证")
+            raise AccountMismatch("京东账号已变更，请使用原账号重新认证")
         return updated
 
     @staticmethod
@@ -1984,12 +2029,12 @@ class WebOrderClient(BaseProvider):
             )
             returned_pin = _first(result, ("pt_pin", "pin"))
             if returned_pin and unquote(returned_pin) != unquote(parse_cookie_header(candidate)["pt_pin"]):
-                raise CainiaoAuthError("京东返回的账号不一致，请使用原账号重新认证")
+                raise AccountMismatch("京东返回的账号不一致，请使用原账号重新认证")
             if str(result.get("islogin")) != "1":
                 if any(result.get(k) for k in ("verifyUrl", "captcha", "riskUrl", "needVerify")):
                     raise CainiaoVerificationRequired("请在京东官网完成验证")
                 if str(result.get("islogin")) == "0":
-                    raise _JdExpired("京东手机会话失效")
+                    raise JdLoginRequired("京东手机会话失效")
                 raise CainiaoResponseError("无法确认京东登录状态")
             candidate = self._renewal(candidate, login_headers)
         try:
@@ -2027,7 +2072,7 @@ class WebOrderClient(BaseProvider):
                         )
                         raise error
                     if target.hostname in {"passport.jd.com", "plogin.m.jd.com"}:
-                        raise _JdExpired("京东会话过期")
+                        raise JdLoginRequired("京东会话过期")
                     raise CainiaoVerificationRequired("请在京东订单页确认访问")
                 if final.scheme != "https" or final.hostname != urlparse(url).hostname:
                     raise CainiaoAuthError(f"{provider_name(self.platform)}登录已失效")
@@ -2038,7 +2083,7 @@ class WebOrderClient(BaseProvider):
                 if response.status == 401:
                     if re.search("安全验证|请完成验证|访问受限", raw[:50000].decode("utf-8", "ignore")):
                         raise CainiaoVerificationRequired("请在京东订单页确认访问")
-                    raise _JdExpired("京东登录已失效")
+                    raise JdLoginRequired("京东登录已失效")
                 if response.status < 200 or response.status >= 300:
                     raise CainiaoConnectionError(f"{provider_name(self.platform)}订单页 HTTP {response.status}")
         except CainiaoError:
@@ -2063,7 +2108,7 @@ class WebOrderClient(BaseProvider):
         seen = {item.tracking_number.upper() for item in parcels}
         body_text = " ".join(collector.text)[:250_000]
         if not parcels and re.search(r"请(?:先|重新)?登录后查看订单|登录(?:状态)?已失效", body_text):
-            raise _JdExpired("京东登录已失效，请重新登录")
+            raise JdLoginRequired("京东登录已失效，请重新登录")
         pattern = re.compile(r"(?:物流单号|运单号码?|快递单号|快递号码?|运单编号|配送单号)\s*[:：]?\s*([A-Za-z0-9-]{8,48})(?![A-Za-z0-9*＊-])")
         for match in pattern.finditer(body_text):
             tracking = match.group(1)
@@ -2179,7 +2224,7 @@ class WebOrderClient(BaseProvider):
             if not result.jd_read_source and (result.parcels or result.order_summary):
                 result.jd_read_source = self.site
             return result
-        except _JdExpired:
+        except JdLoginRequired:
             if not self._backup:
                 raise
         # Only explicit expiry permanently promotes the other login.
@@ -2267,6 +2312,31 @@ class WebOrderClient(BaseProvider):
         if self._details_only:
             # The independently supplied details request is valid for details.jd.com only.
             return await self._read_hk_details(account_name, detail_limit, validating)
+        if (self.browser_profile and self.site == "desktop" and not self._hk_list
+                and not validating and not activating):
+            # The browser owns the profile. Never read an external browser's storage
+            # or copy cookies back from it. Reuse only this entry's domestic page.
+            view = await asyncio.to_thread(
+                _render_jd, parse_cookie_header(self._cookie), detail_limit, profile=self.browser_profile
+            )
+            state = view.get("state")
+            self.profile_state = "active"
+            if state == "login":
+                raise JdLoginRequired("京东订单页要求登录，请在原条目重新认证")
+            if state == "check":
+                raise CainiaoVerificationRequired("请在京东订单页完成安全验证")
+            if state == "limited":
+                raise CainiaoRateLimitError("京东访问频繁，请稍后再试")
+            snapshot = self._rendered_snapshot(view, account_name)
+            if snapshot is not None:
+                if view.get("details_blocked"):
+                    snapshot.partial = True
+                    snapshot.jd_order_state = "verification"
+                    snapshot.warning = "京东订单详情需要验证，请在京东官网确认后刷新。"
+                return snapshot
+            self.profile_state = "unavailable"
+            if state != "unsupported":
+                raise CainiaoResponseError("京东独立浏览器暂未读到订单，请检查官网或关闭独立浏览器选项。")
         failure = None
         candidate = self._cookie
         state = ""
@@ -2301,7 +2371,7 @@ class WebOrderClient(BaseProvider):
             if state == "login":
                 if failure:
                     raise CainiaoAuthError("请在京东确认登录状态")
-                raise _JdExpired("京东登录已失效，请重新登录")
+                raise JdLoginRequired("京东登录已失效，请重新登录")
             if state == "limited":
                 raise CainiaoRateLimitError("京东访问频繁，请稍后再试")
             if state == "check":

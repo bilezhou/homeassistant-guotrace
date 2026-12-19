@@ -52,13 +52,26 @@ from .const import (
 from .follows import DATA_FOLLOWS, can_follow
 from .login_history import record as record_login
 from .models import ParcelSnapshot, ParcelStatus
-from .providers import JdPageLoginRequired, ParcelProvider, PinduoduoClient, create_provider_client
+from .providers import (
+    AccountMismatch,
+    JdLoginRequired,
+    JdPageLoginRequired,
+    ParcelProvider,
+    PinduoduoClient,
+    create_provider_client,
+    jd_profile_key,
+)
 from .supplement import PddSupplement, station_arrival
 from .organizer import DATA_ORGANIZER
 from .visibility import DATA_VISIBILITY, shipment_key, sync_hidden_links
 
 _LOGGER = logging.getLogger(__name__)
 _SUPPORTS_ENTRY = "config_entry" in signature(DataUpdateCoordinator.__init__).parameters
+
+
+def _wait_seconds(seconds: float) -> int:
+    """Round up, ignoring sub-microsecond noise when subtracting monotonic clocks."""
+    return max(1, ceil(round(seconds, 6)))
 
 
 class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
@@ -88,11 +101,15 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         self.client: ParcelProvider = create_provider_client(
             session, self.platform, dict(entry.data)
         )
+        if self.platform == PLATFORM_JD and entry.options.get("jd_browser_profile") is True:
+            self.client.browser_profile = jd_profile_key(entry.entry_id)
         self._revision = 0
         self._manual_lock = asyncio.Lock()
         self._provider_lock = asyncio.Lock()
         self._timeline_cache: dict[str, tuple[float, dict]] = {}
         self._next_lookup = 0.0
+        self._extra_pause_until = 0.0
+        self._extra_pause_reason = ""
         self._unloaded = False
         self._history_stop = Event()
         self._history_task: asyncio.Task | None = None
@@ -108,11 +125,18 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         entry.async_on_unload(self.async_add_listener(self._emit_update_event))
 
     async def async_refresh_from_card(self) -> int:
-        """Run a real refresh once per account per minute, across all clients."""
+        """Respect each account's manual refresh and platform backoff windows."""
         async with self._manual_lock:
-            remaining = self._next_manual - monotonic()
+            remaining = max(self._next_manual, self._extra_pause_until) - monotonic()
             if remaining > 0:
-                return ceil(remaining)
+                return _wait_seconds(remaining)
+            # A lookup already in flight may impose a longer wait. Release the
+            # provider lock before async_refresh acquires it for the actual sync.
+            if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) and self._provider_lock.locked():
+                async with self._provider_lock:
+                    remaining = self._extra_pause_until - monotonic()
+                    if remaining > 0:
+                        return _wait_seconds(remaining)
             self._next_manual = monotonic() + 60
             if isinstance(self.client, PinduoduoClient) and self.client.history_state == "complete":
                 self._next_history = 0.0
@@ -199,8 +223,12 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             cached = self._timeline_cache.get(parcel_id)
             if cached and now < cached[0]:
                 return cached[1]
+            if self._extra_pause_until > now:
+                if self._extra_pause_reason == "verify":
+                    return {"state": "verification"}
+                return {"state": "busy", "retry_after": _wait_seconds(self._extra_pause_until - now)}
             if self._next_lookup > now:
-                return {"state": "busy", "retry_after": ceil(self._next_lookup - now)}
+                return {"state": "busy", "retry_after": _wait_seconds(self._next_lookup - now)}
             self._next_lookup = now + 1
             failed = False
             no_trace = False
@@ -222,18 +250,19 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                     else:
                         events = await self.client.async_timeline(parcel.tracking_number)
             except CainiaoVerificationRequired:
-                self._record_login("lookup", "verify")
+                self.note_request_result("lookup", "verify")
                 return {"state": "verification"}
             except CainiaoTokenError:
-                self._record_login("lookup", "token_refresh")
+                self.note_request_result("lookup", "token_refresh")
                 return {"state": "token_refresh"}
             except CainiaoAuthError as err:
-                self._record_login("lookup", "session_expired" if isinstance(err, CainiaoSessionExpired) else "auth")
+                self.note_request_result("lookup", "session_expired" if isinstance(err, CainiaoSessionExpired) else "auth")
                 return {"state": "authentication"}
             except CainiaoRateLimitError:
-                self._record_login("lookup", "limited")
                 self._next_lookup = monotonic() + 60
-                return {"state": "busy", "retry_after": 60}
+                self.note_request_result("lookup", "limited")
+                wait = max(self._next_lookup, self._extra_pause_until) - monotonic()
+                return {"state": "busy", "retry_after": _wait_seconds(wait)}
             except (CainiaoError, TimeoutError) as err:
                 no_trace = isinstance(err, CainiaoResponseError)
                 failed = True
@@ -312,13 +341,27 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 self._timeline_cache.clear()
                 self.async_set_updated_data(replace(copy, revision=self._revision))
 
-    def _record_login(self, stage: str, result: str) -> None:
-        if not self._unloaded and self.entry.data == self._saved_entry_data:
-            record_login(self.hass, self.entry, stage, result)
+    @property
+    def extra_pause(self) -> str:
+        return self._extra_pause_reason if self._extra_pause_until > monotonic() else ""
+
+    def note_request_result(self, stage: str, result: str) -> None:
+        """Share explicit platform restrictions across extra requests for this entry."""
+        if self._unloaded or self.entry.data != self._saved_entry_data:
+            return
+        if self.platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) and result in ("verify", "limited"):
+            if self.extra_pause != "verify":
+                self._extra_pause_reason = result
+            self._extra_pause_until = monotonic() + UPDATE_INTERVAL.total_seconds()
+        record_login(self.hass, self.entry, stage, result)
 
     async def _async_update_data(self) -> ParcelSnapshot:
         # Provider requests can rotate credentials. Serialize them per account.
         async with self._provider_lock:
+            # A blocked attempt must not count as another provider response or
+            # replace the time of the last real request, including after reload.
+            if self.platform == PLATFORM_JD:
+                self._check_jd_pause()
             start = monotonic()
             outcome, total, tickets = "failed", None, None
             reason, stage = "", "sync"
@@ -330,6 +373,9 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 outcome = "stale" if snapshot.stale else "partial" if snapshot.partial else "success"
                 if snapshot.partial and getattr(self.client, "sync_issue", "") in ("limited", "token_refresh"):
                     reason = self.client.sync_issue
+                if self.platform == PLATFORM_JD and self.entry.data.get("jd_paused") == "verify":
+                    # A usable list can still have a challenge on the details page.
+                    reason, stage = "verify", "detail"
                 if self.entry.options.get("adaptive_refresh") is True:
                     idle = (outcome == "success"
                             and not any(o.get("kind") == "pending_shipment" for o in snapshot.untracked_orders)
@@ -342,6 +388,10 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                 outcome = "verify" if isinstance(err.__cause__, CainiaoVerificationRequired) else "auth"
                 if isinstance(err.__cause__, CainiaoSessionExpired):
                     reason = "session_expired"
+                if isinstance(err.__cause__, JdLoginRequired):
+                    reason = "jd_login_required"
+                if self.platform == PLATFORM_JD and isinstance(err.__cause__, AccountMismatch):
+                    reason = "jd_account_mismatch"
                 if isinstance(err.__cause__, JdPageLoginRequired):
                     stage = "list" if err.__cause__.reason == "hk_list_login" else "detail"
                 raise
@@ -360,7 +410,7 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                     domain.setdefault("login_health", {})[self.entry.entry_id] = (outcome, checked)
                     if reason or outcome not in ("success", "partial", "stale"):
                         stage = getattr(self.client, "sync_stage", stage)
-                    self._record_login(stage, reason or outcome)
+                    self.note_request_result(stage, reason or outcome)
                 self.sync_log.appendleft({
                     "at": checked, "outcome": outcome,
                     "total": total, "tickets": tickets, "duration_ms": round(1000 * (monotonic() - start)),
@@ -432,15 +482,16 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         manager.async_update_entry(self.entry, data=data)
         self._saved_entry_data = dict(self.entry.data)
 
+    def _check_jd_pause(self) -> None:
+        paused = self.entry.data.get("jd_paused")
+        if paused in ("verify", "auth"):
+            exc = CainiaoVerificationRequired if paused == "verify" else CainiaoAuthError
+            message = "京东已暂停同步。请先在官网确认账号恢复，再在原条目重新认证。"
+            raise ConfigEntryAuthFailed(message) from exc(message)
+        if (self.entry.data.get("jd_retry_after") or 0) > datetime.now(timezone.utc).timestamp():
+            raise UpdateFailed("京东请求过于频繁，暂缓刷新") from CainiaoRateLimitError()
+
     async def _fetch_snapshot(self) -> ParcelSnapshot:
-        if self.platform == PLATFORM_JD:
-            paused = self.entry.data.get("jd_paused")
-            if paused in ("verify", "auth"):
-                exc = CainiaoVerificationRequired if paused == "verify" else CainiaoAuthError
-                message = "京东已暂停同步。请先在官网确认账号恢复，再在原条目重新认证。"
-                raise ConfigEntryAuthFailed(message) from exc(message)
-            if (self.entry.data.get("jd_retry_after") or 0) > datetime.now(timezone.utc).timestamp():
-                raise UpdateFailed("京东请求过于频繁，暂缓刷新") from CainiaoRateLimitError()
         try:
             snapshot = await self.client.async_fetch_snapshot(
                 self.account_name,
@@ -511,6 +562,8 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
                     return
                 if changed and changed <= {"_m_h5_tk", "_m_h5_tk_enc"}:
                     saved_kind = "temporary_saved"
+                if "cookie2" in changed and before.get("cookie2") and after.get("cookie2"):
+                    credential_updates["cainiao_last_rotation"] = datetime.now(timezone.utc).isoformat()
             if self.platform == PLATFORM_JD and CONF_COOKIE in credential_updates:
                 if credential_updates.get("jd_backup_cookie") == "":
                     saved_kind = "switch"
@@ -524,4 +577,4 @@ class GuoTraceCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             )
             self._saved_entry_data = dict(self.entry.data)
             if all(self.entry.data.get(k) == v for k, v in credential_updates.items()):
-                self._record_login("save", saved_kind)
+                self.note_request_result("save", saved_kind)

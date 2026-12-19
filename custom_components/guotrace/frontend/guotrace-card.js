@@ -9,7 +9,7 @@
  */
 
 const CARD_TAG = "guotrace-card";
-const CARD_VERSION = "0.11.12";
+const CARD_VERSION = "0.11.13";
 const WS_TYPE = "guotrace/packages";
 const PARCEL_PLACEHOLDER = "📦";
 const DEFAULT_ACCENT = "#1689f5";
@@ -235,12 +235,13 @@ const PDD_HISTORY_LABELS = new Map([
 const LOGIN_RESULTS = {
   success:"同步成功",partial:"部分同步",stale:"沿用旧数据",token_refresh:"临时令牌更新待重试",
   session_expired:"平台明确会话过期",auth:"认证未通过",verify:"需官网验证",limited:"平台限流",
+  jd_login_required:"京东要求登录",jd_account_mismatch:"京东账号不一致",
   network:"连接失败",failed:"同步失败",temporary_saved:"已保存临时令牌更新",
   fields_saved:"已保存会话字段变化",switch:"已切换备用登录",reauth_ok:"重新认证或配置成功",
 };
 const LOGIN_STAGES = {
   sync:"同步",list:"列表首页",page:"后续分页",detail:"物流详情",
-  lookup:"手动查件",save:"本地保存",reauth:"账号配置",
+  lookup:"手动查件",supplement:"为拼多多补查",save:"本地保存",reauth:"账号配置",
 };
 
 function loginHistory(account) {
@@ -264,13 +265,31 @@ function loginHistory(account) {
   const recovery=number(h.recovered,768) && h.recovered>0 && number(h.last_recovery,h.minutes)
     ? {count:h.recovered,minutes:h.last_recovery} : null;
   const expiry=number(h.expiry_after_config,h.minutes)?h.expiry_after_config:null;
-  return {events,stats,minutes:h.minutes,memory:h.persistent===false,recovery,expiry};
+  const jdLogin=account.platform==="jd" && number(h.jd_login_after_config,h.minutes)?h.jd_login_after_config:null;
+  return {events,stats,minutes:h.minutes,memory:h.persistent===false,recovery,expiry,jdLogin};
 }
 
 function loginAge(minutes) {
   if(!minutes)return "最近一次";
   const day=Math.floor(minutes/1440), hr=Math.floor(minutes%1440/60), min=minutes%60;
   return (day?day+"天":"")+(hr?hr+"小时":"")+(min?min+"分钟":"")+"前";
+}
+
+// Only recognize stand-alone messages. Additional coverage or login warnings must stay visible.
+function browserLimit(a) {
+  if (!a.partial || a.reauth || a.stale || a.unavailable ||
+      (a.login?.state && !["partial","success","unknown"].includes(a.login.state))) return "";
+  if (a.platform==="pdd" && a.pdd_recent_state==="success" && a.pdd_history_state==="unsupported" &&
+      a.warning==="当前 HA 环境无法使用 Chromium 翻页，拼多多仍可读取近期订单。") return "pdd";
+  if (a.platform==="jd" && (!a.login?.order_state || a.login.order_state==="renderer_unavailable") &&
+      (a.warning==="京东订单页需动态加载，当前 HA 环境缺少可用的 Chromium 或 Python 渲染环境，数量未知。" ||
+       a.warning==="香港站需要可用的 Chromium 渲染环境。")) return "jd";
+  return "";
+}
+
+function browserLimitSummary(accounts) {
+  const limits=new Set(accounts.map(browserLimit));
+  return [limits.has("jd")?"京东数量未知":"",limits.has("pdd")?"拼多多仅近期":""].filter(Boolean).join(" · ");
 }
 
 function pddSyncText(account) {
@@ -646,7 +665,8 @@ class GuoTraceCard extends HTMLElement {
         { name: "show_account_selector", selector: { boolean: {} } },
         { name: "show_tools", selector: { boolean: {} } },
         { name: "warning_style", selector: { select: { options: [
-          {value:"auto", label:"自动 · 概览折叠，完整页展开"},
+          {value:"auto", label:"自动 · 浏览器环境提示收起"},
+          {value:"hide_chromium", label:"隐藏 Chromium 横幅，保留其他提醒"},
           {value:"compact", label:"折叠为一行，点击查看"},
           {value:"full", label:"显示详情"},
           {value:"hidden", label:"隐藏账号提醒"},
@@ -926,7 +946,7 @@ class GuoTraceCard extends HTMLElement {
       order_batch_size: Math.floor(clampNumber(config.order_batch_size, DEFAULT_CONFIG.order_batch_size, 1, 100)),
       scroll_mode: ["card","page"].includes(config.scroll_mode) ? config.scroll_mode : "auto",
       untracked_mode: ["pending","all"].includes(config.untracked_mode) ? config.untracked_mode : "auto",
-      warning_style: ["full","compact","hidden"].includes(config.warning_style) ? config.warning_style : "auto",
+      warning_style: ["full","compact","hidden","hide_chromium"].includes(config.warning_style) ? config.warning_style : "auto",
       show_sync_time: boolValue(config.show_sync_time, true),
       show_account_selector: boolValue(config.show_account_selector, true),
       show_tools: boolValue(config.show_tools, true),
@@ -1295,13 +1315,15 @@ class GuoTraceCard extends HTMLElement {
     const delayed = accounts.filter(a => a.retry_after > 0);
     const wait = Math.max(0, ...delayed.map(a => a.retry_after));
     const failed = accounts.filter(a => !a.retry_after && a.stale).length;
-    const check = accounts.filter(a => !a.retry_after && !a.stale && (a.partial || a.warning)).length;
-    const done = accounts.length - delayed.length - failed - check;
+    const limited = accounts.filter(a => !a.retry_after && browserLimit(a));
+    const check = accounts.filter(a => !a.retry_after && !a.stale && (a.partial || a.warning) && !browserLimit(a)).length;
+    const done = accounts.length - delayed.length - failed - check - limited.length;
     return [
       done ? `已刷新 ${done} 个账号` : "",
       check ? `${check} 个需核对` : "",
       failed ? `${failed} 个同步失败` : "",
       missing ? `${missing} 个不可用` : "",
+      browserLimitSummary(limited),
       wait ? `${delayed.length} 个请在 ${wait} 秒后重试` : "",
     ].filter(Boolean).join(" · ");
   }
@@ -1742,11 +1764,16 @@ class GuoTraceCard extends HTMLElement {
     if (this._overview || !this._config.show_tools) return "";
     const carriers = [...new Set(this._basePackages().map(p => normalizedText(p.carrier || p.company)).filter(Boolean))].sort();
     const selected = accounts.filter(a => this._activeAccount === "all" || accountId(a) === this._activeAccount);
-    const issues = selected.filter(a => a.warning || a.partial || a.stale).length;
+    const issues = selected.filter(a => (a.warning || a.partial || a.stale) && !browserLimit(a)).length;
+    const status = issues ? `${issues} 个需关注` :
+      selected.some(a=>browserLimit(a)==="jd") ? "京东数量未知" :
+      selected.some(a=>browserLimit(a)==="pdd") ? "仅近期" : `${selected.length} 个正常`;
     const health = selected.map(a => {
-      const label = a.login?.state==="verify" ? "需官网验证" : a.reauth ? "需重新登录" : a.login?.state==="token_refresh" ? "令牌更新待重试" : a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
+      const limit=browserLimit(a);
+      const label = limit==="jd" ? "数量未知" : limit==="pdd" ? "仅近期" :
+        a.login?.state==="verify" ? "需官网验证" : a.reauth ? "需重新登录" : a.login?.state==="token_refresh" ? "令牌更新待重试" : a.stale ? "同步失败" : a.partial ? "数据不完整" : a.warning ? "需核对" : "正常";
       const summary = a.order_summary || {};
-      const sync = pddSyncText(a);
+      const sync = limit==="jd" ? a.warning : pddSyncText(a);
       const history = summary.history_loading ? (sync ? "" : " · 正在后台读取历史订单…") :
         summary.history_pages && !a.stale ? ` · 已读取 ${Number(summary.visible)} 笔订单（${Number(summary.history_pages)} 页${summary.history_complete ? "" : "，未读完"}）` : "";
       const extra = history + (summary.without_tracking ? ` · ${Number(summary.without_tracking)} 笔无运单号` : "");
@@ -1758,7 +1785,7 @@ class GuoTraceCard extends HTMLElement {
       <input type="search" class="search" aria-label="搜索包裹" autocomplete="off" placeholder="搜索商品${this._notesEnabled ? "、备注" : ""}、快递公司${this._config.show_tracking ? "或单号尾号" : ""}" value="${escapeHTML(this._query)}">
       ${this._config.show_carrier ? `<select class="carrier-filter" aria-label="筛选快递公司"><option value="">全部快递公司</option>
         ${carriers.map(c => `<option value="${escapeHTML(c)}" ${c === this._carrier ? "selected" : ""}>${escapeHTML(c)}</option>`).join("")}</select>` : ""}
-      ${health ? `<details class="health"><summary>账号状态 · ${issues ? `${issues} 个需关注` : `${selected.length} 个正常`}</summary><ul>${health}</ul></details>` : ""}
+      ${health ? `<details class="health"><summary>账号状态 · ${status}</summary><ul>${health}</ul></details>` : ""}
     </div>`;
   }
 
@@ -1869,14 +1896,23 @@ class GuoTraceCard extends HTMLElement {
       const [url,name,mode,guide]=help[a.platform], info=a.login||{};
       const jd=a.platform==="jd", state=info.state;
       const label=Object.hasOwn(status,state)?status[state]:"等待同步";
-      const pending=state==="token_refresh" && ["taobao","cainiao"].includes(a.platform);
-      const advice=pending ? "请等待下次自动同步。若持续出现，请先在官网确认物流页能否打开，无需删账号或重复导入。" : guide;
+      const pauseAdvice={
+        token_refresh:"请等待下次自动同步。若持续出现，请先在官网确认物流页能否打开，无需删账号或重复导入。",
+        verify:"请先在官方应用或网站按提示完成验证。验证前请暂停手动刷新，不要反复导入 Cookie。恢复后若 HA 仍要求重新认证，请在原账号处理。",
+        limited:"请等待平台解除限流，不要连续刷新或反复导入 Cookie。可稍后查看登录记录。"
+      };
+      const paired=["taobao","cainiao"].includes(a.platform);
+      const pause=paired && ["verify","limited"].includes(info.extra_pause)?info.extra_pause:"";
+      const reason=state==="verify"?"verify":pause||state;
+      const pending=(paired || jd) && Object.hasOwn(pauseAdvice,reason);
+      const advice=pending ? pauseAdvice[reason] : guide;
       const when=info.checked ? " · "+escapeHTML(formatDateTime(info.checked)) : "";
       const title=escapeHTML(this._accountLabel(a,all));
       const target="/config/integrations/integration/guotrace#config_entry="+encodeURIComponent(accountId(a));
       const link=(url,text)=>'<a target="_blank" rel="noreferrer noopener" href="'+url+'">'+text+' ↗</a>';
       const sources={mobile:"手机网页版",desktop:"电脑版",mobile_backup:"手机网页版（备用）",desktop_backup:"电脑版（备用）",hk_desktop:"香港站列表 · 国内详情（实验）"};
       const modeText=jd && info.kind ? '<p class="gt-jd-session">主登录 · '+(info.kind==="mobile"?"手机网页版":"电脑版")+
+        (info.browser_profile?'<br>独立浏览器 · '+(info.browser_profile==="active"?"已启用":info.browser_profile==="unavailable"?"暂不可用":"未使用"):"")+
         (Object.prototype.hasOwnProperty.call(sources,info.read_source)?'<br>上次读取 · '+sources[info.read_source]:"")+
         ' · '+(info.details_only?"香港站列表 + 独立详情（实验）":info.hk_list?"已启用香港站实验读取":info.standby?"已配置备用，使用时复核":"未设备用")+
         (info.jd_last_switch?'<br>最近切换备用 · '+escapeHTML(formatDateTime(info.jd_last_switch)):"")+
@@ -1884,7 +1920,9 @@ class GuoTraceCard extends HTMLElement {
       return '<details '+(rows.length===1||a.reauth?"open":"")+'><summary>'+title+' · '+label+when+'</summary>'+
         (a.warning?'<p>'+escapeHTML(a.warning)+'</p>':'')+
         this._loginHistoryPanel(a)+
-        '<strong>'+mode+'</strong>'+modeText+
+        (pause?'<p>已暂缓该账号的卡片刷新、单件查件和拼多多补查。正常同步安排不变。</p>':"")+
+        '<strong>'+(pending?status[reason]:mode)+'</strong>'+modeText+
+        (paired && info.cainiao_last_rotation?'<p>最近收到会话更新 · '+escapeHTML(formatDateTime(info.cainiao_last_rotation))+'</p>':"")+
         '<div class="gt-buttons">'+link(url,name)+(jd?link("https://trade.m.jd.com/order/orderlist_jdm.shtml","京东手机网页版"):"")+'</div>'+
         '<p>'+advice+'</p><a class="gt-target" href="'+target+'">'+
         (pending?"定位原账号":"定位原账号 → 重新认证或重新配置")+'</a></details>';
@@ -1904,8 +1942,16 @@ class GuoTraceCard extends HTMLElement {
   _warnings(notices, accounts) {
     const style = this._config.warning_style;
     if (style === "hidden" || !notices.length) return "";
+    const hasHealth = !this._overview && this._config.show_tools;
+    if (style==="hide_chromium" || (style==="auto" && hasHealth)) {
+      notices=notices.filter(a=>!browserLimit(a));
+      if (!notices.length) return "";
+    }
     const rows = notices.map(a => `<div class="inline-warning" role="status">${escapeHTML(this._accountLabel(a, accounts))} · ${escapeHTML(a.warning || "数据不完整，请检查账号")}${a.unavailable || a.reauth ? " " + this._loginButton(a) : ""}</div>`).join("");
-    if (style === "full" || (style === "auto" && !this._overview)) return rows;
+    if (style==="auto" && !hasHealth && notices.every(browserLimit)) {
+      return `<details class="sync-notices browser-limits" data-key="browser-limits"><summary>${browserLimitSummary(notices)}</summary>${rows}</details>`;
+    }
+    if (style === "full" || (style !== "compact" && !this._overview)) return rows;
     return `<details class="sync-notices" data-key="sync-notices">
       <summary>${notices.length} 个账号需核对 · 部分数据可能未更新</summary>${rows}
     </details>`;
@@ -2383,6 +2429,9 @@ class GuoTraceCard extends HTMLElement {
         '<p>以最新记录为起点倒推。保存字段变化只表明本地数据更新，不能推断登录有效期。</p>'+
         (h.recovery?'<p>临时更新失败后，有 '+h.recovery.count+' 次未重新认证就恢复同步。最近一次间隔约 '+h.recovery.minutes+' 分钟。</p>':"")+
         (h.expiry!==null?'<p>最近一次从重新配置成功到平台报告会话过期，间隔约 '+h.expiry+' 分钟。</p>':"")+
+        (h.jdLogin!==null?'<p>最近一次从重新配置成功到京东要求登录，间隔约 '+h.jdLogin+' 分钟。该间隔无法说明退出原因。</p>':"")+
+        (account.platform==="jd" && h.events[0].outcome==="jd_account_mismatch" ?
+          '<p>请在京东官网核对当前账号。主登录和备用登录必须属于同一京东账号。</p>':"")+
         stats+'<h4>最近变化</h4>'+rows+'</details>';
   }
 
@@ -2414,6 +2463,7 @@ class GuoTraceCard extends HTMLElement {
         "覆盖 "+history.minutes+" 分钟"+(history.memory?" · 仅内存":""));
       if(history.recovery)lines.push("未重新认证即恢复 "+history.recovery.count+" 次，最近间隔 "+history.recovery.minutes+" 分钟");
       if(history.expiry!==null)lines.push("重新配置到报告过期 "+history.expiry+" 分钟");
+      if(history.jdLogin!==null)lines.push("重新配置到京东要求登录 "+history.jdLogin+" 分钟");
       lines.push(
         "类别 / 次数 / 距最近一条(min)");
       for(const item of history.stats)lines.push([item.name,item.count,item.ago].join(" / "));
@@ -2495,13 +2545,51 @@ class GuoTraceCard extends HTMLElement {
     <p>卡片 v${CARD_VERSION} · <a target="_blank" rel="noopener noreferrer" href="https://github.com/bilezhou/homeassistant-guotrace/blob/main/CHANGELOG.md">查看更新日志</a></p>`;
   }
 
-  _personalPanel(state, editing) {
+  _openPersonalTracker(number) {
+    if (!this._config.show_tracking || typeof number!=="string" ||
+        !/^(?:[0-9]{8,40}|(?=[A-Z0-9-]*[0-9])[A-Z][A-Z0-9-]{7,47})$/.test(number)) return;
+    if (!window.confirm("打开 17TRACK 查询这件快递？完整运单号会发给该第三方网站，并可能留在浏览器历史记录中。")) return;
+    // Only construct the external URL after confirmation. Never prefetch personal numbers.
+    const link=document.createElement("a");
+    link.href="https://t.17track.net/zh-cn?nums="+encodeURIComponent(number)+"&fc=0";
+    link.target="_blank";
+    link.rel="noopener noreferrer";
+    link.click();
+  }
+
+  async _copyPersonalNumber(number, button) {
+    if(!number || !this._config.show_tracking)return false;
+    try {
+      if(navigator.clipboard?.writeText){
+        await navigator.clipboard.writeText(number);
+        return true;
+      }
+    } catch { /* Local HTTP dashboards may only support selection-based copying. */ }
+    if(!button.isConnected)return false;
+    const field=document.createElement("input");
+    field.readOnly=true;
+    field.value=number;
+    field.style.cssText="position:fixed;left:-10000px;top:0;opacity:0";
+    button.after(field);
+    try {
+      field.focus({preventScroll:true});
+      field.select();
+      return !!document.execCommand("copy");
+    } catch { return false; }
+    finally {field.remove();button.focus({preventScroll:true});}
+  }
+
+  _personalPanel(state, editing, full=this._config.show_tracking_number) {
     const e=editing || {};
     const provider=state.courier?.provider;
     const canQuery=this._hass?.user?.is_admin && this._config.show_timeline && Object.hasOwn(COURIER_APIS,provider);
     const cards=state.items.slice().sort((a,b)=>Number(a.done)-Number(b.done)).map((x)=>{
       const title=x.label||(x.ticket?"补录包裹":"个人运单"), station=this._stationName({pickup_station:x.station});
-      const info=[station,this._config.show_tracking && x.tracking && maskTracking(x.tracking)].filter(Boolean).join(" · ");
+      const tracking=this._config.show_tracking && x.tracking;
+      const info=[escapeHTML(station||""),tracking && '<span class="gt-waybill">'+
+        escapeHTML(full?tracking:maskTracking(tracking))+'</span>'].filter(Boolean).join(" · ");
+      const actions=tracking?'<button type="button" data-op="copy-number" title="复制完整运单号">复制单号</button>'+
+        '<button type="button" data-op="open-tracker">去 17TRACK 查件 ↗</button>':"";
       const ticket=x.ticket?`<button type="button" class="copy-pickup" title="复制取件码"><strong>${escapeHTML(x.ticket)}</strong></button>`:"未填取件码";
       const query=canQuery && !x.done && x.tracking && x.tracking.length<=40
         ? `<details class="gt-lookup"><summary>查询物流</summary>
@@ -2510,9 +2598,9 @@ class GuoTraceCard extends HTMLElement {
              `<option value="${escapeHTML(id)}">${escapeHTML(name)}</option>`).join("")}</select>
            <button type="button" data-op="lookup" class="gt-main">确认查询</button></div>
            <section class="timeline" aria-live="polite"></section></details>` : "";
-      return `<div class="gt-personal" data-item="${escapeHTML(x.key)}"><div class="gt-line"><span><b>${escapeHTML(title)}</b><small>${escapeHTML(info||"未填写驿站")}</small></span>
+      return `<div class="gt-personal" data-item="${escapeHTML(x.key)}"><div class="gt-line"><span><b>${escapeHTML(title)}</b><small>${info||"未填写驿站"}</small></span>
         ${x.done?"已取":ticket}</div>
-        <div class="gt-buttons"><button data-op="${x.done?'undo':'done'}">${x.done?"恢复":"标为已取"}</button>${x.done?"":'<button data-op="edit">编辑</button>'}<button data-op="delete">删除</button></div>${query}</div>`;
+        <div class="gt-buttons">${actions}<button data-op="${x.done?'undo':'done'}">${x.done?"恢复":"标为已取"}</button>${x.done?"":'<button data-op="edit">编辑</button>'}<button data-op="delete">删除</button></div>${query}</div>`;
     }).join("");
     const hint=this._hass?.user?.is_admin && !canQuery && state.items.some(x=>x.tracking&&!x.done)
       ? "<p>需要查询物流时，请在裹迹账号配置中开启第三方物流查询，并在卡片启用物流弹窗。</p>" : "";
@@ -2521,7 +2609,9 @@ class GuoTraceCard extends HTMLElement {
       <div class="gt-fields">${[["tracking","运单号（支持纯数字）",48],["label","包裹名称",48],["ticket","取件码",24],["station","驿站",60]].map(([k,t,l])=>`<label>${t}<input autocomplete="off" name="${k}" maxlength="${l}" value="${escapeHTML(e[k]||"")}"></label>`).join("")}</div>
       <div class="gt-buttons"><button data-op="save" class="gt-main">确认保存</button>${editing?'<button data-op="cancel">取消编辑</button>':""}</div>
       <details><summary>从取件短信识别</summary><label>粘贴一条取件短信<textarea maxlength="1500" rows="2" class="gt-sms" placeholder="只在本机识别，不会上传原文"></textarea></label>
-      <button type="button" data-op="parse">识别并预填</button></details></details>${hint}${cards}`;
+      <button type="button" data-op="parse">识别并预填</button></details></details>${hint}
+      ${this._config.show_tracking && state.items.some(x=>x.tracking)
+        ? `<div class="gt-line"><button type="button" data-op="toggle-numbers" aria-pressed="${full}">${full?"遮挡单号":"显示完整单号"}</button><small>仅本次查看</small></div>` : ""}${cards}`;
   }
 
   _aliasPanel(state) {
@@ -2544,12 +2634,13 @@ class GuoTraceCard extends HTMLElement {
     const dlg=this._showDialog("取件工具",`<div class="gt-desk"><nav>${tabs.map(([id,label])=>`<button type="button" data-tab="${id}">${label}</button>`).join("")}</nav><div class="gt-pane"></div><div class="gt-message" role="status"></div></div>`);
     const pane=dlg.querySelector(".gt-pane"), message=dlg.querySelector(".gt-message");
     let tab=personalFirst && personal ? "items" : "stats", state=null, edit=null, busy=false, dirty=false;
+    let fullNumbers=this._config.show_tracking_number;
     const alive=()=>this._dialog===dlg && dlg.open && this._hass?.user?.id===user;
     const paint=()=>{
       if(!alive()) return;
       dlg.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.tab===tab)));
       pane.innerHTML=tab==="stats"?this._toolsStats():tab==="log"?this._syncPanel():
-        !state?"正在读取个人设置…":tab==="items"?this._personalPanel(state,edit):this._aliasPanel(state);
+        !state?"正在读取个人设置…":tab==="items"?this._personalPanel(state,edit,fullNumbers):this._aliasPanel(state);
       this._bindPickupCopy(pane);
     };
     const change=async(data)=>{
@@ -2580,6 +2671,7 @@ class GuoTraceCard extends HTMLElement {
       const next=button.dataset.tab;
       if(next) {
         if(tab===next || !discard())return;
+        fullNumbers=this._config.show_tracking_number;
         tab=next;dirty=false;edit=null;message.textContent="";paint();
         if(!state && (tab==="items" || tab==="alias"))await change({action:"get"});
         return;
@@ -2589,6 +2681,29 @@ class GuoTraceCard extends HTMLElement {
       const field=name=>pane.querySelector('[name="'+name+'"]');
       const key=button.closest("[data-item]")?.dataset.item;
       message.textContent="";
+      if(action==="toggle-numbers"){
+        if(tab!=="items" || !this._config.show_tracking)return;
+        fullNumbers=!fullNumbers;
+        // Leave draft fields and the embedded carrier selector intact.
+        const numbers=new Map(state.items.map(x=>[x.key,x.tracking]));
+        pane.querySelectorAll(".gt-waybill").forEach(label=>{
+          const number=numbers.get(label.closest("[data-item]").dataset.item);
+          label.textContent=fullNumbers?number:maskTracking(number);
+        });
+        button.textContent=fullNumbers?"遮挡单号":"显示完整单号";
+        button.setAttribute("aria-pressed",String(fullNumbers));
+        return;
+      }
+      if(action==="copy-number" || action==="open-tracker"){
+        const number=state.items.find(x=>x.key===key)?.tracking;
+        if(tab!=="items" || !this._config.show_tracking || !number)return;
+        if(action==="open-tracker")this._openPersonalTracker(number);
+        else {
+          const ok=await this._copyPersonalNumber(number,button);
+          if(alive() && button.isConnected)message.textContent=ok?"已复制完整运单号":"自动复制受限，请显示完整单号后长按复制。";
+        }
+        return;
+      }
       if(action==="lookup"){
         const block=button.closest(".gt-lookup"), select=block.querySelector("select"), box=block.querySelector(".timeline");
         if(!select.value){message.textContent="请先选择快递公司";return;}
@@ -2926,7 +3041,7 @@ class GuoTraceCard extends HTMLElement {
       busy: `查询较频繁，请在 ${Math.max(1, Number(retry) || 1)} 秒后重试。`,
       token_refresh: "临时令牌更新未完成，请等待下次同步后再查看物流。",
       authentication: "登录已失效，请在设备与服务中重新认证此账号。",
-      verification: "平台需要验证，请先打开官方应用确认。",
+      verification: "平台需要验证，请先在官方应用或网站完成验证，避免连续刷新或重复登录。",
       unsupported: "此平台仅提供已同步的信息，暂无更多轨迹。",
       empty: "平台本次未返回更多物流轨迹。",
       no_trace: "平台未返回可读取的轨迹。",
@@ -3520,6 +3635,7 @@ class GuoTraceCard extends HTMLElement {
       .more-parcels:hover, .more-orders:hover { background:var(--gt-accent-soft); }
       .sync-notices { margin:0 var(--gt-card-padding) 8px; }
       .sync-notices summary { cursor:pointer; color:var(--warning-color,#bc7900); font-size:13px; padding:6px 0; }
+      .sync-notices.browser-limits summary { color:var(--gt-muted); }
       .account-settings { color:var(--primary-color); white-space:nowrap; text-underline-offset:3px; }
       .sync-notices .inline-warning { margin:4px 0; }
       .order-note { margin: 0 var(--gt-card-padding) 12px; padding: 10px 12px; border-radius: 12px; background: var(--gt-accent-soft); font-size: calc(13px * var(--gt-font-scale)); overflow-wrap: anywhere; }
@@ -3593,6 +3709,7 @@ class GuoTraceCard extends HTMLElement {
       .gt-desk details,.gt-personal { padding:12px; margin-block:10px; background:var(--gt-surface); border:1px solid var(--gt-border); border-radius:14px; }
       .gt-lookup select { background:var(--gt-surface); color:inherit; border:1px solid var(--gt-border); border-radius:9px; padding:8px; min-height:40px; }
       .gt-personal .timeline:not(:empty) { margin-top:12px; overflow-wrap:anywhere; }
+      .gt-personal .gt-waybill { user-select:text; -webkit-user-select:text; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
       .gt-desk details.gt-feedback { padding:10px; background:var(--card-background-color); }
       .gt-desk .gt-feedback textarea { font:13px/1.6 monospace; resize:vertical; margin:10px 0; }
       .gt-feedback small { margin-top:8px; }

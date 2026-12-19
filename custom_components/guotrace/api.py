@@ -617,17 +617,22 @@ class CainiaoClient:
         return {"cookie": self.cookie_header}
 
     @staticmethod
-    def _update_set_cookies(cookies: dict[str, str], headers: Any, *, retry: bool = False) -> None:
+    def _update_set_cookies(cookies: dict[str, str], headers: Any, *, retry: bool = False,
+                            staged: dict[str, str] | None = None) -> None:
         try:
             values = headers.getall("Set-Cookie", [])
         except (AttributeError, KeyError):
             values = [headers.get("Set-Cookie")] if headers else []
+        changes: dict[str, str] = {}
         for value in values:
             if not isinstance(value, str) or not value or len(value) > 8192:
                 continue
+            if any(char in value for char in "\r\n\x00") or re.search(r";\s*Partitioned\b", value, re.I):
+                continue
             parsed = SimpleCookie()
             try:
-                parsed.load(value)
+                # Priority is a browser scheduling hint. Keep every scope attribute.
+                parsed.load(re.sub(r";[ \t]*Priority=(?:High|Medium|Low)[ \t]*(?=;|$)", "", value, flags=re.I))
             except Exception:  # pragma: no cover - defensive against malformed provider headers
                 continue
             if len(parsed) != 1:
@@ -641,8 +646,6 @@ class CainiaoClient:
                 if cookies.get(name) and morsel.value and unquote(cookies[name]) != unquote(morsel.value):
                     raise CainiaoAuthError("返回的账号不一致，请使用原账号重新认证")
                 continue
-            if retry and name not in ("_m_h5_tk", "_m_h5_tk_enc"):
-                continue
             if name not in cookies and name not in _TOKEN_KEYS:
                 continue
             try:
@@ -650,10 +653,30 @@ class CainiaoClient:
                            morsel["expires"] and parsedate_to_datetime(morsel["expires"]) <= datetime.now(timezone.utc))
             except (ValueError, TypeError, OverflowError):
                 continue
-            if expired or morsel.value.lower() in {"", "deleted", "null"}:
+            new_value = morsel.value
+            if expired or new_value.lower() in {"", "deleted", "null"}:
+                new_value = ""
+            elif not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]{1,4096}", new_value):
+                continue
+            if name in changes and changes[name] != new_value:
+                raise CainiaoResponseError("菜鸟返回了冲突的会话更新")
+            changes[name] = new_value
+        identity = next((key for key in _IDENTITY_KEYS if cookies.get(key)), None)
+        for name, new_value in changes.items():
+            if name == identity and unquote(cookies[name]) != unquote(new_value):
+                raise CainiaoAuthError("菜鸟会话标识变化，请在原账号重新认证")
+            if retry and name not in ("_m_h5_tk", "_m_h5_tk_enc"):
+                # Never use a proposed session replacement to make the retry.
+                # Only commit it if the original identity successfully authenticates.
+                if staged is not None and cookies.get("unb") and name == "cookie2" and cookies.get(name) and new_value:
+                    staged[name] = new_value
+                elif staged is not None:
+                    staged.pop(name, None)
+                continue
+            if not new_value:
                 cookies.pop(name, None)
-            elif re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]{1,4096}", morsel.value):
-                cookies[name] = morsel.value
+            else:
+                cookies[name] = new_value
 
     async def _async_call(self, api: str, data: dict[str, Any]) -> dict[str, Any]:
         if not self._cookies:
@@ -663,6 +686,7 @@ class CainiaoClient:
         last_code = ""
         original = self._cookies.copy()
         candidate = original.copy()
+        staged: dict[str, str] = {}
         for attempt in range(3):
             timestamp = int(datetime.now(timezone.utc).timestamp() * 1000)
             previous_pair = (candidate.get("_m_h5_tk"), candidate.get("_m_h5_tk_enc"))
@@ -714,6 +738,7 @@ class CainiaoClient:
             ret = root.get("ret")
             last_code = str(ret[0] if isinstance(ret, list) and ret else ret or "").upper()
             if last_code.startswith("SUCCESS"):
+                candidate.update(staged)
                 self._update_set_cookies(candidate, response.headers)
                 if self._cookies == original:
                     self._cookies = candidate
@@ -730,7 +755,7 @@ class CainiaoClient:
             if any(term in code for term in ("TOKEN_EMPTY", "TOKEN_EXPIRED", "TOKEN_EXOIRED")):
                 # A renewal can change just the expiry suffix or the paired cookie.
                 # A deletion, unrelated Set-Cookie or unchanged pair cannot renew it.
-                self._update_set_cookies(candidate, response.headers, retry=True)
+                self._update_set_cookies(candidate, response.headers, retry=True, staged=staged)
                 current_pair = (candidate.get("_m_h5_tk"), candidate.get("_m_h5_tk_enc"))
                 if (
                     attempt < 2 and current_pair != previous_pair

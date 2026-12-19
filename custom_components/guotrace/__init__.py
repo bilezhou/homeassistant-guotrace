@@ -28,6 +28,7 @@ from .frontend import async_register_frontend
 from .login_history import DATA_LOGIN_HISTORY, LoginHistory
 from .notes import DATA_NOTES, ParcelNotes
 from .organizer import DATA_ORGANIZER, Organizer
+from .providers import clear_jd_profile
 from .visibility import DATA_VISIBILITY, Visibility, sync_hidden_links
 from .websocket import async_register_websocket
 
@@ -130,3 +131,5 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     domain.get("login_health", {}).pop(entry.entry_id, None)
     if history := domain.get(DATA_LOGIN_HISTORY):
         history.remove(entry.entry_id)
+    if getattr(entry, "data", {}).get(CONF_PLATFORM) == "jd" and entry.options.get("jd_browser_profile"):
+        await clear_jd_profile(entry.entry_id)

@@ -12,10 +12,11 @@ DATA_LOGIN_HISTORY = "login_history"
 WINDOW = 7 * 24 * 60
 CAP = 768
 _LOGGER = logging.getLogger(__name__)
-_STAGES = frozenset({"sync", "list", "page", "detail", "lookup", "reauth", "save"})
+_STAGES = frozenset({"sync", "list", "page", "detail", "lookup", "supplement", "reauth", "save"})
 _RESULTS = frozenset({
     "success", "partial", "stale", "token_refresh", "session_expired", "auth", "verify",
     "limited", "network", "failed", "temporary_saved", "fields_saved", "switch", "reauth_ok",
+    "jd_login_required", "jd_account_mismatch",
 })
 
 
@@ -116,7 +117,13 @@ class LoginHistory:
             if outcome == "session_expired" and configured is not None:
                 evidence["expiry_after_config"] = minute - configured
                 configured = None
-            if outcome in {"reauth_ok", "session_expired", "verify", "auth", "switch"}:
+            if outcome == "jd_login_required" and configured is not None:
+                evidence["jd_login_after_config"] = minute - configured
+                configured = None
+            if outcome in {"switch", "jd_account_mismatch"}:
+                configured = None
+            if outcome in {"reauth_ok", "session_expired", "verify", "auth", "switch",
+                           "jd_login_required", "jd_account_mismatch"}:
                 pending = None
             elif outcome == "token_refresh" and stage != "lookup" and pending is None:
                 pending = minute

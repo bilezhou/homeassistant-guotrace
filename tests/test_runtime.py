@@ -750,6 +750,108 @@ def paired_accounts(runtime, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["cainiao", "taobao"])
+@pytest.mark.parametrize("exc,kind", [("CainiaoVerificationRequired","verify"), ("CainiaoRateLimitError","limited")])
+@pytest.mark.parametrize("first", ["lookup", "supplement", "list"])
+async def test_cainiao_request_pause_shared_across_optional_paths(runtime, monkeypatch, platform, exc, kind, first):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    source = domain[runtime.DATA_COORDINATORS]["cn"]
+    source.platform = platform
+    source.data = snapshot(runtime, "cn")
+    source.async_refresh = AsyncMock()
+    client = clients["cn"]
+    hist = domain["login_history"] = runtime.LoginHistory(pdd.hass)
+    now = [1000.0]
+    for m in (runtime.coordinator, runtime.supplement):
+        monkeypatch.setattr(m, "monotonic", lambda: now[0])
+    rejected = getattr(runtime.api, exc)("private")
+    parcel = pdd.data.parcels[0]
+    key = source.data.parcels[0].parcel_id
+    if first == "lookup":
+        client.async_timeline.side_effect = rejected
+        result = await source.async_timeline(key)
+        assert result["state"] == ("verification" if kind=="verify" else "busy")
+    elif first == "supplement":
+        client.async_shipping_detail.side_effect = rejected
+        assert await pdd.supplement.lookup(parcel) == {}
+    else:
+        client.sync_stage = "list"
+        client.async_fetch_snapshot = AsyncMock(side_effect=rejected)
+        with pytest.raises(PermissionError if kind=="verify" else RuntimeError):
+            await source._async_update_data()
+        client.async_fetch_snapshot.assert_awaited_once()
+    now[0] += 70
+    assert pdd.supplement.status() == "paused"
+    assert await pdd.supplement.lookup(parcel) == {}
+    assert (await source.async_timeline(key))["state"] == ("verification" if kind=="verify" else "busy")
+    assert await source.async_refresh_from_card() == 830
+    source.async_refresh.assert_not_awaited()
+    assert client.async_shipping_detail.await_count == int(first=="supplement")
+    assert client.async_timeline.await_count == int(first=="lookup")
+    assert not hist.summary("pdd") and not hist.summary("unrelated")
+    report = hist.summary("cn")
+    assert report["totals"] == {kind: 1} and report["events"][0]["stage"] == first
+    assert "private" not in str(report)
+    source.hass.config_entries = SimpleNamespace(async_entries=lambda _: [source.entry])
+    rows = []
+    runtime.websocket._attach_logins(source.hass, rows, set(), [])
+    assert rows[0]["login"]["extra_pause"] == kind
+    assert first == "list" or not rows[0].get("reauth")
+    other = domain[runtime.DATA_COORDINATORS]["unrelated"]
+    other.async_refresh = AsyncMock()
+    assert await other.async_refresh_from_card() == 0
+    other.async_refresh.assert_awaited_once()
+    now[0] += 830
+    assert pdd.supplement.status() == "ready"
+    assert not source.extra_pause
+    assert await source.async_refresh_from_card() == 0
+    source.async_refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_paired_verification_blocks_already_queued_card_refresh(runtime, monkeypatch):
+    wait = import_module(runtime.GuoTraceCoordinator.__module__)._wait_seconds
+    assert [wait(t) for t in (900.0000000001, 59.5, 0.0000001)] == [900, 60, 1]
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    source = domain[runtime.DATA_COORDINATORS]["cn"]
+    source.async_refresh = AsyncMock()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def denied(_):
+        started.set()
+        await release.wait()
+        raise runtime.api.CainiaoVerificationRequired("synthetic")
+
+    clients["cn"].async_shipping_detail.side_effect = denied
+    pending = asyncio.create_task(pdd.supplement.lookup(pdd.data.parcels[0]))
+    await asyncio.wait_for(started.wait(), 2)
+    manual = asyncio.create_task(source.async_refresh_from_card())
+    await asyncio.sleep(0)
+    release.set()
+    assert not await pending
+    assert 0 < await manual <= 900
+    source.async_refresh.assert_not_awaited()
+    clients["cn"].async_fetch_snapshot = AsyncMock(return_value=snapshot(runtime,"cn"))
+    await source._async_update_data()
+    clients["cn"].async_fetch_snapshot.assert_awaited_once()
+    assert source.extra_pause == "verify"
+
+
+@pytest.mark.asyncio
+async def test_partial_limited_preserves_list_and_blocks_extra_requests(runtime, monkeypatch):
+    pdd, clients, domain = paired_accounts(runtime, monkeypatch)
+    source = domain[runtime.DATA_COORDINATORS]["cn"]
+    client = clients["cn"]
+    client.sync_issue = "limited"
+    client.sync_stage = "page"
+    client.async_fetch_snapshot = AsyncMock(return_value=replace(snapshot(runtime,"cn"), partial=True))
+    source.data = await source._async_update_data()
+    assert source.data.parcels and source.extra_pause == "limited"
+    assert not await pdd.supplement.lookup(pdd.data.parcels[0])
+    clients["cn"].async_shipping_detail.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_pdd_manual_cainiao_fallback_is_paired_and_scoped(runtime, monkeypatch):
     pdd, clients, domain = paired_accounts(runtime, monkeypatch)
     parcel = pdd.data.parcels[0]
@@ -2196,6 +2298,8 @@ async def test_late_hidden_order_link_updates_peer_sensors(runtime, sensor_modul
 @pytest.mark.parametrize("category", ["auth","verify","limited"])
 async def test_jd_login_pause_survives_reload_without_provider_requests(runtime, category):
     first = order_coord(runtime,"jd")
+    history = runtime.LoginHistory(first.hass)
+    first.hass.data[runtime.DOMAIN] = {"login_history": history}
     def save(entry, data):
         entry.data=data
     first.hass.config_entries = SimpleNamespace(async_update_entry=save)
@@ -2206,13 +2310,84 @@ async def test_jd_login_pause_survives_reload_without_provider_requests(runtime,
         with pytest.raises(RuntimeError if category=="limited" else PermissionError):
             await coord._async_update_data()
     first.client.async_fetch_snapshot.assert_awaited_once()
+    assert history.summary(first.entry.entry_id)["totals"] == {category: 1}
+    assert len(first.sync_log) == 1
+    assert first.hass.data[runtime.DOMAIN]["login_health"][first.entry.entry_id] == (
+        category, first.sync_log[0]["at"]
+    )
     assert first.entry.data.get("jd_retry_after" if category=="limited" else "jd_paused")
     next_coord=order_coord(runtime,"jd")
     next_coord.entry.data=dict(first.entry.data)
+    next_coord._saved_entry_data = dict(next_coord.entry.data)
+    domain = next_coord.hass.data[runtime.DOMAIN] = {"login_history": history}
     next_coord.client.async_fetch_snapshot=AsyncMock()
     with pytest.raises(RuntimeError if category=="limited" else PermissionError):
         await next_coord._async_update_data()
     next_coord.client.async_fetch_snapshot.assert_not_awaited()
+    assert history.summary(first.entry.entry_id)["totals"] == {category: 1}
+    assert not next_coord.sync_log
+    rows = []
+    next_coord.hass.config_entries = SimpleNamespace(async_entries=lambda _: [next_coord.entry])
+    runtime.websocket._attach_logins(next_coord.hass, rows, None, [])
+    assert rows[0]["login"]["state"] == category
+    assert not rows[0]["login"]["checked"] and not domain.get("login_health")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("response", "expected"), [
+    ({"islogin": 0}, "jd_login_required"),
+    ({"islogin": 1, "pin": "private-other"}, "jd_account_mismatch"),
+    ({"islogin": 0, "needVerify": 1}, "verify"),
+])
+async def test_jd_mobile_login_reasons_never_disclose_accounts(runtime, monkeypatch, response, expected):
+    c = order_coord(runtime, "jd")
+    c.entry.data["cookie"] = "pt_pin=demo; pt_key=sample"
+    c._saved_entry_data = dict(c.entry.data)
+    c.client = runtime.providers.WebOrderClient(None, "jd", c.entry.data)
+    c.client._request_json = AsyncMock(return_value=(response, {}))
+    c.hass.config_entries = SimpleNamespace(async_update_entry=lambda entry, data: setattr(entry, "data", data))
+    history = runtime.LoginHistory(c.hass)
+    c.hass.data[runtime.DOMAIN] = {"login_history": history}
+    now = [1_800_000_000]
+    monkeypatch.setattr(runtime.login_history, "time", lambda: now[0])
+    history.add(c.entry.entry_id, "reauth", "reauth_ok")
+    now[0] += 86400
+    for _ in range(2):
+        with pytest.raises(PermissionError):
+            await c._async_update_data()
+    c.client._request_json.assert_awaited_once()
+    report = history.summary(c.entry.entry_id)
+    assert report["totals"] == {"reauth_ok": 1, expected: 1}
+    assert report.get("jd_login_after_config") == (1440 if expected == "jd_login_required" else None)
+    assert "expiry_after_config" not in report
+    assert "private" not in str(report) and "sample" not in str(report)
+
+
+def test_jd_switch_resets_observation_interval(runtime):
+    history = runtime.LoginHistory(SimpleNamespace())
+    for event in ("reauth_ok", "switch", "jd_login_required"):
+        history.add("example", "sync", event)
+    report = history.summary("example")
+    assert "jd_login_after_config" not in report
+    assert report["totals"]["jd_login_required"] == 1
+
+
+@pytest.mark.asyncio
+async def test_jd_partial_verification_records_one_real_detail_event(runtime):
+    c = order_coord(runtime, "jd")
+    c.hass.config_entries = SimpleNamespace(async_update_entry=lambda entry, data: setattr(entry, "data", data))
+    history = runtime.LoginHistory(c.hass)
+    c.hass.data[runtime.DOMAIN] = {"login_history": history}
+    data = runtime.providers._snapshot("jd", "demo", "sample", [], partial=True)
+    data.jd_order_state = "verification"
+    c.client.async_fetch_snapshot = AsyncMock(return_value=data)
+    assert (await c._async_update_data()).partial
+    with pytest.raises(PermissionError):
+        await c._async_update_data()
+    assert history.summary(c.entry.entry_id)["events"] == [
+        {"stage": "detail", "outcome": "verify", "ago": 0, "count": 1}
+    ]
+    assert len(c.sync_log) == 1 and c.sync_log[0]["outcome"] == "partial"
 
 
 @pytest.mark.asyncio
@@ -2469,3 +2644,23 @@ async def test_login_history_admin_only_and_cookie_rotation(runtime, platform):
     conn.user.is_admin = True
     await runtime.websocket.websocket_packages(c.hass, conn, {"id": 3, "entry_ids": ["other"]})
     assert "session_expired" not in str(conn.send_result.call_args.args[1])
+
+
+@pytest.mark.asyncio
+async def test_cainiao_last_rotation_requires_verified_login_field_update(runtime):
+    c = order_coord(runtime, "cainiao")
+    del c._save_credentials
+    c.entry.data["cookie"] = "unb=test; cookie2=original"
+    c._saved_entry_data = dict(c.entry.data)
+    c.hass.config_entries = SimpleNamespace(async_update_entry=lambda entry, data: setattr(entry, "data", data))
+    c.client = SimpleNamespace(credential_updates={"cookie":"unb=test; cookie2=original; _m_h5_tk=demo_1"})
+    c._save_credentials()
+    assert "cainiao_last_rotation" not in c.entry.data
+    c.client.credential_updates = {"cookie":"unb=test; cookie2=updated; _m_h5_tk=demo_1"}
+    c._save_credentials()
+    stamp = c.entry.data["cainiao_last_rotation"]
+    status = runtime.websocket._login_status(c.entry.entry_id,c.entry,{})
+    assert status["cainiao_last_rotation"] == stamp and "cookie2" not in str(status)
+    c.client.credential_updates = {"cookie":"unb=test; cookie2=updated; _m_h5_tk=demo_2"}
+    c._save_credentials()
+    assert c.entry.data["cainiao_last_rotation"] == stamp

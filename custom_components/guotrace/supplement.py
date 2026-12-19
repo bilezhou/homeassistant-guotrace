@@ -132,7 +132,7 @@ class PddSupplement:
         source = self._paired()
         if source is None:
             return "unavailable"
-        return "paused" if source._supplement_after > monotonic() else "ready"
+        return "paused" if source.extra_pause or source._supplement_after > monotonic() else "ready"
 
     async def lookup(self, parcel: Parcel) -> dict:
         """Caller holds the PDD lock. Only acquire a separate Cainiao lock in this direction."""
@@ -142,13 +142,14 @@ class PddSupplement:
         cached = self._cached(parcel)
         if cached is not None:
             return cached
-        if source._supplement_after > monotonic():
+        if source.extra_pause or source._supplement_after > monotonic():
             return {}
         try:
             async with asyncio.timeout(12), source._provider_lock:
                 if (
                     self._paired() is not source
                     or not self._eligible(parcel)
+                    or source.extra_pause
                     or source._supplement_after > monotonic()
                 ):
                     return {}
@@ -156,7 +157,12 @@ class PddSupplement:
                 if self._paired() is not source or not self._eligible(parcel):
                     return {}
                 source._save_credentials()
-        except (CainiaoAuthError, CainiaoVerificationRequired, CainiaoRateLimitError):
+        except (CainiaoVerificationRequired, CainiaoRateLimitError) as err:
+            source.note_request_result(
+                "supplement", "verify" if isinstance(err, CainiaoVerificationRequired) else "limited"
+            )
+            return {}
+        except CainiaoAuthError:
             # Authentication belongs to the paired account, never to PDD.
             source._supplement_after = monotonic() + 900
             return {}

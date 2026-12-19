@@ -180,12 +180,16 @@
     }
   },
   "options": {
+    "abort": {
+      "profile_busy": "The profile is in use or cannot be removed. Try again after syncing."
+    },
     "step": {
       "init": {
         "title": "GuoTrace account options",
         "data": {
           "account_name": "Account label",
           "detail_limit": "Tracking details per update",
+          "jd_browser_profile": "Private browser for domestic JD desktop orders (experimental)",
           "adaptive_refresh": "Slow updates while idle",
           "exclude_hidden": "Exclude hidden parcels from sensor counts",
           "include_other_scopes": "Include linked and unconfirmed parcels in sensors",
@@ -194,6 +198,7 @@
           "parcel_attributes": "Entity parcel details"
         },
         "data_description": {
+          "jd_browser_profile": "Off by default. Uses a private local Chromium profile for this account on supported Linux hosts. Browser data can include login and order information. Turn off to clear it. JD may require verification again.",
           "adaptive_refresh": "When all shipments are complete, check every 30 minutes instead of 15. Default off. Manual refresh stays available.",
           "exclude_hidden": "Off by default. Hiding or restoring a parcel updates this account’s counts immediately and can trigger automations. Does not change carrier status or card filters.",
           "include_other_scopes": "Off by default. Counts include all shipments returned for this account when enabled. Count-based automations may fire. Card groups and parcel events stay separate.",

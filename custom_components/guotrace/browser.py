@@ -1,8 +1,11 @@
 """Common isolated Chromium worker. The caller appends a site reader and run_worker()."""
 import json
 import os
+import re
 import select
+import shutil
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -11,7 +14,7 @@ import time
 
 
 class Page:
-    def __init__(self, directory):
+    def __init__(self, directory, profile=None):
         # Chromium uses file descriptors 3 (input) and 4 (output) for its
         # private debugging pipe. Use a new non-networked pipe per browser.
         read, self.write = os.pipe()
@@ -19,13 +22,16 @@ class Page:
         self.buffer = bytearray()
         self.counter = 0
         self.session = None
+        self.private_profile = bool(profile)
         self.on_event = None
         self.deadline = time.monotonic() + 45
         env = {"HOME": directory, "XDG_CACHE_HOME": directory, "XDG_CONFIG_HOME": directory,
                "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TMPDIR": directory}
         args = ["/usr/bin/chromium", "--headless", "--no-first-run", "--disable-sync",
                 "--disable-background-networking", "--disable-extensions",
-                "--user-data-dir=" + directory + "/profile", "--remote-debugging-pipe", "about:blank"]
+                "--user-data-dir=" + (profile or directory + "/profile"),
+                "--disk-cache-dir=" + directory + "/cache", "--disable-component-update",
+                "--remote-debugging-pipe", "about:blank"]
         self.pid = os.posix_spawn(args[0], args, env, setpgroup=0, file_actions=[
             (os.POSIX_SPAWN_DUP2, read, 3), (os.POSIX_SPAWN_DUP2, write, 4),
             (os.POSIX_SPAWN_OPEN, 0, "/dev/null", os.O_RDONLY, 0),
@@ -66,6 +72,18 @@ class Page:
         target = self.command("Target.createTarget", url="about:blank")["targetId"]
         self.session = self.command("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
 
+    def profile_names(self, cookies, url):
+        """Check only the private profile's order-site identity inside this worker."""
+        from urllib.parse import unquote
+        names = set()
+        for item in self.command("Network.getCookies", urls=[url]).get("cookies", []):
+            if item["name"] == "pin" and unquote(item["value"]) != unquote(cookies["pin"]):
+                raise ValueError("profile identity")
+            names.add(item["name"])
+        if "thor" in names and "pin" not in names:
+            raise ValueError("profile identity")
+        return names
+
     def open_jd(self, cookies, site="desktop"):
         # Never put the domestic session on a redirect target.
         url, domain = {
@@ -78,9 +96,12 @@ class Page:
         if site == "mobile":
             self.command("Emulation.setDeviceMetricsOverride", width=412, height=915,
                          deviceScaleFactor=1, mobile=True)
+        # Never replace a newer browser-managed value with a stale import. This
+        # worker only owns the newly created private directory for this entry.
+        saved = self.profile_names(cookies, url) if self.private_profile else set()
         self.command("Network.setCookies", cookies=[
             {"name": name, "value": value, "domain": domain, "path": "/", "secure": True}
-            for name, value in cookies.items() if value
+            for name, value in cookies.items() if value and name not in saved
         ])
         self.command("Page.navigate", url=url)
 
@@ -127,6 +148,41 @@ class Page:
         os.waitpid(self.pid, 0)
 
 
+def profile_dir(parent, key, *, remove=False):
+    """A dedicated, non-root browser directory. Never open a supplied path."""
+    if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{64}", key):
+        raise ValueError("profile")
+    if parent not in ("/var/lib/guotrace-browser", "/var/tmp"):
+        raise ValueError("profile")
+    base = parent + "/guotrace-jd-" + key
+    if not remove:
+        try:
+            os.mkdir(base, 0o700)
+        except FileExistsError:
+            pass
+    try:
+        info = os.lstat(base)
+    except FileNotFoundError:
+        if remove:
+            return None
+        raise
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise PermissionError("profile")
+    # Keep an exclusive lease until the isolated worker exits. Never delete or
+    # reseed a profile still being used by a refresh during options/reauth.
+    import fcntl
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if not os.path.samestat(info, os.fstat(fd)):
+        raise PermissionError("profile")
+    if remove:
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise PermissionError("profile")
+        shutil.rmtree(base)
+        return None
+    return base
+
+
 def run_worker(reader):
     if os.geteuid() == 0:
         raise RuntimeError("root")
@@ -135,10 +191,21 @@ def run_worker(reader):
 
     signal.signal(signal.SIGTERM, stop)
     options = json.load(sys.stdin)
+    os.umask(0o077)
+    key = options.get("profile")
+    if key and options.get("remove_profile"):
+        profile_dir(options["profile_parent"], key, remove=True)
+        print('{"state":"removed"}')
+        return
+    profile = profile_dir(options["profile_parent"], key) if key and options.get("site") == "desktop" else None
     with tempfile.TemporaryDirectory(prefix="guotrace-browser-", ignore_cleanup_errors=True) as directory:
-        page = Page(directory)
+        page = Page(directory, profile)
         try:
             result = reader(page, options)
+            if profile and result.get("state") in ("orders", "empty"):
+                names = page.profile_names(options["cookies"], "https://order.jd.com/center/list.action")
+                if not {"pin", "thor"} <= names:
+                    result = {"state": "login"}
         except Exception:
             result = {"state": "unavailable"}
         finally:

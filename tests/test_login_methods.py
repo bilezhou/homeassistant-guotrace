@@ -311,6 +311,84 @@ def test_jd_authenticated_rotation_is_account_scoped_and_survives_reload(modules
     assert validation.credentials == first.credential_updates and validation.account_id == first.account_id
 
 
+@pytest.mark.parametrize("state", ["orders", "empty", "login", "limited", "check", "unavailable", "incomplete"])
+def test_private_browser_scoped_no_double_requests(modules, monkeypatch, state):
+    provider = modules.providers
+    profile = provider.jd_profile_key("a")
+    assert len(profile) == 64 and profile != provider.jd_profile_key("b")
+    original = {"cookie": "pin=demo; thor=original"}
+    session = MockSession()
+    render = MagicMock(return_value={"state":state, "rows":[
+        {"title":"sample","status":"已发货","codes":["DEMO12345678"]}] if state=="orders" else []})
+    monkeypatch.setattr(provider, "_render_orders", render)
+    for _ in range(2):
+        client = provider.WebOrderClient(session, "jd", original)
+        client.browser_profile = profile
+        if state in ("orders","empty"):
+            snapshot = asyncio.run(client.async_fetch_snapshot("demo",detail_limit=0))
+            assert len(snapshot.parcels) == int(state=="orders")
+            assert profile not in repr(snapshot)
+        else:
+            with pytest.raises({"login":provider.JdLoginRequired, "limited":modules.api.CainiaoRateLimitError,
+                                "check":modules.api.CainiaoVerificationRequired}.get(
+                                    state, modules.api.CainiaoResponseError)):
+                asyncio.run(client.async_fetch_snapshot("demo",detail_limit=0))
+        assert client.credential_updates == original
+    assert not session.calls and render.call_count == 2
+    assert all(c.args[1]["profile"] == profile for c in render.call_args_list)
+    render.return_value = {"state":"removed"}
+    assert asyncio.run(provider.clear_jd_profile("a"))
+    assert render.call_args.args[1] == {"profile":profile,"remove_profile":True}
+
+
+def test_private_profile_only_for_supported_domestic_desktop(modules, monkeypatch):
+    provider = modules.providers
+    render = MagicMock(return_value={"state":"unsupported"})
+    monkeypatch.setattr(provider,"_render_orders",render)
+    session=MockSession(_jd_response())
+    client=provider.WebOrderClient(session,"jd",{"cookie":"pin=demo; thor=sample"})
+    client.browser_profile = provider.jd_profile_key("a")
+    assert asyncio.run(client.async_fetch_snapshot("demo",detail_limit=0)).parcels
+    assert client.profile_state == "unavailable" and len(session.calls)==1
+    provider._render_jd({}, 0, "mobile", profile=client.browser_profile)
+    assert "profile" not in render.call_args.args[1]
+
+
+def test_partitioned_and_control_characters_are_never_flattened(modules):
+    client=modules.providers.WebOrderClient(None,"jd",{"cookie":"pin=demo; thor=sample"})
+    for attrs in ("; Partitioned; Secure", ";\r\nPriority=High"):
+        line="thor=replacement; Domain=jd.com; Path=/"+attrs
+        assert client._renewal(client._cookie,{"Set-Cookie":line})==client._cookie
+
+
+def test_browser_seed_does_not_overwrite_site_updates_or_export_values(modules):
+    pytest.importorskip("select")
+    page_type = import_module(f"{modules.api.__package__}.browser").Page
+    page = object.__new__(page_type)
+    page.private_profile = True
+    page.attach = MagicMock()
+    def response(name, **kwargs):
+        if name == "Network.getCookies":
+            assert kwargs["urls"] == ["https://order.jd.com/center/list.action"]
+            return {"cookies":[{"name":"pin","value":"demo"}, {"name":"thor","value":"server-update"}]}
+    page.command = MagicMock(side_effect=response)
+    page.open_jd({"pin":"demo","thor":"initial","pref":"test"})
+    seed = next(c for c in page.command.call_args_list if c.args[0] == "Network.setCookies")
+    assert [item["name"] for item in seed.kwargs["cookies"]] == ["pref"]
+    assert "server-update" not in repr(page.command.call_args_list)
+    page.command.reset_mock()
+    with pytest.raises(ValueError):
+        page.open_jd({"pin":"different","thor":"initial"})
+    assert not any(c.args[0] in ("Page.navigate", "Network.setCookies") for c in page.command.call_args_list)
+
+
+@pytest.mark.parametrize("parent,key", [("/", "a"*64), ("/var/tmp","../bad"), ("/var/tmp","")])
+def test_browser_profiles_never_take_arbitrary_paths(modules, parent, key):
+    browser = import_module(f"{modules.api.__package__}.browser")
+    with pytest.raises(ValueError):
+        browser.profile_dir(parent, key, remove=True)
+
+
 @pytest.mark.parametrize("line", [
     "thor=other; Domain=invalid.example; Path=/", "thor=other; Path=/",
     "thor=other; Domain=order.jd.com; Path=/", "thor=other; Domain=jd.com; Path=/center",
@@ -331,9 +409,20 @@ def test_jd_does_not_expand_cookie_scope(modules, line):
 def test_jd_explicit_logout_and_identity_changes_require_reauth(modules, line):
     data = {"cookie":"pin=sample; thor=original"}
     client = modules.providers.WebOrderClient(MockSession(_jd_response(line)), "jd", data)
-    with pytest.raises(modules.api.CainiaoAuthError):
+    with pytest.raises(modules.api.CainiaoAuthError) as failure:
         asyncio.run(client.async_validate())
+    assert isinstance(failure.value, modules.providers.AccountMismatch) == line.startswith("pin=")
     assert client.credential_updates == data
+
+
+def test_jd_login_required_is_distinct_from_challenge_on_http_401(modules):
+    for text, expected in [("", modules.providers.JdLoginRequired),
+                           ("请完成验证", modules.api.CainiaoVerificationRequired)]:
+        client = modules.providers.WebOrderClient(
+            MockSession(_jd_response(html=text, status=401)), "jd", {"cookie": "pin=sample; thor=original"}
+        )
+        with pytest.raises(expected):
+            asyncio.run(client.async_fetch_snapshot("sample", detail_limit=0))
 
 
 @pytest.mark.parametrize("state", ["empty","orders","login","check","unavailable","blocked"])

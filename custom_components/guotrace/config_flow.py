@@ -78,6 +78,7 @@ from .providers import (
     StationServiceUnavailable,
     XiaomiSessionRejected,
     async_validate_provider,
+    clear_jd_profile,
     web_account_id,
 )
 from .qr_login import QrState, TaobaoQrLogin, TaobaoQrRepeated, TaobaoQrUnavailable
@@ -697,11 +698,16 @@ class GuoTraceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             original_id = web_account_id(self._platform, entry.data) or original_id
         if validation.account_id != original_id:
             raise ValueError("wrong_account")
+        if self._platform == PLATFORM_JD and getattr(entry, "options", {}).get("jd_browser_profile"):
+            if not await clear_jd_profile(entry.entry_id):
+                raise CainiaoResponseError("无法重置独立浏览器，请稍后再试")
         result = self.async_update_reload_and_abort(
             entry,
             data_updates={
                 CONF_PLATFORM: self._platform,
                 **validation.credentials,
+                **({"cainiao_last_rotation": None}
+                   if self._platform in (PLATFORM_CAINIAO, PLATFORM_TAOBAO) else {}),
                 **({"jd_last_rotation": None, "jd_last_switch": None,
                     "jd_paused": None, "jd_pause_page": None, "jd_retry_after": 0,
                     "jd_backup_cookie": validation.credentials.get("jd_backup_cookie", ""),
@@ -827,7 +833,7 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
             self._pending_options = dict(user_input)
             if self._pending_options.pop("configure_courier", False):
                 return await self.async_step_courier()
-            return self.async_create_entry(title="", data=self._pending_options)
+            return await self._finish_options()
         options = self.config_entry.options
         return self.async_show_form(
             step_id="init",
@@ -870,10 +876,21 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
                         "adaptive_refresh", default=options.get("adaptive_refresh", False),
                     ): BooleanSelector(),
                     **self._lookup_options(),
+                    **({vol.Optional("jd_browser_profile",
+                                     default=options.get("jd_browser_profile", False)): BooleanSelector()}
+                       if self.config_entry.data.get(CONF_PLATFORM) == PLATFORM_JD else {}),
                     vol.Optional("configure_courier", default=False): BooleanSelector(),
                 }
             ),
         )
+
+    async def _finish_options(self):
+        entry = self.config_entry
+        if (entry.data.get(CONF_PLATFORM) == PLATFORM_JD and entry.options.get("jd_browser_profile")
+                and not self._pending_options.get("jd_browser_profile")):
+            if not await clear_jd_profile(entry.entry_id):
+                return self.async_abort(reason="profile_busy")
+        return self.async_create_entry(title="", data=self._pending_options)
 
     async def async_step_courier(self, user_input=None):
         """Global settings. Never use saved secret values as form defaults."""
@@ -881,7 +898,7 @@ class GuoTraceOptionsFlow(_OptionsFlowBase):
         errors = {}
         if user_input is not None:
             if await courier.configure(user_input):
-                return self.async_create_entry(title="", data=self._pending_options)
+                return await self._finish_options()
             errors["base"] = "courier_credentials"
         selected = (user_input or {}).get("service", courier.service)
         choices = [{"value": "off", "label": "关闭 / Off"}]

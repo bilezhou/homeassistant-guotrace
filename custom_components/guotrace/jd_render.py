@@ -1,7 +1,7 @@
 """Private one-shot Chromium renderer for the signed-in JD orders site.
 
-The site loads orders after the static HTML. A fresh, sandboxed browser reads
-the visible page. There are no browser profiles to import or network listeners.
+The site loads orders after the static HTML. A sandboxed browser reads the
+visible page. An optional private profile belongs to this HA account only.
 Only the caller's selected JD session is used. No browser cookies are exported.
 """
 import re

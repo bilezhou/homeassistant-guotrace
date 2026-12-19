@@ -1701,6 +1701,159 @@ test("temporary Cainiao token refresh has its own safe account and feedback stat
   }
 });
 
+test("personal waybills honor card visibility, including leading zeros and a dialog override",()=>{
+  const c=freshCard();
+  c._hass={user:{id:"a",is_admin:false}};
+  const state={items:[{key:"demo",tracking:"001234567890",done:false},
+    {key:"old",tracking:"TEST00000001",done:true},{key:"ticket",ticket:"A-23",tracking:""}]};
+  c.setConfig({display_mode:"full",show_tracking_number:true});
+  const full=c._personalPanel(state,null);
+  assert.match(full,/001234567890/);
+  assert.match(full,/TEST00000001/);
+  assert.equal(full.match(/data-op="copy-number"/g)?.length,2);
+  assert.equal(full.match(/data-op="open-tracker"/g)?.length,2);
+  assert.doesNotMatch(full,/href=|确认查询/);
+  const masked=c._personalPanel(state,null,false);
+  assert.doesNotMatch(masked,/001234567890|TEST00000001/);
+  assert.match(masked,/001••••7890/);
+  c.setConfig({display_mode:"full"});
+  assert.doesNotMatch(c._personalPanel(state,null),/001234567890|TEST00000001/);
+  assert.match(c._personalPanel(state,null,true),/001234567890/);
+  c.setConfig({display_mode:"full",show_tracking:false,show_tracking_number:true});
+  assert.doesNotMatch(c._personalPanel(state,null,true),/001234567890|••••|copy-number|open-tracker|toggle-numbers/);
+});
+
+test("personal lookup uses a fixed destination only after consent, with no referrer",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full"});
+  const oldDocument=global.document, oldConfirm=window.confirm;
+  let approved=false, prompts=0, visits=[];
+  try {
+    window.confirm=text=>{prompts++;assert.match(text,/17TRACK/);assert.doesNotMatch(text,/001234567890/);return approved;};
+    global.document={createElement:tag=>{
+      assert.equal(tag,"a");
+      return {click(){visits.push([this.href,this.target,this.rel]);}};
+    }};
+    for(const value of ["", "12345678&other=1","javascript:12345678","A0000000#fragment","NOLETTERS", "a".repeat(49)+"1"]){
+      c._openPersonalTracker(value);
+    }
+    assert.equal(prompts,0);
+    c._openPersonalTracker("001234567890");
+    assert.equal(prompts,1);
+    assert.equal(visits.length,0);
+    approved=true;
+    c._openPersonalTracker("001234567890");
+    assert.deepEqual(visits,[["https://t.17track.net/zh-cn?nums=001234567890&fc=0","_blank","noopener noreferrer"]]);
+    c.setConfig({display_mode:"full",show_tracking:false});
+    c._openPersonalTracker("TEST12345678");
+    assert.equal(visits.length,1);
+  } finally {global.document=oldDocument;window.confirm=oldConfirm;}
+});
+
+test("environment-only warnings move into account status while data limitations remain visible",()=>{
+  const c=freshCard();
+  c._hass={user:{is_admin:true},config:{version:"2026.2.3"}};
+  const pdd={platform:"pdd",entry_id:"p",partial:true,pdd_recent_state:"success",pdd_history_state:"unsupported",
+    warning:"当前 HA 环境无法使用 Chromium 翻页，拼多多仍可读取近期订单。"};
+  const jd={platform:"jd",entry_id:"j",partial:true,login:{state:"partial",order_state:"renderer_unavailable"},
+    warning:"京东订单页需动态加载，当前 HA 环境缺少可用的 Chromium 或 Python 渲染环境，数量未知。"};
+  const all=[pdd,jd];
+  c._payload={accounts:all,packages:[]};
+  c.setConfig({display_mode:"full",show_tools:true});
+  assert.equal(c._warnings(all,all),"");
+  assert.match(c._tools(all),/账号状态 · 京东数量未知/);
+  assert.match(c._tools(all),/近期同步：成功/);
+  assert.match(c._tools(all),/京东订单页需动态加载/);
+  assert.doesNotMatch(c._tools(all),/个正常|个需关注/);
+  assert.match(c._refreshFeedback(all),/京东数量未知/);
+  c._activeAccount="p";
+  assert.match(c._tools(all),/账号状态 · 仅近期/);
+  assert.doesNotMatch(c._tools(all),/京东/);
+  c._activeAccount="all";
+  c.setConfig({display_mode:"full",show_tools:false});
+  assert.match(c._warnings(all,all),/<summary>京东数量未知 · 拼多多仅近期<\/summary>/);
+  c.setConfig({display_mode:"overview"});
+  assert.match(c._warnings(all,all),/<summary>京东数量未知 · 拼多多仅近期<\/summary>/);
+  c.setConfig({display_mode:"full",warning_style:"full"});
+  assert.match(c._warnings(all,all),/Chromium/);
+  c.setConfig({display_mode:"full",warning_style:"compact"});
+  assert.match(c._warnings(all,all),/2 个账号需核对/);
+  c.setConfig({display_mode:"overview",warning_style:"hide_chromium"});
+  assert.equal(c._warnings(all,all),"");
+  assert.equal(c._warnings([{...jd,login:undefined,warning:"香港站需要可用的 Chromium 渲染环境。"}],all),"");
+  const real={platform:"cainiao",entry_id:"c",warning:"需要重新登录",reauth:true};
+  assert.match(c._warnings([...all,real],[...all,real]),/需要重新登录/);
+  assert.doesNotMatch(c._warnings([...all,real],[...all,real]),/Chromium/);
+  for(const warning of [{...pdd,pdd_recent_state:"partial"},{...pdd,pdd_history_state:"verify"},
+    {...pdd,warning:pdd.warning+" 同步数量变化较大"},{...jd,reauth:true},{...jd,stale:true},
+    {...jd,unavailable:true},{...jd,login:{state:"verify"}},{...jd,login:{state:"limited"}},
+    {...jd,warning:"Chromium 以外的错误"},{...jd,login:{order_state:"international_redirect"}}]){
+    assert.notEqual(c._warnings([warning],all),"");
+  }
+  c.setConfig({display_mode:"full",warning_style:"hide_chromium"});
+  c._activeAccount="j";
+  c._render();
+  assert.match(c.shadowRoot.innerHTML,/<b>—<\/b>/);
+  assert.doesNotMatch(c.shadowRoot.innerHTML,/暂无待收包裹/);
+  assert.deepEqual(c._payload.accounts,all);
+});
+
+test("verification and throttling prioritize official checks without repeated imports",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full",show_account:true});
+  c._hass={user:{is_admin:true},config:{version:"2026.2.3"}};
+  for (const platform of ["cainiao","taobao"]) {
+    const a={entry_id:"e",platform,login:{state:"verify"}};
+    c._payload={accounts:[a],packages:[]};
+    assert.match(c._loginPanel("e"),/不要反复导入/);
+    assert.doesNotMatch(c._loginPanel("e"),/定位原账号 → 重新认证/);
+    a.login={state:"success",extra_pause:"limited",history:{minutes:0,
+      events:[{stage:"supplement",outcome:"limited",ago:0,count:1}]}};
+    const panel=c._loginPanel("e");
+    assert.match(panel,/为拼多多补查/);
+    assert.match(panel,/已暂缓该账号/);
+    assert.match(panel,/平台解除限流/);
+    assert.match(c._feedbackLog(a),/supplement \/ limited/);
+    a.login={state:"success",extra_pause:"<private>"};
+    assert.doesNotMatch(c._loginPanel("e"),/已暂缓该账号|private/);
+  }
+});
+
+test("JD login history distinguishes signed out and identity mismatch without claiming expiry",()=>{
+  const c=freshCard();
+  c.setConfig({display_mode:"full"});
+  c._hass={user:{is_admin:true}};
+  const history={minutes:1440, jd_login_after_config:1440,
+    totals:{jd_login_required:1,jd_account_mismatch:1},last:{jd_login_required:0,jd_account_mismatch:10},
+    events:[{stage:"sync",outcome:"jd_login_required",ago:0,count:1},
+      {stage:"sync",outcome:"jd_account_mismatch",ago:10,count:1}]};
+  const a={platform:"jd",entry_id:"e",login:{state:"auth",history}};
+  const panel=c._loginHistoryPanel(a);
+  assert.match(panel,/京东要求登录/);
+  assert.match(panel,/京东账号不一致/);
+  assert.match(panel,/1440 分钟/);
+  assert.doesNotMatch(panel,/会话过期/);
+  const log=c._feedbackLog(a);
+  assert.match(log,/jd_login_required \/ 1/);
+  assert.match(log,/jd_account_mismatch \/ 1/);
+  assert.match(log,/重新配置到京东要求登录 1440 分钟/);
+  history.events.reverse();
+  assert.match(c._loginHistoryPanel(a),/必须属于同一京东账号/);
+  history.events.reverse();
+  c._payload={accounts:[a],packages:[]};
+  for(const state of ["verify","limited"]){
+    a.login.state=state;
+    assert.match(c._loginPanel("e"),/反复导入/);
+    assert.doesNotMatch(c._loginPanel("e"),/定位原账号 → 重新认证/);
+  }
+  for(const bad of [-5,"private",1441]){
+    history.jd_login_after_config=bad;
+    assert.doesNotMatch(c._feedbackLog(a)+c._loginHistoryPanel(a),/重新配置到京东要求登录|private|1441/);
+  }
+  c._hass.user.is_admin=false;
+  assert.equal(c._loginHistoryPanel(a)+c._feedbackLog(a),"");
+});
+
 test("admin login history exports bounded categories and elapsed time only",()=>{
   const c=freshCard();
   c.setConfig({display_mode:"full",show_account:true});
