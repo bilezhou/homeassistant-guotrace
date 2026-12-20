@@ -7,17 +7,17 @@
 
 ## 版本对照
 
-| | [Docker 版 0.1.1](docker/README.md) | [HA 集成版 0.11.15](docs/start.md) |
+| | [Docker 版 0.2.0](docker/README.md) | [HA 集成版 0.11.15](docs/start.md) |
 |---|---|---|
 | 适合谁 | 有 NAS 或常开主机，想让家人用网页查看 | 已经有 HA，想在一处管理账号、卡片和提醒 |
 | 安装成本 | 需要 Docker Compose，首次构建会安装 Chromium | 可用 HACS，不用另外维护容器 |
 | 登录和资源 | 官网扫码按账号保存独立浏览器目录，打开网页登录时会占用额外内存 | 登录与平台读取运行在 HA 上，部分功能取决于 HA 的浏览器环境 |
-| 自动化 | 可选只读连接器，每分钟读取缓存，支持传感器、取件码和地图卡片 | 有原版关注、事件和提醒蓝图，支持更细的个性化设置 |
-| 使用限制 | 单管理员，持有访问码的人能看到全部账号。连接器不继承旧实体和蓝图 | **集成版已停止维护**，平台变化可能影响登录及数据读取 |
+| 自动化 | 可选只读连接器，每分钟读取缓存，支持传感器、侧边栏地图、取件码和两份专用提醒蓝图 | 有原版关注、事件和提醒蓝图，支持更细的个性化设置 |
+| 使用限制 | 单管理员，持有访问码的人能看到全部账号。需用 Docker 版蓝图重建旧提醒 | **集成版已停止维护**，平台变化可能影响登录及数据读取 |
 
 **想在 HA 里查看 Docker 数据？** 先[部署 Docker 版](docker/README.md#安装)，再按[连接器教程](docker/README.md#接入说明)填写地址和只读令牌。无需在两个版本重复登录。两种方式都可能因平台撤销授权而需要重新登录。
 
-[下载 Docker 版 ZIP](https://github.com/bilezhou/homeassistant-guotrace/archive/refs/heads/docker.zip) · [查看 Docker 源码](https://github.com/bilezhou/homeassistant-guotrace/tree/docker) · [Docker 更新日志](docker/CHANGELOG.md) · [阅读集成版文档](docs/start.md)
+[设置 Docker 侧边栏地图与提醒蓝图](docker/automation.md) · [下载 Docker 版 ZIP](https://github.com/bilezhou/homeassistant-guotrace/archive/refs/heads/docker.zip) · [查看 Docker 源码](https://github.com/bilezhou/homeassistant-guotrace/tree/docker) · [Docker 更新日志](docker/CHANGELOG.md) · [阅读集成版文档](docs/start.md)
 
 <img src="docker/dashboard-example.png" width="820" alt="Docker 版连接 HA 后的包裹地图和两件虚构包裹">
 
