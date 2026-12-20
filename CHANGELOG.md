@@ -2,7 +2,9 @@
 
 [返回首页](README.md) · [如何升级](docs/start.md#升级裹迹) · [文档与维护](#文档与维护) · [完整提交记录](https://github.com/bilezhou/homeassistant-guotrace/commits/main/)
 
-升级前请备份 HA 配置。更新集成后重启 HA，再刷新浏览器。保留已有账号，已导入的蓝图需单独更新。
+[Docker 版更新日志](docker/CHANGELOG.md)
+
+原集成已停止维护。下方版本号仅适用于 HA 集成版。更换版本前请备份 HA 配置。
 
 ## 0.11.15 · 2026-12-19
 

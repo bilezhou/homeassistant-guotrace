@@ -1,11 +1,27 @@
 <div align="center">
   <img src="custom_components/guotrace/brand/icon.png" width="76" alt="裹迹图标">
   <h1>裹迹 · GuoTrace</h1>
-  <p><strong>本项目已停止维护。</strong></p>
-  <p>不再发布更新、修复问题或回复反馈。现有版本和使用文档保留供查阅。</p>
-  <p>在 Home Assistant 里查全家的快递。</p>
-  <p><a href="#功能">功能</a> · <a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#常见问题">常见问题</a> · <a href="CHANGELOG.md"><b>更新日志</b></a></p>
+  <p>在 NAS 上独立查快递，或直接在 Home Assistant 里查看。</p>
+  <p><a href="docker/README.md"><b>Docker 版安装教程</b></a>　·　<a href="docs/start.md"><b>HA 集成版安装教程</b></a>　·　<a href="CHANGELOG.md">更新日志</a></p>
 </div>
+
+## 版本对照
+
+| | [Docker 版 0.1.1](docker/README.md) | [HA 集成版 0.11.15](docs/start.md) |
+|---|---|---|
+| 适合谁 | 有 NAS 或常开主机，想让家人用网页查看 | 已经有 HA，想在一处管理账号、卡片和提醒 |
+| 安装成本 | 需要 Docker Compose，首次构建会安装 Chromium | 可用 HACS，不用另外维护容器 |
+| 登录和资源 | 官网扫码按账号保存独立浏览器目录，打开网页登录时会占用额外内存 | 登录与平台读取运行在 HA 上，部分功能取决于 HA 的浏览器环境 |
+| 自动化 | 可选只读连接器，每分钟读取缓存，支持传感器、取件码和地图卡片 | 有原版关注、事件和提醒蓝图，支持更细的个性化设置 |
+| 使用限制 | 单管理员，持有访问码的人能看到全部账号。连接器不继承旧实体和蓝图 | **集成版已停止维护**，平台变化可能影响登录及数据读取 |
+
+**想在 HA 里查看 Docker 数据？** 先[部署 Docker 版](docker/README.md#安装)，再按[连接器教程](docker/README.md#接入说明)填写地址和只读令牌。无需在两个版本重复登录。两种方式都可能因平台撤销授权而需要重新登录。
+
+[下载 Docker 版 ZIP](https://github.com/bilezhou/homeassistant-guotrace/archive/refs/heads/docker.zip) · [查看 Docker 源码](https://github.com/bilezhou/homeassistant-guotrace/tree/docker) · [Docker 更新日志](docker/CHANGELOG.md) · [阅读集成版文档](docs/start.md)
+
+<img src="docker/dashboard-example.png" width="820" alt="Docker 版连接 HA 后的包裹地图和两件虚构包裹">
+
+下文介绍原 **HA 集成版**。HACS 安装按钮和原版蓝图仅适用于该版本。
 
 ## 功能
 
