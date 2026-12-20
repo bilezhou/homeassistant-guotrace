@@ -1,5 +1,7 @@
 # 让自动化读取每一件快递
 
+> 本页适用于已停维的原 HA 集成「裹迹」。使用「裹迹 Docker」的用户请看 [Docker 版对应教程](../docker/README.md#接入说明)。
+
 [返回首页](../README.md) · [账号与登录](troubleshooting.md#登录方式怎么选) · [通知蓝图](automation.md)
 
 ## 开启与核对

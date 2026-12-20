@@ -1,5 +1,7 @@
 # 快递提醒蓝图
 
+> 本页适用于已停维的原 HA 集成「裹迹」。使用「裹迹 Docker」的用户请看 [Docker 版对应教程](../docker/automation.md)。
+
 [返回首页](../README.md) · [导入图解](../docs/automation.md#导入和创建自动化) · [提醒排查](../docs/automation.md#验证与排查)
 
 | 选择 | 适合的场景 | 导入 |

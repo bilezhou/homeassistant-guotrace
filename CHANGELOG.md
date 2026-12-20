@@ -336,6 +336,7 @@
 
 | 日期 | 内容 |
 | --- | --- |
+| 2026-12-21 | 区分 Docker 版与原 HA 集成版的安装和蓝图入口。补充[接入 HA](docker/README.md#接入说明)、[关注与通知](docker/automation.md)操作截图与提醒排查表，示例数据均为虚构。 |
 | 2026-12-13 | 精简首页，分开安装、使用和常见问题，补充每人一张取件卡的设置步骤。按版本整理更新日志，打包时检查当期记录。 |
 | 2026-12-13 | [添加自愿支持入口](https://github.com/bilezhou/homeassistant-guotrace/commit/12622c3) |
 | 2026-12-12 | [增加 HACS 与集成按钮、单列卡片预览](https://github.com/bilezhou/homeassistant-guotrace/commit/91d7903) |
