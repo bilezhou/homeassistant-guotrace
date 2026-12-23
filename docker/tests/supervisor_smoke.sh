@@ -15,7 +15,9 @@ PY
 docker cp "$temp/options.json" "$container:/data/options.json"
 for round in 1 2; do
   docker start "$container" >/dev/null
-  if ! curl -fksS --retry 12 --retry-connrefused --retry-delay 1 https://127.0.0.1:18446/health > "$temp/health"; then
+  # Docker can accept a TCP connection while Python is still preparing TLS.
+  if ! curl -fksS --retry 15 --retry-all-errors --retry-delay 1 --max-time 4 \
+      -o "$temp/health" https://127.0.0.1:18446/health; then
     docker logs "$container"
     exit 1
   fi
