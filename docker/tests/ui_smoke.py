@@ -179,6 +179,36 @@ async def check():
             assert events==['begin','frame','save'],events
             await page.click('#close')
             await page.unroute('**/api/{begin,frame,save}',authorized)
+            # A recoverable pre-confirmation error must leave the original login usable.
+            async def bind_success(route):
+                action=route.request.url.split('/')[-1]
+                events.append(action)
+                if action=='begin':
+                    return await route.fulfill(json={'width':1220,'height':790,'token':'mock-'+platform})
+                if action=='frame':
+                    if platform=='jd':
+                        return await route.fulfill(json={'stage':'authorized','url':'order.jd.com'})
+                    return await route.fulfill(json={'image':base64.b64encode(buf.getvalue()).decode(),
+                                                     'url':'mobile.yangkeduo.com'})
+                if platform=='pdd' and events.count('save')==1:
+                    return await route.fulfill(status=422,json={'error':'请先在手机上确认'})
+                return await route.fulfill(json={'count':0})
+            await page.route('**/api/{begin,frame,save}',bind_success)
+            for platform in ('jd','pdd'):
+                events.clear()
+                await page.click('#add')
+                await page.select_option('#site',platform)
+                await page.click('#start')
+                await page.click('#commit')
+                if platform=='pdd':
+                    await expect(page.locator('#status')).to_contain_text('请先在手机上确认')
+                    await expect(page.locator('#frame')).to_be_visible()
+                    await expect(page.locator('#backToLogin')).to_have_count(0)
+                    await page.click('#commit')
+                await expect(page.locator('#modal')).not_to_be_visible()
+                await expect(page.locator('#toast')).to_contain_text('账号已保存')
+                assert events.count('begin')==1 and events.count('save')==(1 if platform=='jd' else 2)
+            await page.unroute('**/api/{begin,frame,save}',bind_success)
             await page.set_viewport_size({'width':1280,'height':850})
             parcels=[]
             for i,status in enumerate((ParcelStatus.READY_FOR_PICKUP, ParcelStatus.IN_TRANSIT,ParcelStatus.OUT_FOR_DELIVERY)):
