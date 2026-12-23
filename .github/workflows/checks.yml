@@ -101,6 +101,8 @@ jobs:
           assert json.loads(Path(sys.argv[1]).read_text()) == {"status": "ok", "version": version}
           PY
           docker compose exec -T guotrace python -c 'from bridge_api import bridge_zip; import io, zipfile; z = zipfile.ZipFile(io.BytesIO(bridge_zip())); assert z.read("custom_components/guotrace_bridge/frontend/guotrace-card.js")'
+      - name: Exercise the HA app image with an isolated options file and persistent volume
+        run: bash tests/supervisor_smoke.sh
 
   package:
     name: Verify install archive
