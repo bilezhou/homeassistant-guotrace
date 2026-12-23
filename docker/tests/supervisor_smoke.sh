@@ -39,7 +39,18 @@ assert call("unlock",{"key":json.loads((temp/"options.json").read_bytes())["admi
 info = call("list",{})["updates"]
 assert info["supervisor"] and not info["auto"] and info["current"] == version
 PY
-  docker top "$container" -eo uid,args | grep -E '^ *12001 +.*python.* /app/server.py'
+  docker exec -i "$container" python - <<'PY'
+from pathlib import Path
+servers = []
+for process in Path("/proc").glob("[0-9]*"):
+    try:
+        if b"/app/server.py" in (process/"cmdline").read_bytes().split(b"\0"):
+            servers.append((process/"status").read_text().split("Uid:")[1].splitlines()[0].split())
+    except FileNotFoundError:
+        continue
+assert servers == [["12001"]*4], servers
+print("Non-root HTTPS service verified")
+PY
   fingerprint=$(docker exec "$container" sha256sum /data/guotrace/local.crt)
   if [[ "$round" = 1 ]]; then
     original="$fingerprint"

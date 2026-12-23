@@ -164,7 +164,7 @@ card_height: 360
 - [更新容器与连接器](automation.md#升级)。修改 `.env` 中的 `INTERVAL`（15 至 1440 分钟）或 `PORT` 后执行 `docker compose up -d`。健康检查为 `GET /health`。
 - 丢失管理访问码时，在另一个空目录运行初始化脚本，只替换原 `.env` 的 `ADMIN_SHA256`，再重建容器。
 - 应用记录与加密密钥在同一卷，浏览器资料由目录权限保护。NAS 管理员及完整备份持有者可以访问这些信息。商品图片可能从平台加载。
-- 容器以非 root 用户运行，根文件系统只读，丢弃 Linux 能力。容器内 Chromium 未启用自身沙箱，登录窗口限制为对应平台域名，只操作物流相关页面。
+- Compose 容器以非 root 用户运行，根文件系统只读，丢弃 Linux 能力。HAOS 应用以 root 初始化专用数据目录，再降权运行网页服务。容器内 Chromium 未启用自身沙箱，登录窗口限制为对应平台域名，只操作物流相关页面。
 - 安装 `requirements.txt` 后运行 `python -m unittest discover -s tests -v`。前端测试 `tests/ui_smoke.py` 和 `tests/panel_smoke.py` 还需要本机 Chromium 或 Edge，可用 `TEST_BROWSER_BIN` 指定路径。测试只用虚构数据。
 
 </details>
