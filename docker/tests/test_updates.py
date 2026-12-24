@@ -25,9 +25,9 @@ class TestUpdates(IsolatedAsyncioTestCase):
                 numbers(value)
         root = Path(__file__).resolve().parents[1]
         self.assertIn(f'version: "{VERSION}"', (root/'config.yaml').read_text(encoding="utf8"))
-        compose = (root/'compose.yaml').read_text(encoding="utf8")
+        compose = (root.parent/'compose.yaml').read_text(encoding="utf8")
         self.assertIn("target: runtime", compose)
-        self.assertIn("guotrace-standalone:"+VERSION, compose)
+        self.assertIn("guotrace-standalone:${COMPOSE_PROJECT_NAME:-guotrace}-stable", compose)
 
     def test_supervisor_options(self):
         values = dict(lan_ip="192.168.1.20", admin_password="test-only-fake-secret")

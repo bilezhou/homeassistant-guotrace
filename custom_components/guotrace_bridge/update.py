@@ -30,7 +30,7 @@ class BridgeUpdate(CoordinatorEntity, UpdateEntity):
     _attr_has_entity_name = True
     _attr_name = "连接器更新"
     _attr_title = "裹迹 Docker 连接器"
-    _attr_release_url = "https://github.com/bilezhou/homeassistant-guotrace/blob/main/docker/CHANGELOG.md"
+    _attr_release_url = "https://github.com/bilezhou/guotrace-docker/blob/main/CHANGELOG.md"
 
     def __init__(self, entry, installed):
         super().__init__(entry.runtime_data)

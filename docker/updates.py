@@ -1,4 +1,4 @@
-"""Opt-in checks against the Docker branch. No parcel data, auth or install path."""
+"""Opt-in checks against the stable release. No parcel data, auth or install path."""
 import asyncio
 import json
 import os
@@ -10,8 +10,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar
 from vault import replace
 
 VERSION = json.loads((Path(__file__).parent / 'bridge/custom_components/guotrace_bridge/manifest.json').read_bytes())['version']
-SOURCE = ('https://raw.githubusercontent.com/bilezhou/homeassistant-guotrace/'
-          'docker/bridge/custom_components/guotrace_bridge/manifest.json')
+SOURCE = ('https://raw.githubusercontent.com/bilezhou/guotrace-docker/'
+          'stable/custom_components/guotrace_bridge/manifest.json')
 DAY = 86400
 
 
