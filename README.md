@@ -7,12 +7,17 @@
 
 ## 版本对照
 
-| | [裹迹 Docker](https://github.com/bilezhou/guotrace-docker) | [原 HA 集成版](docs/start.md) |
+**新安装推荐 Docker 版。** 已经在 HA 里配好卡片和自动化、暂时不想迁移的用户，可以继续用原集成。
+
+| 怎么选 | [Docker 版](https://github.com/bilezhou/guotrace-docker) | [原 HA 集成版](https://github.com/bilezhou/homeassistant-guotrace) |
 | --- | --- | --- |
-| 维护状态 | 独立仓库持续更新 | 停留在 0.11.15 |
-| 运行方式 | NAS、Linux 主机或 HAOS 应用，支持独立网页 | 在 HA 内运行 |
-| 连接 Home Assistant | [HACS 安装只读连接器](https://github.com/bilezhou/guotrace-docker#接入说明) `guotrace_bridge` | 原集成 `guotrace` |
-| 更新方式 | [主机定时更新](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)或 HAOS 应用管理 | 仅保留旧版资料，平台改动可能导致失效 |
+| 适合谁 | 有 NAS、Linux 主机或 HAOS，想全家用手机查件 | 已经在 HA 里使用原实体、卡片和提醒 |
+| **优点** | 自带网页，HA Core 重启时仍可查件。支持补录取件码，按需接入地图和提醒 | 直接在 HA 里使用，不用另管容器。可沿用原自动化和每位 HA 用户的私人备注 |
+| **限制** | 需要常开服务，网页登录会占用额外内存。共用管理访问码的人能看全部账号 | 同步依赖 HA 和运行环境。平台登录或接口变化后可能失效，已停止维护 |
+| 账号与数据 | 在 Docker 管理账号。HA 用只读令牌，可只授权数量或包含包裹明细 | 在 HA 内添加账号，登录资料和配置由 HA 保存 |
+| 安装与更新 | [主机定时更新](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)或 HAOS 应用管理。[HACS 连接器](https://github.com/bilezhou/guotrace-docker#接入说明)单独更新 | 保留 [0.11.15 安装资料](https://github.com/bilezhou/homeassistant-guotrace/blob/main/docs/start.md)，不再发新版 |
+
+两个版本都依赖平台授权，登录可能到期。取件码和轨迹以平台实际返回为准。
 
 **已经在用 Docker？** [保留账号和数据卷迁移](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md#从旧仓库升级)。原 HAOS 应用请先[阅读迁移说明](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md#haos-应用)，不要直接卸载。旧仓库的 Docker 分支和目录只保留兼容入口，后续正式版在新仓库发布。
 
@@ -42,12 +47,4 @@
 
 基于 [O96u/ParcelHelper](https://github.com/O96u/ParcelHelper) 及其非官方 Android 移植版二次开发。[来源与致谢](NOTICE.md) · [GPL-3.0-only](LICENSE)
 
-<details>
-<summary>☕ 请我喝杯咖啡</summary>
-
-<p align="center">
-  <img src="assets/coffee.jpg" width="200" alt="微信自愿支持裹迹"><br>
-  <sub>如果裹迹帮你少跑了几趟驿站，欢迎请我喝杯咖啡。感谢支持！</sub>
-</p>
-
-</details>
+[☕ 请我喝杯咖啡](https://github.com/bilezhou/guotrace-docker#支持项目)
