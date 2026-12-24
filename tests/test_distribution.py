@@ -63,14 +63,15 @@ def test_reject_incomplete_changelog(content):
         validate_changelog(content, "1.0.0")
 
 
-def test_issue_forms():
+def test_archived_issue_picker_routes_docker_to_maintained_repository():
     directory = ROOT / ".github/ISSUE_TEMPLATE"
-    for name in ("bug_report", "feature_request"):
-        form = yaml.safe_load((directory / f"{name}.yml").read_text(encoding="utf-8"))
-        fields = [item for item in form["body"] if item["type"] != "markdown"]
-        assert form["name"] and form["description"]
-        assert len({item["id"] for item in fields}) == len(fields)
-        assert any(item.get("validations", {}).get("required") for item in fields)
+    config = yaml.safe_load((directory / "config.yml").read_text(encoding="utf-8"))
+    assert config["blank_issues_enabled"] is False
+    assert {p.name for p in directory.iterdir()} == {"config.yml"}
+    links = config["contact_links"]
+    assert all(link["name"] and link["about"] for link in links)
+    assert links[0]["url"] == "https://github.com/bilezhou/guotrace-docker/issues/new/choose"
+    assert any(link["url"].endswith("/guotrace-docker/blob/main/UPDATING.md") for link in links)
 
 
 def test_release_contents_and_reproducibility(tmp_path):
