@@ -1,3 +1,5 @@
+> **裹迹 Docker 已迁往[独立仓库](https://github.com/bilezhou/guotrace-docker)。** 这里保留原 HAOS 应用和旧版本资料。新安装请看[正式版教程](https://github.com/bilezhou/guotrace-docker#安装)，现有账号请看[保留数据迁移与自动更新](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)。[反馈 Docker 问题](https://github.com/bilezhou/guotrace-docker/issues/new/choose)。
+
 # 在 HAOS 安装裹迹 Docker
 
 **实验功能**　适合有 Home Assistant OS 应用商店、希望在同一台设备上查件的用户。安装后可在应用商店查看版本和更新。完整 HAOS 商店安装、实体机登录和 ARM 设备仍待实测。

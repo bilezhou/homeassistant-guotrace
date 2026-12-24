@@ -1,4 +1,10 @@
+> **裹迹 Docker 已迁往[独立仓库](https://github.com/bilezhou/guotrace-docker)。** 这里保留原 HAOS 应用和旧版本资料。新安装请看[正式版教程](https://github.com/bilezhou/guotrace-docker#安装)，现有账号请看[保留数据迁移与自动更新](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)。[反馈 Docker 问题](https://github.com/bilezhou/guotrace-docker/issues/new/choose)。
+
 # 裹迹 Docker 更新日志
+
+## Docker 版 0.4.x · 迁往独立仓库
+
+[自动更新、双架构镜像和 HACS 连接器](https://github.com/bilezhou/guotrace-docker/blob/main/CHANGELOG.md)现已在新仓库发布。推荐 0.4.1 或更高版本，主机更新使用公开清单，不需要 GitHub API 令牌。
 
 ## Docker 版 0.3.3 · 2026-12-24
 

@@ -1,8 +1,10 @@
+> **裹迹 Docker 已迁往[独立仓库](https://github.com/bilezhou/guotrace-docker)。** 这里保留原 HAOS 应用和旧版本资料。新安装请看[正式版教程](https://github.com/bilezhou/guotrace-docker#安装)，现有账号请看[保留数据迁移与自动更新](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)。[反馈 Docker 问题](https://github.com/bilezhou/guotrace-docker/issues/new/choose)。
+
 # 裹迹 · Docker 独立版 0.3.3
 
 把多个账号的快递集中到一个局域网页面。手机和电脑都能查件，单个容器即可运行。有 Home Assistant（HA）的用户还可以接入侧边栏地图和到站提醒。
 
-[**下载 ZIP**](https://github.com/bilezhou/homeassistant-guotrace/archive/refs/heads/docker.zip)　·　[首次安装](#安装)　·　[HAOS 应用（实验）](DOCS.md)　·　[接入 HA](#接入说明)　·　[地图与蓝图](automation.md)　·　[检查更新](#检查更新)　·　[更新日志](CHANGELOG.md)
+[**下载旧版 ZIP**](https://github.com/bilezhou/homeassistant-guotrace/archive/66eb5a49eee0c2ae1f95fbf34fcdfccefbd044a0.zip)　·　[首次安装](#安装)　·　[HAOS 应用（实验）](DOCS.md)　·　[接入 HA](#接入说明)　·　[地图与蓝图](automation.md)　·　[检查更新](#检查更新)　·　[更新日志](CHANGELOG.md)
 
 ![独立网页版示例，一个虚构账号下有待取、派送中和运输中的包裹各一件](guide/parcels.png)
 
@@ -23,7 +25,7 @@
 
 准备装有 **Python 3 和 Docker Compose v2** 的 NAS 或常开主机。首次构建会下载 Chromium，打开网页登录窗口会占用额外内存。容器默认内存上限为 1280 MiB。
 
-[下载并解压 ZIP](https://github.com/bilezhou/homeassistant-guotrace/archive/refs/heads/docker.zip)，在终端进入包含 `compose.yaml` 的目录。把下面的 `192.168.1.20` 换成你的 NAS 局域网 IPv4 地址。省略地址时只有本机能访问。
+[下载并解压 ZIP](https://github.com/bilezhou/homeassistant-guotrace/archive/66eb5a49eee0c2ae1f95fbf34fcdfccefbd044a0.zip)，在终端进入包含 `compose.yaml` 的目录。把下面的 `192.168.1.20` 换成你的 NAS 局域网 IPv4 地址。省略地址时只有本机能访问。
 
 ```sh
 python3 setup_local.py 192.168.1.20

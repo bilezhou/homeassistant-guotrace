@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Docker 账号与同步排查
-    url: https://github.com/bilezhou/homeassistant-guotrace/blob/main/docker/README.md#账号状态
-    about: 查看是否需要重新登录，以及何时等待下一次同步
-  - name: 从原 HA 集成迁移
-    url: https://github.com/bilezhou/homeassistant-guotrace/blob/main/docker/README.md#从原集成迁移
-    about: 原 HA 集成版已停止维护。新连接器的名称为「裹迹 Docker」。
-  - name: 隐私或安全问题
-    url: https://github.com/bilezhou/homeassistant-guotrace/blob/main/SECURITY.md
-    about: 避免在公开 Issue 中披露敏感信息
+  - name: 裹迹 Docker · 反馈问题或建议
+    url: https://github.com/bilezhou/guotrace-docker/issues/new/choose
+    about: Docker 服务、HAOS 应用、地图、蓝图与只读连接器已迁到新仓库。
+  - name: 从原版切换到 Docker
+    url: https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md
+    about: 查看升级、自动更新和保留数据的步骤。原生 HA 集成已停止维护。
+  - name: 原 HA 集成使用说明
+    url: https://github.com/bilezhou/homeassistant-guotrace/blob/main/docs/start.md
+    about: 原集成版的存档安装教程和常见问题。

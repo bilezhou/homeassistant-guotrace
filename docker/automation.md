@@ -1,3 +1,5 @@
+> **裹迹 Docker 已迁往[独立仓库](https://github.com/bilezhou/guotrace-docker)。** 这里保留原 HAOS 应用和旧版本资料。新安装请看[正式版教程](https://github.com/bilezhou/guotrace-docker#安装)，现有账号请看[保留数据迁移与自动更新](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)。[反馈 Docker 问题](https://github.com/bilezhou/guotrace-docker/issues/new/choose)。
+
 # 在 Home Assistant 看地图、收取件提醒
 
 [返回 Docker 安装教程](README.md) · [安装连接器](README.md#接入说明) · [从旧版升级](#升级)
@@ -95,11 +97,8 @@ HA 读取同一份只读快照，数量模式也可用。关闭每日检查后�
 
 ## 升级
 
-在网页底部点版本号可[检查更新](README.md#检查更新)。按安装方式选择第 1 步。只使用网页的用户完成第 1 步即可。
+**从 0.4.0 起请使用[新仓库更新指南](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)。** 网页「检查更新」只有提醒功能，定时安装须在主机启用。
 
-1. 先备份 HA 配置和裹迹数据，再更新服务。
-   - **Compose**　备份数据卷和 `.env`，将[最新 ZIP](https://github.com/bilezhou/homeassistant-guotrace/archive/refs/heads/docker.zip) 解压覆盖到原项目目录，保留 `.env`、项目名和数据卷。在原目录运行 `docker compose up -d --build`，核对网页底部版本。不要重新初始化或删除卷。当前使用本地构建，单独执行 `docker compose pull` 无法更新。手动构建镜像时选择 `--target runtime`。
-   - **HAOS 应用**　按[应用更新步骤](DOCS.md#升级)操作，无需运行 Compose。
-2. 从更新后的 Docker 网页下载连接器，覆盖 HA 的 `/config/custom_components/guotrace_bridge/`，重启一次 HA，再刷新浏览器。已有的明细令牌可以继续使用。
-3. 原有的「裹迹 Docker」侧边栏仪表盘会保留。连接器只补充缺失的蓝图文件，不覆盖自行编辑的同名文件。蓝图不显示时刷新页面或使用手动导入链接。
-4. 旧版 HA 集成的实体、私人备注、关注记录和自动化需分别处理。切换前先验证新实体和提醒，再停用旧自动化。不要将令牌、取件码或真实物流内容发到公开页面。
+1. **NAS 或 Compose**　先[保留原项目与账号升级](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md#从旧仓库升级)，确认数据无误再开启定时更新。
+2. **HAOS 应用**　保留旧实例，先做备份。请看[不同仓库的应用迁移说明](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md#haos-应用)。
+3. **HA 连接器**　可从 [HACS 自定义仓库](https://github.com/bilezhou/guotrace-docker#接入说明)安装新版，原有的只读令牌和连接器条目可以继续使用。未切换 Docker 实例时无需重建账号。
