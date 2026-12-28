@@ -1,13 +1,23 @@
 <div align="center">
   <img src="custom_components/guotrace/brand/icon.png" width="72" alt="裹迹">
-  <h1>裹迹 · Home Assistant 原集成版</h1>
-  <p><b>原 HA 集成版已停止维护。</b> Docker 服务和配套 HA 连接器已迁往独立仓库。</p>
-  <p><a href="https://github.com/bilezhou/guotrace-docker"><b>打开裹迹 Docker ↗</b></a>　·　<a href="https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md">旧版迁移与自动更新</a>　·　<a href="https://github.com/bilezhou/guotrace-docker/issues/new/choose">Docker 问题反馈</a></p>
+  <h1>裹迹 · Home Assistant 原集成版（已停止维护）</h1>
 </div>
+
+> **本项目已停止维护 · 2026 年 12 月 28 日**
+>
+> 我决定停止维护裹迹的所有版本，包括 Docker 版、HAOS 应用、配套的 Home Assistant 连接器和原 HA 集成版。今后不再发布更新，也不再跟进问题反馈。
+>
+> 做裹迹的初衷，是让大家打开一个页面，就知道全家的快递到了哪里、还有几件没取。可只要有一个平台掉线，就可能漏掉包裹。我试过多种登录和续期方式，始终没能解决各平台登录凭证反复失效的问题。查个快递还要经常重新登录，离我最初想做的体验还有很大距离。
+>
+> 还有一个思路，留给愿意继续探索的朋友。可以在安卓模拟器里登录各平台的官方 App，再用本地脚本整理用户授权查看的快递信息。这个设想还没有经过长期验证，模拟器常驻也比较占内存，并不适合所有家庭设备。
+>
+> 很遗憾，以我目前的能力，只能陪裹迹走到这里了。源码、文档和历史版本会继续保留。欢迎有兴趣的开发者遵循项目许可，Fork 项目，继续开发和维护。感谢每一位试用裹迹、提出建议、帮忙排查问题的朋友。
+
+[Docker 版源码和文档](https://github.com/bilezhou/guotrace-docker)　·　[历史版本迁移指南](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)
 
 ## 版本对照
 
-**新安装推荐 Docker 版。** 已经在 HA 里配好卡片和自动化、暂时不想迁移的用户，可以继续用原集成。
+以下对照和教程供已有用户查阅。平台调整登录方式或接口后，现有版本的部分功能可能失效。
 
 | 怎么选 | [Docker 版](https://github.com/bilezhou/guotrace-docker) | [原 HA 集成版](https://github.com/bilezhou/homeassistant-guotrace) |
 | --- | --- | --- |
@@ -19,7 +29,7 @@
 
 两个版本都依赖平台授权，登录可能到期。取件码和轨迹以平台实际返回为准。
 
-**已经在用 Docker？** [保留账号和数据卷迁移](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md#从旧仓库升级)。原 HAOS 应用请先[阅读迁移说明](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md#haos-应用)，不要直接卸载。旧仓库的 Docker 分支和目录只保留兼容入口，后续正式版在新仓库发布。
+**已经在用 Docker？** [保留账号和数据卷迁移](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md#从旧仓库升级)。原 HAOS 应用请先[阅读迁移说明](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md#haos-应用)，不要直接卸载。本仓库的 Docker 分支和目录仅保留兼容入口，历史正式版见 [Docker 发布记录](https://github.com/bilezhou/guotrace-docker/releases)。
 
 **想从原集成切换？** 请按[迁移清单](https://github.com/bilezhou/guotrace-docker#从原集成迁移)重新添加账号和调整自动化。两个版本可以并存，原实体不会自动替换。
 
