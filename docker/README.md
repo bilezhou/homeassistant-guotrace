@@ -1,4 +1,14 @@
-> **裹迹 Docker 已迁往[独立仓库](https://github.com/bilezhou/guotrace-docker)。** 这里保留原 HAOS 应用和旧版本资料。新安装请看[正式版教程](https://github.com/bilezhou/guotrace-docker#安装)，现有账号请看[保留数据迁移与自动更新](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)。[反馈 Docker 问题](https://github.com/bilezhou/guotrace-docker/issues/new/choose)。
+> **本项目已停止维护 · 2026 年 12 月 28 日**
+>
+> 我决定停止维护裹迹的所有版本，包括 Docker 版、HAOS 应用、配套的 Home Assistant 连接器和原 HA 集成版。今后不再发布更新，也不再跟进问题反馈。
+>
+> 做裹迹的初衷，是让大家打开一个页面，就知道全家的快递到了哪里、还有几件没取。可只要有一个平台掉线，就可能漏掉包裹。我试过多种登录和续期方式，始终没能解决各平台登录凭证反复失效的问题。查个快递还要经常重新登录，离我最初想做的体验还有很大距离。
+>
+> 还有一个思路，留给愿意继续探索的朋友。可以在安卓模拟器里登录各平台的官方 App，再用本地脚本整理用户授权查看的快递信息。这个设想还没有经过长期验证，模拟器常驻也比较占内存，并不适合所有家庭设备。
+>
+> 很遗憾，以我目前的能力，只能陪裹迹走到这里了。源码、文档和历史版本会继续保留。欢迎有兴趣的开发者遵循项目许可，Fork 项目，继续开发和维护。感谢每一位试用裹迹、提出建议、帮忙排查问题的朋友。
+
+这里保留原 HAOS 应用和旧版资料。[Docker 独立仓库](https://github.com/bilezhou/guotrace-docker) · [历史迁移指南](https://github.com/bilezhou/guotrace-docker/blob/main/UPDATING.md)
 
 # 裹迹 · Docker 独立版 0.3.3
 
@@ -180,7 +190,7 @@ card_height: 360
 
 0.2.0 已标为「需重新登录」的账号会保留原状态。升级后若官网可正常查看订单、没有限流或验证提示，可在该账号点一次「同步」核对。请勿连续尝试。
 
-反馈只需提供版本、平台、状态和上次成功的大概时间。不要公开账号名称、Cookie、访问码、令牌或运单信息。
+排查时请勿公开账号名称、Cookie、访问码、令牌或运单信息。
 
 ## 运维
 
